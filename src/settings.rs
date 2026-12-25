@@ -13,6 +13,7 @@ pub struct Settings {
     pub view_mode: char,
     pub ending: usize,
     pub follow: bool,
+    pub show_time: bool,
     pub interval_ms: u64,
     pub presets: Vec<String>,
 }
@@ -31,6 +32,7 @@ impl Default for Settings {
             view_mode: 'T',
             ending: 1,
             follow: true,
+            show_time: true,
             interval_ms: 500,
             presets: vec![String::new(); 8],
         }
@@ -86,6 +88,7 @@ impl Settings {
                     settings.ending = value.parse().unwrap()
                 }
                 "follow" => settings.follow = value == "true",
+                "show_time" => settings.show_time = value == "true",
                 "interval_ms" if parse_interval(value).is_some() => {
                     settings.interval_ms = value.parse().unwrap()
                 }
@@ -101,7 +104,7 @@ impl Settings {
         let parent = path.parent().expect("settings path has a parent");
         fs::create_dir_all(parent)?;
         let mut contents = format!(
-            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\nending={}\nfollow={}\ninterval_ms={}\n",
+            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\nending={}\nfollow={}\nshow_time={}\ninterval_ms={}\n",
             self.port,
             self.baud,
             self.bits,
@@ -113,6 +116,7 @@ impl Settings {
             self.view_mode,
             self.ending,
             self.follow,
+            self.show_time,
             self.interval_ms,
         );
         for (slot, preset) in self.presets.iter().take(8).enumerate() {

@@ -130,18 +130,33 @@ impl Log {
     pub fn visible(&self) -> &Rows {
         self.frozen.as_ref().unwrap_or(&self.rows)
     }
-    pub fn snapshot(&self, mode: char) -> String {
+    pub fn snapshot(&self, mode: char, show_time: bool) -> String {
         let mut out = String::new();
-        for p in self.visible() {
-            writeln!(out, "{}  {}  {}", p.time, p.direction(), p.text(mode)).unwrap();
+        for packet in self.visible() {
+            if show_time {
+                writeln!(
+                    out,
+                    "{}  {}  {}",
+                    packet.time,
+                    packet.direction(),
+                    packet.text(mode)
+                )
+                .unwrap();
+            } else {
+                writeln!(out, "{}  {}", packet.direction(), packet.text(mode)).unwrap();
+            }
         }
         out
     }
-    pub fn received_snapshot(&self, mode: char) -> String {
+    pub fn received_snapshot(&self, mode: char, show_time: bool) -> String {
         let mut out = String::new();
         for packet in &self.rows {
             if !packet.tx {
-                writeln!(out, "{}  RX  {}", packet.time, packet.text(mode)).unwrap();
+                if show_time {
+                    writeln!(out, "{}  RX  {}", packet.time, packet.text(mode)).unwrap();
+                } else {
+                    writeln!(out, "RX  {}", packet.text(mode)).unwrap();
+                }
             }
         }
         out
@@ -211,7 +226,9 @@ mod tests {
         let mut log = Log::default();
         log.push("one".into(), true, vec![0x41]);
         log.push("two".into(), false, vec![0x42]);
-        assert_eq!(log.snapshot('T'), "one  TX  A\ntwo  RX  B\n");
+        assert_eq!(log.snapshot('T', true), "one  TX  A\ntwo  RX  B\n");
+        assert_eq!(log.snapshot('T', false), "TX  A\nRX  B\n");
+        assert_eq!(log.snapshot('H', false), "TX  41\nRX  42\n");
     }
 
     #[test]
@@ -222,7 +239,11 @@ mod tests {
         log.push("three".into(), true, vec![0xB0]);
         log.push("four".into(), false, vec![0x41]);
 
-        assert_eq!(log.received_snapshot('H'), "two  RX  00 FF\nfour  RX  41\n");
+        assert_eq!(
+            log.received_snapshot('H', true),
+            "two  RX  00 FF\nfour  RX  41\n"
+        );
+        assert_eq!(log.received_snapshot('H', false), "RX  00 FF\nRX  41\n");
         assert_eq!(log.received_bytes(), [0x00, 0xFF, 0x41]);
     }
 
@@ -234,7 +255,7 @@ mod tests {
         for _ in 0..LIMIT {
             log.push("next".into(), false, vec![65]);
         }
-        assert_eq!(log.snapshot('H'), "now  TX  00 FF\n");
+        assert_eq!(log.snapshot('H', true), "now  TX  00 FF\n");
         assert_eq!((log.rx, log.tx, log.expired), (LIMIT as u64, 2, 1));
         log.frozen = None;
         assert_eq!(log.visible().len(), LIMIT);

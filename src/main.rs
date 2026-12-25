@@ -66,6 +66,7 @@ struct AppState {
     presets: Vec<String>,
     ending: usize,
     follow: bool,
+    show_time: bool,
     auto_send: bool,
     interval_ms: u64,
     interval_input: Entity<InputState>,
@@ -100,6 +101,7 @@ impl AppState {
             presets: self.presets.clone(),
             ending: self.ending,
             follow: self.follow,
+            show_time: self.show_time,
             interval_ms: self.interval_ms,
         };
         if let Err(error) = settings.save() {
@@ -389,7 +391,10 @@ impl AppState {
     }
 
     fn save_log(&mut self, cx: &mut Context<Self>) {
-        let contents = self.log.snapshot(self.view_mode).into_bytes();
+        let contents = self
+            .log
+            .snapshot(self.view_mode, self.show_time)
+            .into_bytes();
         let now = chrono::Local::now().format("%Y%m%d-%H%M%S");
         let suggested_name = format!("comtester-log-{now}.txt");
         let directory = std::env::var_os("USERPROFILE")
@@ -419,7 +424,9 @@ impl AppState {
             (self.log.received_bytes(), "bin")
         } else {
             (
-                self.log.received_snapshot(self.view_mode).into_bytes(),
+                self.log
+                    .received_snapshot(self.view_mode, self.show_time)
+                    .into_bytes(),
                 "txt",
             )
         };
@@ -920,6 +927,7 @@ impl AppState {
         let view = cx.entity();
         let mode = self.view_mode;
         let follow = self.follow;
+        let show_time = self.show_time;
         div()
             .flex_1()
             .flex()
@@ -981,6 +989,7 @@ impl AppState {
                     .child(self.toggle("HEX", self.view_mode == 'H', false, cx))
                     .child(self.toggle("DEC", self.view_mode == 'D', false, cx))
                     .child(div().mx(px(7.)).w(px(1.)).h(px(15.)).bg(color(LINE)))
+                    .child(self.toggle("时间戳", self.show_time, true, cx))
                     .child(self.toggle("自动滚动", follow, true, cx))
                     .child(self.toggle("冻结视图", self.log.frozen.is_some(), false, cx))
                     .child(div().flex_1())
@@ -1024,7 +1033,7 @@ impl AppState {
                     )
                     .child(self.action("复制", cx, |this, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(
-                            this.log.snapshot(this.view_mode),
+                            this.log.snapshot(this.view_mode, this.show_time),
                         ));
                     }))
                     .child(self.action("保存记录", cx, |this, cx| {
@@ -1096,14 +1105,16 @@ impl AppState {
                                             .items_center()
                                             .gap(px(8.))
                                             .whitespace_nowrap()
-                                            .child(
-                                                div()
-                                                    .w(px(101.))
-                                                    .flex_shrink_0()
-                                                    .text_size(px(13.))
-                                                    .text_color(color(MUTED))
-                                                    .child(packet.time.clone()),
-                                            )
+                                            .when(show_time, |el| {
+                                                el.child(
+                                                    div()
+                                                        .w(px(101.))
+                                                        .flex_shrink_0()
+                                                        .text_size(px(13.))
+                                                        .text_color(color(MUTED))
+                                                        .child(packet.time.clone()),
+                                                )
+                                            })
                                             .child(
                                                 div()
                                                     .w(px(25.))
@@ -1167,6 +1178,7 @@ impl AppState {
                         "UTF-8" => this.view_mode = 'T',
                         "HEX" => this.view_mode = 'H',
                         "DEC" => this.view_mode = 'D',
+                        "时间戳" => this.show_time = !this.show_time,
                         "自动滚动" => this.follow = !this.follow,
                         "冻结视图" => {
                             if this.log.frozen.is_some() {
@@ -1177,7 +1189,7 @@ impl AppState {
                         }
                         _ => {}
                     }
-                    if matches!(label, "UTF-8" | "HEX" | "DEC" | "自动滚动") {
+                    if matches!(label, "UTF-8" | "HEX" | "DEC" | "时间戳" | "自动滚动") {
                         this.persist_settings(cx);
                     }
                     this.follow_latest();
@@ -1691,6 +1703,7 @@ fn main() {
                         presets: prefs.presets.clone(),
                         ending: prefs.ending,
                         follow: prefs.follow,
+                        show_time: prefs.show_time,
                         auto_send: false,
                         interval_ms: prefs.interval_ms,
                         interval_input,
