@@ -125,7 +125,24 @@ export interface SessionState {
   filePath: string | null;
   captureActive: boolean;
   capturePath: string | null;
+  autoReplyEnabled: boolean;
+  autoReplyHits: Record<string, number>;
   error: string | null;
+}
+
+export type MatchMode = "text" | "hex" | "regex";
+
+export interface AutoReplyRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  matchMode: MatchMode;
+  matchPattern: string;
+  replyPayload: string;
+  replyMode: DataMode;
+  replyChecksum: ChecksumMode;
+  replyEnding: number;
+  delayMs: number;
 }
 
 export type HighlightColor = "red" | "amber" | "green" | "blue" | "purple";
@@ -138,5 +155,5 @@ export interface HighlightRule {
   enabled: boolean;
 }
 
-export type LeftToolPanel = "ports" | "commands" | "transfer" | null;
+export type LeftToolPanel = "ports" | "commands" | "transfer" | "autoreply" | null;
 export type RightToolPanel = "inspector" | null;

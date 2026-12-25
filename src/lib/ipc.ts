@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
+  AutoReplyRule,
   ChecksumMode,
   CommandPreset,
   DataMode,
@@ -40,6 +41,14 @@ export async function loadHighlights(): Promise<HighlightRule[]> {
 
 export async function saveHighlights(rules: HighlightRule[]): Promise<void> {
   return invoke<void>("save_highlights", { rules });
+}
+
+export async function loadAutoReplies(): Promise<AutoReplyRule[]> {
+  return invoke<AutoReplyRule[]>("load_auto_replies");
+}
+
+export async function saveAutoReplies(rules: AutoReplyRule[]): Promise<void> {
+  return invoke<void>("save_auto_replies", { rules });
 }
 
 export async function connectSession(

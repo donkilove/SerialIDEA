@@ -2,7 +2,9 @@ import { create } from "zustand";
 import * as ipc from "../lib/ipc";
 import { buildTimestampFilename, formatPacketText } from "../lib/format";
 import { DEFAULT_HIGHLIGHT_RULES } from "../lib/highlight";
+import { DEFAULT_AUTO_REPLY_RULES, matchAutoReplyRules } from "../lib/autoReply";
 import type {
+  AutoReplyRule,
   ChecksumMode,
   CommandPreset,
   DataMode,
@@ -98,6 +100,8 @@ function createSession(
     filePath: null,
     captureActive: false,
     capturePath: null,
+    autoReplyEnabled: false,
+    autoReplyHits: {},
     error: null,
   };
 }
@@ -107,6 +111,16 @@ const autoSendTimers = new Map<string, number>();
 const rateSnapshots = new Map<string, { rx: number; tx: number; ts: number }>();
 const manualDisconnects = new Set<string>();
 const reconnectingInFlight = new Set<string>();
+const autoReplyTimers = new Map<string, Set<number>>();
+const autoReplyCooldown = new Map<string, number>();
+
+function clearAutoReplyTimers(sessionId: string) {
+  const timers = autoReplyTimers.get(sessionId);
+  if (timers) {
+    for (const id of timers) window.clearTimeout(id);
+    autoReplyTimers.delete(sessionId);
+  }
+}
 
 function stopAutoSendTimer(sessionId: string) {
   const handle = autoSendTimers.get(sessionId);
@@ -123,6 +137,7 @@ export interface WorkbenchStore {
   commands: CommandPreset[];
   highlightRules: HighlightRule[];
   highlightEnabled: boolean;
+  autoReplyRules: AutoReplyRule[];
   sessions: SessionState[];
   activeSessionId: string;
 
@@ -201,6 +216,13 @@ export interface WorkbenchStore {
   deleteHighlightRule: (id: string) => Promise<void>;
   resetHighlightRules: () => Promise<void>;
 
+  // Auto-reply engine
+  setSessionAutoReply: (sessionId: string, enabled: boolean) => void;
+  addAutoReplyRule: (rule: Omit<AutoReplyRule, "id">) => Promise<void>;
+  toggleAutoReplyRule: (id: string) => Promise<void>;
+  deleteAutoReplyRule: (id: string) => Promise<void>;
+  resetAutoReplyHits: (sessionId: string) => void;
+
   // Internal batch handler
   handleBatch: (batch: SessionBatch) => void;
 }
@@ -245,6 +267,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     commands: [],
     highlightRules: DEFAULT_HIGHLIGHT_RULES,
     highlightEnabled: true,
+    autoReplyRules: DEFAULT_AUTO_REPLY_RULES,
     sessions: [initialSession],
     activeSessionId: initialSession.id,
 
@@ -271,12 +294,14 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     init: async () => {
       if (get().initialized) return;
       try {
-        const [ports, settings, commands, highlightRules] = await Promise.all([
-          ipc.listPorts(),
-          ipc.loadSettings(),
-          ipc.loadCommands(),
-          ipc.loadHighlights(),
-        ]);
+        const [ports, settings, commands, highlightRules, autoReplyRules] =
+          await Promise.all([
+            ipc.listPorts(),
+            ipc.loadSettings(),
+            ipc.loadCommands(),
+            ipc.loadHighlights(),
+            ipc.loadAutoReplies(),
+          ]);
         const first = createSession(settings, ports);
         set({
           initialized: true,
@@ -284,6 +309,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           settings,
           commands,
           highlightRules,
+          autoReplyRules,
           sessions: [first],
           activeSessionId: first.id,
         });
@@ -415,6 +441,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
     closeSession: async (sessionId) => {
       stopAutoSendTimer(sessionId);
+      clearAutoReplyTimers(sessionId);
       rateSnapshots.delete(sessionId);
       manualDisconnects.add(sessionId);
       reconnectingInFlight.delete(sessionId);
@@ -507,6 +534,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
     disconnect: async (sessionId) => {
       stopAutoSendTimer(sessionId);
+      clearAutoReplyTimers(sessionId);
       rateSnapshots.delete(sessionId);
       manualDisconnects.add(sessionId);
       reconnectingInFlight.delete(sessionId);
@@ -990,8 +1018,48 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       });
     },
 
+    setSessionAutoReply: (sessionId, enabled) => {
+      if (!enabled) clearAutoReplyTimers(sessionId);
+      get().updateSession(sessionId, { autoReplyEnabled: enabled });
+    },
+
+    addAutoReplyRule: async (rule) => {
+      const next: AutoReplyRule = {
+        ...rule,
+        id: `ar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      const autoReplyRules = [...get().autoReplyRules, next];
+      set({ autoReplyRules });
+      await ipc.saveAutoReplies(autoReplyRules).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+    },
+
+    toggleAutoReplyRule: async (id) => {
+      const autoReplyRules = get().autoReplyRules.map((r) =>
+        r.id === id ? { ...r, enabled: !r.enabled } : r
+      );
+      set({ autoReplyRules });
+      await ipc.saveAutoReplies(autoReplyRules).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+    },
+
+    deleteAutoReplyRule: async (id) => {
+      const autoReplyRules = get().autoReplyRules.filter((r) => r.id !== id);
+      set({ autoReplyRules });
+      await ipc.saveAutoReplies(autoReplyRules).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+    },
+
+    resetAutoReplyHits: (sessionId) => {
+      get().updateSession(sessionId, { autoReplyHits: {} });
+    },
+
     handleBatch: (batch) => {
       let reconnectedPort: string | null = null;
+      const rxForAutoReply: { pkt: import("../types/serial").Packet; encoding: import("../types/serial").TextEncoding }[] = [];
       set((state) => ({
         sessions: state.sessions.map((s) => {
           if (s.id !== batch.session_id) return s;
@@ -1038,6 +1106,13 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                       ? [...next.packets, ...ev.packets].slice(-MAX_LOG_ROWS)
                       : [...next.packets, ...ev.packets];
                   next.packets = combined;
+                  if (next.autoReplyEnabled && !next.fileSending) {
+                    for (const pkt of ev.packets) {
+                      if (!pkt.tx) {
+                        rxForAutoReply.push({ pkt, encoding: next.textEncoding });
+                      }
+                    }
+                  }
                 }
                 next.rx = ev.rx;
                 next.tx = ev.tx;
@@ -1115,6 +1190,70 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       }));
       if (reconnectedPort) {
         get().showToast(`${reconnectedPort} 已自动重连`, "success");
+      }
+
+      if (rxForAutoReply.length > 0) {
+        const rules = get().autoReplyRules;
+        const now = performance.now();
+        for (const { pkt, encoding } of rxForAutoReply) {
+          const matched = matchAutoReplyRules(pkt, rules, encoding);
+          for (const rule of matched) {
+            // Prevent runaway feedback storms on hardware loopback (min 40ms cooldown per rule)
+            const key = `${batch.session_id}:${rule.id}`;
+            const last = autoReplyCooldown.get(key) ?? 0;
+            if (now - last < Math.max(40, rule.delayMs)) continue;
+            autoReplyCooldown.set(key, now);
+
+            const dispatch = () => {
+              const cur = get().sessions.find((x) => x.id === batch.session_id);
+              if (!cur || !cur.autoReplyEnabled || cur.status !== "connected" || cur.fileSending) {
+                return;
+              }
+              void get()
+                .send(
+                  batch.session_id,
+                  {
+                    input: rule.replyPayload,
+                    mode: rule.replyMode,
+                    checksum: rule.replyChecksum,
+                    ending: rule.replyEnding,
+                  },
+                  { recordHistory: false }
+                )
+                .then((ok) => {
+                  if (!ok) return;
+                  set((st) => ({
+                    sessions: st.sessions.map((x) =>
+                      x.id === batch.session_id
+                        ? {
+                            ...x,
+                            autoReplyHits: {
+                              ...x.autoReplyHits,
+                              [rule.id]: (x.autoReplyHits[rule.id] ?? 0) + 1,
+                            },
+                          }
+                        : x
+                    ),
+                  }));
+                });
+            };
+
+            if (rule.delayMs > 0) {
+              let setRef = autoReplyTimers.get(batch.session_id);
+              if (!setRef) {
+                setRef = new Set();
+                autoReplyTimers.set(batch.session_id, setRef);
+              }
+              const timerId = window.setTimeout(() => {
+                setRef?.delete(timerId);
+                dispatch();
+              }, rule.delayMs);
+              setRef.add(timerId);
+            } else {
+              dispatch();
+            }
+          }
+        }
       }
     },
   };

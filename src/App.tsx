@@ -5,6 +5,7 @@ import { StatusBar } from "./layout/StatusBar";
 import { PortsPanel } from "./features/PortsPanel";
 import { CommandsPanel } from "./features/CommandsPanel";
 import { TransferPanel } from "./features/TransferPanel";
+import { AutoReplyPanel } from "./features/AutoReplyPanel";
 import { InspectorPanel } from "./features/InspectorPanel";
 import { SessionTabs } from "./features/SessionTabs";
 import { TerminalView } from "./features/TerminalView";
@@ -102,6 +103,9 @@ export default function App() {
       } else if (e.altKey && e.key === "6") {
         e.preventDefault();
         store.setPlotterOpen(!store.plotterOpen);
+      } else if (e.altKey && e.key === "7") {
+        e.preventDefault();
+        store.toggleLeftPanel("autoreply");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -150,6 +154,7 @@ export default function App() {
               {leftPanel === "ports" && <PortsPanel />}
               {leftPanel === "commands" && <CommandsPanel />}
               {leftPanel === "transfer" && <TransferPanel />}
+              {leftPanel === "autoreply" && <AutoReplyPanel />}
             </div>
             <div
               onMouseDown={(e) => {

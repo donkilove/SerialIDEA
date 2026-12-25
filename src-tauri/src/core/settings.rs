@@ -69,6 +69,21 @@ pub struct HighlightRule {
     pub enabled: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoReplyRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub match_mode: String,
+    pub match_pattern: String,
+    pub reply_payload: String,
+    pub reply_mode: char,
+    pub reply_checksum: char,
+    pub reply_ending: usize,
+    pub delay_ms: u64,
+}
+
 impl Settings {
     pub fn load() -> Self {
         let mut settings = Self::default();
@@ -211,6 +226,54 @@ pub fn save_highlights(rules: &[HighlightRule]) -> io::Result<()> {
     fs::write(path, data)
 }
 
+pub fn load_auto_replies() -> Vec<AutoReplyRule> {
+    let Some(path) = auto_replies_path() else {
+        return default_auto_replies();
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return default_auto_replies();
+    };
+    serde_json::from_str(&contents).unwrap_or_else(|_| default_auto_replies())
+}
+
+pub fn save_auto_replies(rules: &[AutoReplyRule]) -> io::Result<()> {
+    let path = auto_replies_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
+    let parent = path.parent().expect("auto_replies path has a parent");
+    fs::create_dir_all(parent)?;
+    let data = serde_json::to_string_pretty(rules).map_err(io::Error::other)?;
+    fs::write(path, data)
+}
+
+pub fn default_auto_replies() -> Vec<AutoReplyRule> {
+    vec![
+        AutoReplyRule {
+            id: "ar-at-ok".into(),
+            name: "AT 握手回复 OK".into(),
+            enabled: true,
+            match_mode: "text".into(),
+            match_pattern: "AT".into(),
+            reply_payload: "OK".into(),
+            reply_mode: 'T',
+            reply_checksum: 'N',
+            reply_ending: 1,
+            delay_ms: 10,
+        },
+        AutoReplyRule {
+            id: "ar-modbus-03".into(),
+            name: "Modbus 03 模拟从站回复".into(),
+            enabled: false,
+            match_mode: "hex".into(),
+            match_pattern: "01 03".into(),
+            reply_payload: "01 03 02 00 64".into(),
+            reply_mode: 'H',
+            reply_checksum: 'C',
+            reply_ending: 0,
+            delay_ms: 15,
+        },
+    ]
+}
+
 pub fn default_highlights() -> Vec<HighlightRule> {
     vec![
         HighlightRule {
@@ -312,6 +375,10 @@ fn commands_path() -> Option<PathBuf> {
 
 fn highlights_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("highlights.json"))
+}
+
+fn auto_replies_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("autoreply.json"))
 }
 
 #[cfg(test)]

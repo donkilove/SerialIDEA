@@ -2,6 +2,7 @@ import {
   Activity,
   Binary,
   BookMarked,
+  Bot,
   Cable,
   HardDriveUpload,
   PanelBottom,
@@ -45,6 +46,7 @@ export function LeftStripe() {
     { id: "ports", title: "串口与参数 (Alt+1)", icon: <Cable className="w-[18px] h-[18px]" /> },
     { id: "commands", title: "指令库与预设 (Alt+2)", icon: <BookMarked className="w-[18px] h-[18px]" /> },
     { id: "transfer", title: "文件发送与抓包 (Alt+3)", icon: <HardDriveUpload className="w-[18px] h-[18px]" /> },
+    { id: "autoreply", title: "自动应答规则 (Alt+7)", icon: <Bot className="w-[18px] h-[18px]" /> },
   ];
 
   return (

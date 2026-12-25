@@ -16,6 +16,8 @@ pub fn run() {
             commands::save_commands,
             commands::load_highlights,
             commands::save_highlights,
+            commands::load_auto_replies,
+            commands::save_auto_replies,
             commands::connect_session,
             commands::disconnect_session,
             commands::close_session,

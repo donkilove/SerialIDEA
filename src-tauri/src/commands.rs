@@ -1,7 +1,7 @@
 use crate::core::codec;
 use crate::core::link::{self, Config, PortInfo};
 use crate::core::session::{SessionBatch, SessionManager};
-use crate::core::settings::{self, CommandPreset, HighlightRule, Settings};
+use crate::core::settings::{self, AutoReplyRule, CommandPreset, HighlightRule, Settings};
 use serde::Deserialize;
 use std::path::PathBuf;
 use tauri::State;
@@ -66,6 +66,16 @@ pub fn load_highlights() -> Vec<HighlightRule> {
 #[tauri::command]
 pub fn save_highlights(rules: Vec<HighlightRule>) -> Result<(), String> {
     settings::save_highlights(&rules).map_err(|err| format!("保存高亮规则失败：{err}"))
+}
+
+#[tauri::command]
+pub fn load_auto_replies() -> Vec<AutoReplyRule> {
+    settings::load_auto_replies()
+}
+
+#[tauri::command]
+pub fn save_auto_replies(rules: Vec<AutoReplyRule>) -> Result<(), String> {
+    settings::save_auto_replies(&rules).map_err(|err| format!("保存自动应答规则失败：{err}"))
 }
 
 #[tauri::command]
