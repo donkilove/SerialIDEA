@@ -89,6 +89,22 @@ impl Log {
         }
         out
     }
+    pub fn received_snapshot(&self, hex: bool) -> String {
+        let mut out = String::new();
+        for packet in &self.rows {
+            if !packet.tx {
+                writeln!(out, "{}  RX  {}", packet.time, packet.text(hex)).unwrap();
+            }
+        }
+        out
+    }
+    pub fn received_bytes(&self) -> Vec<u8> {
+        self.rows
+            .iter()
+            .filter(|packet| !packet.tx)
+            .flat_map(|packet| packet.bytes.iter().copied())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +118,21 @@ mod tests {
             assert!(encode(bad, true, 0).is_err());
         }
     }
+    #[test]
+    fn received_export_excludes_transmitted_packets() {
+        let mut log = Log::default();
+        log.push("one".into(), true, vec![0xA0]);
+        log.push("two".into(), false, vec![0x00, 0xFF]);
+        log.push("three".into(), true, vec![0xB0]);
+        log.push("four".into(), false, vec![0x41]);
+
+        assert_eq!(
+            log.received_snapshot(true),
+            "two  RX  00 FF\nfour  RX  41\n"
+        );
+        assert_eq!(log.received_bytes(), [0x00, 0xFF, 0x41]);
+    }
+
     #[test]
     fn freeze_does_not_stop_capture() {
         let mut log = Log::default();
