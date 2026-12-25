@@ -1,0 +1,119 @@
+use std::collections::VecDeque;
+use std::fmt::Write;
+use std::sync::Arc;
+
+pub const ENDINGS: [&str; 4] = ["", "\r\n", "\n", "\r"];
+pub const LIMIT: usize = 4096;
+
+pub fn encode(input: &str, hex: bool, ending: usize) -> Result<Vec<u8>, String> {
+    let mut data = if hex {
+        let digits: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+        if !digits.len().is_multiple_of(2) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("HEX 需成对输入，例如 01 03 FF".into());
+        }
+        (0..digits.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+            .collect()
+    } else {
+        input.as_bytes().to_vec()
+    };
+    data.extend_from_slice(ENDINGS[ending].as_bytes());
+    match data.len() {
+        0 => Err("请输入发送内容".into()),
+        1..=65536 => Ok(data),
+        _ => Err("单次最多发送 64 KiB".into()),
+    }
+}
+
+pub struct Packet {
+    pub time: String,
+    pub tx: bool,
+    pub bytes: Vec<u8>,
+}
+
+impl Packet {
+    pub fn text(&self, hex: bool) -> String {
+        if hex {
+            let mut s = String::with_capacity(self.bytes.len() * 3);
+            for byte in &self.bytes {
+                write!(s, "{byte:02X} ").unwrap();
+            }
+            s.pop();
+            s
+        } else {
+            String::from_utf8_lossy(&self.bytes)
+                .replace('\r', "\\r")
+                .replace('\n', "\\n")
+                .replace('\0', "\\0")
+        }
+    }
+    pub fn direction(&self) -> &'static str {
+        if self.tx { "TX" } else { "RX" }
+    }
+}
+
+pub type Rows = VecDeque<Arc<Packet>>;
+
+#[derive(Default)]
+pub struct Log {
+    pub rows: Rows,
+    pub frozen: Option<Rows>,
+    pub rx: u64,
+    pub tx: u64,
+    pub lost: u64,
+    pub expired: u64,
+}
+
+impl Log {
+    pub fn push(&mut self, time: String, tx: bool, bytes: Vec<u8>) {
+        let count = bytes.len() as u64;
+        if tx {
+            self.tx += count;
+        } else {
+            self.rx += count;
+        }
+        if self.rows.len() == LIMIT {
+            self.rows.pop_front();
+            self.expired += 1;
+        }
+        self.rows.push_back(Arc::new(Packet { time, tx, bytes }));
+    }
+    pub fn visible(&self) -> &Rows {
+        self.frozen.as_ref().unwrap_or(&self.rows)
+    }
+    pub fn snapshot(&self, hex: bool) -> String {
+        let mut out = String::new();
+        for p in self.visible() {
+            writeln!(out, "{}  {}  {}", p.time, p.direction(), p.text(hex)).unwrap();
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wire_bytes() {
+        assert_eq!(encode("00 fF 0a", true, 0).unwrap(), [0, 255, 10]);
+        assert_eq!(encode("你好", false, 1).unwrap(), "你好\r\n".as_bytes());
+        for bad in ["f", "z0", "中文", " "] {
+            assert!(encode(bad, true, 0).is_err());
+        }
+    }
+    #[test]
+    fn freeze_does_not_stop_capture() {
+        let mut log = Log::default();
+        log.push("now".into(), true, vec![0, 255]);
+        log.frozen = Some(log.rows.clone());
+        for _ in 0..LIMIT {
+            log.push("next".into(), false, vec![65]);
+        }
+        assert_eq!(log.snapshot(true), "now  TX  00 FF\n");
+        assert_eq!((log.rx, log.tx, log.expired), (LIMIT as u64, 2, 1));
+        log.frozen = None;
+        assert_eq!(log.visible().len(), LIMIT);
+        assert_eq!(log.visible()[0].text(false), "A");
+    }
+}
