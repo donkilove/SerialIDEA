@@ -62,6 +62,7 @@ struct AppState {
     input: Entity<InputState>,
     baud_input: Entity<InputState>,
     view_mode: char,
+    presets: Vec<String>,
     ending: usize,
     follow: bool,
     auto_send: bool,
@@ -93,6 +94,7 @@ impl AppState {
             flow: self.flow,
             send_mode: self.send_mode,
             view_mode: self.view_mode,
+            presets: self.presets.clone(),
             ending: self.ending,
             follow: self.follow,
             interval_ms: self.interval_ms,
@@ -347,6 +349,39 @@ impl AppState {
         if let Some(link) = self.link.as_ref() {
             link.cancel_file();
         }
+        cx.notify();
+    }
+
+    fn save_preset(&mut self, slot: usize, cx: &mut Context<Self>) {
+        let value = self.input.read(cx).value().to_string();
+        if value.is_empty() {
+            self.error = Some("发送内容为空，无法保存预设".into());
+        } else {
+            if self.presets.len() <= slot {
+                self.presets.resize(slot + 1, String::new());
+            }
+            self.presets[slot] = value;
+            self.persist_settings(cx);
+            self.error = None;
+        }
+        cx.notify();
+    }
+
+    fn load_preset(&mut self, slot: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(value) = self
+            .presets
+            .get(slot)
+            .filter(|value| !value.is_empty())
+            .cloned()
+        else {
+            self.error = Some("该预设槽位为空".into());
+            cx.notify();
+            return;
+        };
+        self.input.update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+        });
+        self.error = None;
         cx.notify();
     }
 
@@ -1208,6 +1243,34 @@ impl AppState {
                                 .child(label)
                         },
                     ))
+                    .children((0..8).map(|slot| {
+                        let saved = self
+                            .presets
+                            .get(slot)
+                            .is_some_and(|preset| !preset.is_empty());
+                        div()
+                            .id(SharedString::from(format!("preset-{slot}")))
+                            .px(px(5.))
+                            .py(px(3.))
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .text_size(px(9.))
+                            .text_color(color(if saved { GREEN } else { MUTED }))
+                            .bg(color(if saved { SURFACE } else { PANEL }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    this.load_preset(slot, window, cx);
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.save_preset(slot, cx);
+                                }),
+                            )
+                            .child(format!("{}{}", slot + 1, if saved { "*" } else { "" }))
+                    }))
                     .child(div().mx(px(3.)).w(px(1.)).h(px(14.)).bg(color(LINE)))
                     .children(endings.iter().enumerate().map(|(i, label)| {
                         let active = i == self.ending;
@@ -1497,6 +1560,7 @@ fn main() {
                         input,
                         baud_input,
                         view_mode: prefs.view_mode,
+                        presets: prefs.presets.clone(),
                         ending: prefs.ending,
                         follow: prefs.follow,
                         auto_send: false,

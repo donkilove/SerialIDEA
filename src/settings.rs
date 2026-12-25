@@ -13,6 +13,7 @@ pub struct Settings {
     pub ending: usize,
     pub follow: bool,
     pub interval_ms: u64,
+    pub presets: Vec<String>,
 }
 
 impl Default for Settings {
@@ -29,6 +30,7 @@ impl Default for Settings {
             ending: 1,
             follow: true,
             interval_ms: 500,
+            presets: vec![String::new(); 8],
         }
     }
 }
@@ -46,6 +48,16 @@ impl Settings {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
+            if let Some(slot) = key
+                .strip_prefix("preset_")
+                .and_then(|slot| slot.parse::<usize>().ok())
+                .filter(|slot| *slot < 8)
+            {
+                if let Some(preset) = decode_preset(value) {
+                    settings.presets[slot] = preset;
+                }
+                continue;
+            }
             match key {
                 "port" if !value.is_empty() => settings.port = value.into(),
                 "baud" if value.parse::<u32>().is_ok_and(|n| n > 0) => settings.baud = value.into(),
@@ -83,23 +95,62 @@ impl Settings {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
         let parent = path.parent().expect("settings path has a parent");
         fs::create_dir_all(parent)?;
-        fs::write(
-            path,
-            format!(
-                "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nview_mode={}\nending={}\nfollow={}\ninterval_ms={}\n",
-                self.port,
-                self.baud,
-                self.bits,
-                self.stop,
-                self.parity,
-                self.flow,
-                self.send_mode,
-                self.view_mode,
-                self.ending,
-                self.follow,
-                self.interval_ms,
-            ),
-        )
+        let mut contents = format!(
+            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nview_mode={}\nending={}\nfollow={}\ninterval_ms={}\n",
+            self.port,
+            self.baud,
+            self.bits,
+            self.stop,
+            self.parity,
+            self.flow,
+            self.send_mode,
+            self.view_mode,
+            self.ending,
+            self.follow,
+            self.interval_ms,
+        );
+        for (slot, preset) in self.presets.iter().take(8).enumerate() {
+            contents.push_str(&format!("preset_{slot}={}", encode_preset(preset)));
+            contents.push('\n');
+        }
+        fs::write(path, contents)
+    }
+}
+
+fn encode_preset(preset: &str) -> String {
+    let mut encoded = String::with_capacity(preset.len() * 2);
+    for byte in preset.bytes() {
+        use std::fmt::Write as _;
+        write!(encoded, "{byte:02X}").unwrap();
+    }
+    encoded
+}
+
+fn decode_preset(encoded: &str) -> Option<String> {
+    if !encoded.len().is_multiple_of(2) || !encoded.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&encoded[index..index + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    String::from_utf8(bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_encoding_round_trips_utf8_and_newlines() {
+        let preset = "发送\r\n你好=1";
+        assert_eq!(
+            decode_preset(&encode_preset(preset)).as_deref(),
+            Some(preset)
+        );
+        assert_eq!(decode_preset("0"), None);
+        assert_eq!(decode_preset("GG"), None);
+        assert_eq!(decode_preset("FF"), None);
     }
 }
 
