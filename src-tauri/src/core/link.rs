@@ -1,6 +1,8 @@
 use chrono::{DateTime, Local};
 use serde::Serialize;
-use serialport::{DataBits, FlowControl, Parity, SerialPort, SerialPortType, StopBits};
+use serialport::{
+    ClearBuffer, DataBits, FlowControl, Parity, SerialPort, SerialPortType, StopBits,
+};
 use std::{
     io::{ErrorKind, Read, Write},
     sync::{
@@ -9,11 +11,15 @@ use std::{
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-const POLL: Duration = Duration::from_millis(10);
+const POLL: Duration = Duration::from_millis(5);
+const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_SEND: usize = 64 * 1024;
+const MAX_FRAME_BYTES: usize = 4096;
+pub const DEFAULT_FRAME_TIMEOUT_MS: u64 = 20;
+pub const MAX_FRAME_TIMEOUT_MS: u64 = 5000;
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct PortInfo {
@@ -53,6 +59,7 @@ pub struct Config {
     pub stop: u8,
     pub parity: char,
     pub flow: char,
+    pub frame_timeout_ms: u64,
 }
 
 #[derive(Debug)]
@@ -92,6 +99,7 @@ enum Command {
     StopCapture,
     Dtr(bool),
     Rts(bool),
+    SetFrameTimeout(u64),
 }
 
 #[derive(Clone)]
@@ -140,6 +148,14 @@ impl LinkHandle {
 
     pub fn set_rts(&self, enabled: bool) -> Result<(), String> {
         self.send_cmd(Command::Rts(enabled), "串口命令队列已满，请稍后重试")
+    }
+
+    pub fn set_frame_timeout(&self, timeout_ms: u64) -> Result<(), String> {
+        let clamped = timeout_ms.min(MAX_FRAME_TIMEOUT_MS);
+        self.send_cmd(
+            Command::SetFrameTimeout(clamped),
+            "串口命令队列已满，请稍后重试",
+        )
     }
 
     pub fn close(&self) {
@@ -238,18 +254,151 @@ impl Output {
         }
     }
 
-    fn data(&mut self, sent: bool, bytes: Vec<u8>) {
+    fn data_at(&mut self, sent: bool, time: DateTime<Local>, bytes: Vec<u8>) {
         self.report_loss();
         let size = bytes.len();
         if self.lost > 0 {
             self.lost = self.lost.saturating_add(size);
-        } else if let Err(err) = self.tx.try_send(Event::Data(sent, Local::now(), bytes)) {
+        } else if let Err(err) = self.tx.try_send(Event::Data(sent, time, bytes)) {
             let dropped = match err {
                 TrySendError::Full(Event::Data(_, _, bytes)) => bytes.len(),
                 TrySendError::Full(_) | TrySendError::Disconnected(_) => size,
             };
             self.lost = self.lost.saturating_add(dropped);
         }
+    }
+
+    fn data(&mut self, sent: bool, bytes: Vec<u8>) {
+        self.data_at(sent, Local::now(), bytes);
+    }
+}
+
+/// Coalesces fragmented serial `read()` chunks into logical frames using an idle timeout.
+struct RxAssembler {
+    buf: Vec<u8>,
+    first_at: Option<DateTime<Local>>,
+    last_at: Option<Instant>,
+    timeout: Duration,
+}
+
+impl RxAssembler {
+    fn new(timeout_ms: u64) -> Self {
+        Self {
+            buf: Vec::with_capacity(256),
+            first_at: None,
+            last_at: None,
+            timeout: Duration::from_millis(timeout_ms.min(MAX_FRAME_TIMEOUT_MS)),
+        }
+    }
+
+    fn set_timeout(&mut self, timeout_ms: u64, out: &mut Output) {
+        self.timeout = Duration::from_millis(timeout_ms.min(MAX_FRAME_TIMEOUT_MS));
+        if self.timeout.is_zero() {
+            self.flush(out);
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8], now: Instant, wall: DateTime<Local>, out: &mut Output) {
+        if chunk.is_empty() {
+            return;
+        }
+        if self.timeout.is_zero() {
+            out.data_at(false, wall, chunk.to_vec());
+            return;
+        }
+        if self.buf.is_empty() {
+            self.first_at = Some(wall);
+        }
+        self.buf.extend_from_slice(chunk);
+        self.last_at = Some(now);
+        if self.buf.len() >= MAX_FRAME_BYTES {
+            self.flush(out);
+        }
+    }
+
+    fn flush_if_idle(&mut self, now: Instant, out: &mut Output) {
+        if let Some(last) = self.last_at
+            && !self.buf.is_empty()
+            && now.saturating_duration_since(last) >= self.timeout
+        {
+            self.flush(out);
+        }
+    }
+
+    fn flush(&mut self, out: &mut Output) {
+        if self.buf.is_empty() {
+            return;
+        }
+        let bytes = std::mem::take(&mut self.buf);
+        let time = self.first_at.take().unwrap_or_else(Local::now);
+        self.last_at = None;
+        out.data_at(false, time, bytes);
+    }
+}
+
+fn write_chunk(
+    port: &mut Box<dyn SerialPort>,
+    data: &[u8],
+    stop: &AtomicBool,
+    cancelled: Option<&AtomicBool>,
+    is_hardware_flow: bool,
+    sent_prefix: u64,
+    label: &str,
+) -> Result<bool, String> {
+    let _ = port.set_timeout(WRITE_TIMEOUT);
+    let mut written = 0usize;
+    let res = loop {
+        if stop.load(Ordering::Acquire)
+            || cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            break Ok(true);
+        }
+        if written >= data.len() {
+            break Ok(false);
+        }
+        match port.write(&data[written..]) {
+            Ok(0) => {
+                break Err(format_write_timeout(
+                    port,
+                    is_hardware_flow,
+                    sent_prefix + written as u64,
+                    label,
+                ));
+            }
+            Ok(n) => written += n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == ErrorKind::TimedOut => {
+                break Err(format_write_timeout(
+                    port,
+                    is_hardware_flow,
+                    sent_prefix + written as u64,
+                    label,
+                ));
+            }
+            Err(err) => {
+                break Err(format!(
+                    "{label}失败，已写入 {} 字节：{err}",
+                    sent_prefix + written as u64
+                ));
+            }
+        }
+    };
+    let _ = port.set_timeout(POLL);
+    res
+}
+
+fn format_write_timeout(
+    port: &mut Box<dyn SerialPort>,
+    is_hardware_flow: bool,
+    written: u64,
+    label: &str,
+) -> String {
+    if is_hardware_flow && port.read_clear_to_send().ok() == Some(false) {
+        format!(
+            "{label}超时（已启用 RTS/CTS 硬件流控但 CTS 为低电平，若未接流控线请将流控设为「无」）"
+        )
+    } else {
+        format!("{label}超时，已写入 {written} 字节")
     }
 }
 
@@ -258,6 +407,7 @@ fn send_file(
     port: &mut Box<dyn SerialPort>,
     stop: &AtomicBool,
     cancelled: &AtomicBool,
+    is_hardware_flow: bool,
     out: &mut Output,
 ) -> Result<bool, String> {
     let mut file = std::fs::File::open(&path)
@@ -267,7 +417,7 @@ fn send_file(
         .map_err(|error| format!("无法读取文件信息：{error}"))?
         .len();
     let mut sent = 0u64;
-    let mut last_progress = std::time::Instant::now();
+    let mut last_progress = Instant::now();
     let mut buf = [0; 4096];
     loop {
         if stop.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
@@ -280,25 +430,22 @@ fn send_file(
             break;
         }
         let chunk = &buf[..count];
-        let mut written = 0;
-        while written < chunk.len() {
-            if stop.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
-                return Ok(true);
-            }
-            match port.write(&chunk[written..]) {
-                Ok(0) => return Err(format!("文件发送超时，已写入 {sent} 字节")),
-                Ok(n) => written += n,
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) => {
-                    return Err(format!("文件发送失败，已写入 {sent} 字节：{error}"));
-                }
-            }
+        if write_chunk(
+            port,
+            chunk,
+            stop,
+            Some(cancelled),
+            is_hardware_flow,
+            sent,
+            "文件发送",
+        )? {
+            return Ok(true);
         }
         out.data(true, chunk.to_vec());
         sent += count as u64;
         if last_progress.elapsed() >= Duration::from_millis(100) {
             let _ = out.tx.try_send(Event::FileProgress { sent, total });
-            last_progress = std::time::Instant::now();
+            last_progress = Instant::now();
         }
     }
     let _ = out.tx.try_send(Event::FileProgress { sent, total });
@@ -346,7 +493,7 @@ fn record_received(capture: &mut Option<std::fs::File>, bytes: &[u8], out: &mut 
     }
 }
 
-fn connect(config: Config) -> Result<Box<dyn SerialPort>, String> {
+fn connect(config: &Config) -> Result<Box<dyn SerialPort>, String> {
     if config.port.trim().is_empty() {
         return Err("请先选择串口设备".into());
     }
@@ -377,14 +524,18 @@ fn connect(config: Config) -> Result<Box<dyn SerialPort>, String> {
     if config.baud == 0 {
         return Err("波特率必须大于零".into());
     }
-    serialport::new(&config.port, config.baud)
+    let port = serialport::new(&config.port, config.baud)
         .data_bits(bits)
         .stop_bits(stop)
         .parity(parity)
         .flow_control(flow)
         .timeout(POLL)
         .open()
-        .map_err(|err| format!("无法打开 {}：{err}", config.port))
+        .map_err(|err| format!("无法打开 {}：{err}", config.port))?;
+    // Purge stale driver TX/RX queues and clear any lingering comm error flags (e.g. after RTS/CTS timeout).
+    let _ = port.clear(ClearBuffer::All);
+    let _ = port.bytes_to_read();
+    Ok(port)
 }
 
 fn run(
@@ -394,38 +545,45 @@ fn run(
     file_cancelled: &AtomicBool,
     out: &mut Output,
 ) -> Result<(), String> {
-    let mut port = connect(config)?;
+    let is_hardware_flow = config.flow == 'H';
+    let mut port = connect(&config)?;
     if out.tx.send(Event::Opened).is_err() {
+        let _ = port.clear(ClearBuffer::All);
         return Ok(());
     }
     let mut capture = None;
     let mut buf = [0; 4096];
+    let mut assembler = RxAssembler::new(config.frame_timeout_ms);
     let mut last_lines = LineStates::default();
-    let mut next_line_poll = std::time::Instant::now();
+    let mut next_line_poll = Instant::now();
     while !stop.load(Ordering::Acquire) {
         out.report_loss();
         if let Ok(command) = rx.try_recv() {
             match command {
                 Command::Send(data) => {
-                    let mut written = 0;
-                    while written < data.len() && !stop.load(Ordering::Acquire) {
-                        match port.write(&data[written..]) {
-                            Ok(0) => {
-                                return Err(format!("串口写入超时，已写入 {written} 字节"));
-                            }
-                            Ok(n) => written += n,
-                            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                            Err(err) => {
-                                return Err(format!("串口写入失败，已写入 {written} 字节：{err}"));
-                            }
+                    // Flush any buffered RX bytes before transmitting so causal order is preserved.
+                    assembler.flush(out);
+                    match write_chunk(
+                        &mut port,
+                        &data,
+                        stop,
+                        None,
+                        is_hardware_flow,
+                        0,
+                        "串口写入",
+                    ) {
+                        Ok(false) => out.data(true, data),
+                        Ok(true) => {}
+                        Err(err) => {
+                            let _ = port.clear(ClearBuffer::All);
+                            return Err(err);
                         }
-                    }
-                    if written == data.len() {
-                        out.data(true, data);
                     }
                 }
                 Command::SendFile(path) => {
-                    let result = send_file(path, &mut port, stop, file_cancelled, out);
+                    assembler.flush(out);
+                    let result =
+                        send_file(path, &mut port, stop, file_cancelled, is_hardware_flow, out);
                     let event = match result {
                         Ok(cancelled) => Event::FileFinished {
                             cancelled,
@@ -446,9 +604,11 @@ fn run(
                 Command::Rts(enabled) => port
                     .write_request_to_send(enabled)
                     .map_err(|err| format!("设置 RTS 失败：{err}"))?,
+                Command::SetFrameTimeout(ms) => assembler.set_timeout(ms, out),
             }
         }
-        if std::time::Instant::now() >= next_line_poll {
+        let now = Instant::now();
+        if now >= next_line_poll {
             let lines = LineStates {
                 cts: port.read_clear_to_send().ok(),
                 dsr: port.read_data_set_ready().ok(),
@@ -458,13 +618,16 @@ fn run(
             if lines != last_lines && out.tx.try_send(Event::Lines(lines)).is_ok() {
                 last_lines = lines;
             }
-            next_line_poll = std::time::Instant::now() + Duration::from_millis(250);
+            next_line_poll = now + Duration::from_millis(250);
         }
         match port.read(&mut buf) {
-            Ok(0) => return Err("串口已断开".into()),
+            Ok(0) => {
+                assembler.flush(out);
+                return Err("串口已断开".into());
+            }
             Ok(n) => {
                 record_received(&mut capture, &buf[..n], out);
-                out.data(false, buf[..n].to_vec());
+                assembler.push(&buf[..n], Instant::now(), Local::now(), out);
             }
             Err(err)
                 if matches!(
@@ -472,11 +635,17 @@ fn run(
                     ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
                 ) =>
             {
-                continue;
+                assembler.flush_if_idle(Instant::now(), out);
             }
-            Err(err) => return Err(format!("串口读取失败：{err}")),
+            Err(err) => {
+                assembler.flush(out);
+                let _ = port.clear(ClearBuffer::All);
+                return Err(format!("串口读取失败：{err}"));
+            }
         }
     }
+    assembler.flush(out);
+    let _ = port.clear(ClearBuffer::All);
     Ok(())
 }
 
@@ -497,6 +666,7 @@ mod tests {
             stop: 1,
             parity: 'N',
             flow: 'N',
+            frame_timeout_ms: DEFAULT_FRAME_TIMEOUT_MS,
         });
         assert!(matches!(next(&link), Event::Error(msg) if msg.contains("串口设备")));
     }
@@ -510,6 +680,7 @@ mod tests {
             stop: 1,
             parity: 'X',
             flow: 'N',
+            frame_timeout_ms: DEFAULT_FRAME_TIMEOUT_MS,
         });
         assert!(matches!(next(&link), Event::Error(msg) if msg.contains("校验")));
         assert!(link.send(vec![1]).is_err());
@@ -531,6 +702,58 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Lost(3))));
         out.data(false, vec![5]);
         assert!(matches!(rx.try_recv(), Ok(Event::Data(false, _, bytes)) if bytes == [5]));
+    }
+
+    #[test]
+    fn rx_assembler_coalesces_within_idle_timeout() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut out = Output { tx, lost: 0 };
+        let mut asm = RxAssembler::new(20);
+        let t0 = Instant::now();
+        let w0 = Local::now();
+
+        asm.push(b"0", t0, w0, &mut out);
+        asm.push(b"0", t0 + Duration::from_millis(5), Local::now(), &mut out);
+        asm.push(
+            b"0001",
+            t0 + Duration::from_millis(12),
+            Local::now(),
+            &mut out,
+        );
+
+        // Still within 20ms idle window after last chunk
+        asm.flush_if_idle(t0 + Duration::from_millis(25), &mut out);
+        assert!(rx.try_recv().is_err());
+
+        // Past 20ms idle window -> emits one complete frame with first-byte timestamp
+        asm.flush_if_idle(t0 + Duration::from_millis(33), &mut out);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Data(false, ts, bytes)) if ts == w0 && bytes == b"000001"
+        ));
+    }
+
+    #[test]
+    fn rx_assembler_zero_timeout_emits_immediately() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut out = Output { tx, lost: 0 };
+        let mut asm = RxAssembler::new(0);
+        asm.push(b"0", Instant::now(), Local::now(), &mut out);
+        asm.push(b"1", Instant::now(), Local::now(), &mut out);
+        assert!(matches!(rx.try_recv(), Ok(Event::Data(false, _, bytes)) if bytes == b"0"));
+        assert!(matches!(rx.try_recv(), Ok(Event::Data(false, _, bytes)) if bytes == b"1"));
+    }
+
+    #[test]
+    fn rx_assembler_flushes_at_max_frame_size() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut out = Output { tx, lost: 0 };
+        let mut asm = RxAssembler::new(50);
+        let chunk = vec![0xAA; MAX_FRAME_BYTES];
+        asm.push(&chunk, Instant::now(), Local::now(), &mut out);
+        assert!(
+            matches!(rx.try_recv(), Ok(Event::Data(false, _, bytes)) if bytes.len() == MAX_FRAME_BYTES)
+        );
     }
 
     #[test]
@@ -561,28 +784,52 @@ mod tests {
     fn hardware_loopback_round_trip() {
         let port = std::env::var("COMTESTER_HW_PORT")
             .expect("set COMTESTER_HW_PORT (e.g. COM10) to run hardware loopback test");
+        let baud = std::env::var("COMTESTER_HW_BAUD")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(9600);
+
+        // Verify 5x HEX + 5x UTF-8 single-frame echoes with default 20ms frame coalescing.
         let link = open(Config {
             port,
-            baud: 115200,
+            baud,
             bits: 8,
             stop: 1,
             parity: 'N',
             flow: 'N',
+            frame_timeout_ms: DEFAULT_FRAME_TIMEOUT_MS,
         });
         assert!(matches!(next(&link), Event::Opened));
 
-        let payload = b"ComTester-HW-Loopback\x00\xFF\r\n".to_vec();
-        link.send(payload.clone()).unwrap();
+        let cases: &[&[u8]] = &[
+            &[0x00, 0x00, 0x01],
+            &[0x00, 0x00, 0x01],
+            &[0x00, 0x00, 0x01],
+            &[0x00, 0x00, 0x01],
+            &[0x00, 0x00, 0x01],
+            b"000001",
+            b"000001",
+            b"000001",
+            b"000001",
+            b"000001",
+        ];
 
-        let mut received = Vec::new();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while received.len() < payload.len() && std::time::Instant::now() < deadline {
-            if let Ok(Event::Data(false, _, bytes)) =
-                link.events.recv_timeout(Duration::from_millis(200))
-            {
-                received.extend_from_slice(&bytes);
+        for (idx, payload) in cases.iter().enumerate() {
+            link.send(payload.to_vec()).unwrap();
+            let mut received = None;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while received.is_none() && Instant::now() < deadline {
+                match link.events.recv_timeout(Duration::from_millis(200)) {
+                    Ok(Event::Data(false, _, bytes)) => received = Some(bytes),
+                    Ok(Event::Error(err)) => panic!("unexpected error on frame #{idx}: {err}"),
+                    _ => {}
+                }
             }
+            assert_eq!(
+                received.as_deref(),
+                Some(*payload),
+                "frame #{idx} mismatch or split"
+            );
         }
-        assert_eq!(received, payload);
     }
 }

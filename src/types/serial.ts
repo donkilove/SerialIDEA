@@ -59,6 +59,7 @@ export interface Settings {
   follow: boolean;
   show_time: boolean;
   interval_ms: number;
+  frame_timeout_ms: number;
   presets: string[];
 }
 
@@ -100,6 +101,7 @@ export interface SessionState {
   ending: number;
   follow: boolean;
   showTime: boolean;
+  frameTimeoutMs: number;
   autoSend: boolean;
   intervalMs: number;
   intervalInput: string;

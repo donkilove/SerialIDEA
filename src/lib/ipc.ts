@@ -40,6 +40,7 @@ export async function connectSession(
     stop: number;
     parity: ParityMode;
     flow: FlowMode;
+    frame_timeout_ms: number;
   },
   onBatch: (batch: SessionBatch) => void
 ): Promise<void> {
@@ -91,6 +92,13 @@ export async function setModemLine(
   enabled: boolean
 ): Promise<void> {
   return invoke<void>("set_modem_line", { sessionId, line, enabled });
+}
+
+export async function setFrameTimeout(
+  sessionId: string,
+  timeoutMs: number
+): Promise<void> {
+  return invoke<void>("set_frame_timeout", { sessionId, timeoutMs });
 }
 
 export async function sendFile(sessionId: string, path: string): Promise<void> {

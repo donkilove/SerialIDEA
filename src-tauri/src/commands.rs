@@ -7,6 +7,10 @@ use std::path::PathBuf;
 use tauri::State;
 use tauri::ipc::Channel;
 
+fn default_frame_timeout_ms() -> u64 {
+    link::DEFAULT_FRAME_TIMEOUT_MS
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ConnectConfig {
     pub port: String,
@@ -15,6 +19,8 @@ pub struct ConnectConfig {
     pub stop: u8,
     pub parity: char,
     pub flow: char,
+    #[serde(default = "default_frame_timeout_ms")]
+    pub frame_timeout_ms: u64,
 }
 
 #[tauri::command]
@@ -60,6 +66,7 @@ pub fn connect_session(
             stop: config.stop,
             parity: config.parity,
             flow: config.flow,
+            frame_timeout_ms: config.frame_timeout_ms,
         },
         on_event,
     )
@@ -115,6 +122,15 @@ pub fn set_modem_line(
         "RTS" => manager.set_line(&session_id, false, enabled),
         _ => Err(format!("不支持的控制线：{line}")),
     }
+}
+
+#[tauri::command]
+pub fn set_frame_timeout(
+    session_id: String,
+    timeout_ms: u64,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.set_frame_timeout(&session_id, timeout_ms)
 }
 
 #[tauri::command]

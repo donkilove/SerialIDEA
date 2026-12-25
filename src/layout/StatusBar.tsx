@@ -102,6 +102,12 @@ export function StatusBar() {
 
         <span className="text-[#d4d8e1]">{VIEW_LABEL[session.viewMode]}</span>
         <span className="text-[#d4d8e1]">{ENDINGS[session.ending]}</span>
+        <span
+          className="text-[#b4bac6]"
+          title="接收空闲超时合包窗口"
+        >
+          {session.frameTimeoutMs > 0 ? `${session.frameTimeoutMs}ms` : "Raw"}
+        </span>
       </div>
     </footer>
   );
