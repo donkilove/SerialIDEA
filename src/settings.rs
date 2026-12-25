@@ -8,7 +8,7 @@ pub struct Settings {
     pub stop: String,
     pub parity: char,
     pub flow: char,
-    pub hex_send: bool,
+    pub send_mode: char,
     pub hex_view: bool,
     pub ending: usize,
     pub follow: bool,
@@ -24,7 +24,7 @@ impl Default for Settings {
             stop: "1".into(),
             parity: 'N',
             flow: 'N',
-            hex_send: false,
+            send_mode: 'T',
             hex_view: false,
             ending: 1,
             follow: true,
@@ -57,7 +57,10 @@ impl Settings {
                 "flow" if matches!(value, "N" | "H" | "S") => {
                     settings.flow = value.chars().next().unwrap()
                 }
-                "hex_send" => settings.hex_send = value == "true",
+                "send_mode" if matches!(value, "T" | "H" | "D") => {
+                    settings.send_mode = value.chars().next().unwrap()
+                }
+                "hex_send" => settings.send_mode = if value == "true" { 'H' } else { 'T' },
                 "hex_view" => settings.hex_view = value == "true",
                 "ending" if value.parse::<usize>().is_ok_and(|n| n < 4) => {
                     settings.ending = value.parse().unwrap()
@@ -80,14 +83,14 @@ impl Settings {
         fs::write(
             path,
             format!(
-                "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nhex_send={}\nhex_view={}\nending={}\nfollow={}\ninterval_ms={}\n",
+                "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nhex_view={}\nending={}\nfollow={}\ninterval_ms={}\n",
                 self.port,
                 self.baud,
                 self.bits,
                 self.stop,
                 self.parity,
                 self.flow,
-                self.hex_send,
+                self.send_mode,
                 self.hex_view,
                 self.ending,
                 self.follow,

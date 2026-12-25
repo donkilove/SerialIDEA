@@ -5,18 +5,37 @@ use std::sync::Arc;
 pub const ENDINGS: [&str; 4] = ["", "\r\n", "\n", "\r"];
 pub const LIMIT: usize = 4096;
 
-pub fn encode(input: &str, hex: bool, ending: usize) -> Result<Vec<u8>, String> {
-    let mut data = if hex {
-        let digits: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-        if !digits.len().is_multiple_of(2) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("HEX 需成对输入，例如 01 03 FF".into());
+pub fn encode(input: &str, mode: char, ending: usize) -> Result<Vec<u8>, String> {
+    let mut data = match mode {
+        'H' => {
+            let digits: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+            if !digits.len().is_multiple_of(2) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("HEX 需成对输入，例如 01 03 FF".into());
+            }
+            (0..digits.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+                .collect()
         }
-        (0..digits.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
-            .collect()
-    } else {
-        input.as_bytes().to_vec()
+        'D' => {
+            let values: Vec<_> = input
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|value| !value.is_empty())
+                .map(|value| {
+                    value
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|number| *number <= u8::MAX as u16)
+                        .map(|number| number as u8)
+                        .ok_or_else(|| format!("无效十进制字节：{value}（范围 0–255）"))
+                })
+                .collect::<Result<_, _>>()?;
+            if values.is_empty() {
+                return Err("请输入十进制字节，例如 0 13 255".into());
+            }
+            values
+        }
+        _ => input.as_bytes().to_vec(),
     };
     data.extend_from_slice(ENDINGS[ending].as_bytes());
     match data.len() {
@@ -112,10 +131,14 @@ mod tests {
     use super::*;
     #[test]
     fn wire_bytes() {
-        assert_eq!(encode("00 fF 0a", true, 0).unwrap(), [0, 255, 10]);
-        assert_eq!(encode("你好", false, 1).unwrap(), "你好\r\n".as_bytes());
+        assert_eq!(encode("00 fF 0a", 'H', 0).unwrap(), [0, 255, 10]);
+        assert_eq!(encode("你好", 'T', 1).unwrap(), "你好\r\n".as_bytes());
+        assert_eq!(encode("0, 13 255", 'D', 0).unwrap(), [0, 13, 255]);
         for bad in ["f", "z0", "中文", " "] {
-            assert!(encode(bad, true, 0).is_err());
+            assert!(encode(bad, 'H', 0).is_err());
+        }
+        for bad in ["", "256", "-1", "1, nope"] {
+            assert!(encode(bad, 'D', 0).is_err());
         }
     }
     #[test]

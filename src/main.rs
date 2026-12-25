@@ -51,6 +51,7 @@ struct AppState {
     stop: String,
     parity: char,
     flow: char,
+    send_mode: char,
     dtr: bool,
     rts: bool,
     lines: link::LineStates,
@@ -60,7 +61,6 @@ struct AppState {
     log: data::Log,
     input: Entity<InputState>,
     baud_input: Entity<InputState>,
-    hex_send: bool,
     hex_view: bool,
     ending: usize,
     follow: bool,
@@ -90,7 +90,7 @@ impl AppState {
             stop: self.stop.clone(),
             parity: self.parity,
             flow: self.flow,
-            hex_send: self.hex_send,
+            send_mode: self.send_mode,
             hex_view: self.hex_view,
             ending: self.ending,
             follow: self.follow,
@@ -298,7 +298,7 @@ impl AppState {
         } else if self.connected {
             match data::encode(
                 &self.input.read(cx).value().to_string(),
-                self.hex_send,
+                self.send_mode,
                 self.ending,
             ) {
                 Ok(_) => {
@@ -319,7 +319,7 @@ impl AppState {
             return;
         }
         let value = self.input.read(cx).value().to_string();
-        let bytes = match data::encode(&value, self.hex_send, self.ending) {
+        let bytes = match data::encode(&value, self.send_mode, self.ending) {
             Ok(v) => v,
             Err(e) => {
                 self.error = Some(e);
@@ -972,11 +972,6 @@ impl AppState {
                 cx.listener(move |this, _, _, cx| {
                     match label {
                         "UTF-8" => this.hex_view = false,
-                        "HEX 输入" => {
-                            this.hex_send = !this.hex_send;
-                            this.ending = if this.hex_send { 0 } else { 1 };
-                            this.error = None;
-                        }
                         "HEX" => this.hex_view = true,
                         "自动滚动" => this.follow = !this.follow,
                         "冻结视图" => {
@@ -988,7 +983,7 @@ impl AppState {
                         }
                         _ => {}
                     }
-                    if matches!(label, "UTF-8" | "HEX 输入" | "HEX" | "自动滚动") {
+                    if matches!(label, "UTF-8" | "HEX" | "自动滚动") {
                         this.persist_settings(cx);
                     }
                     this.follow_latest();
@@ -1041,7 +1036,31 @@ impl AppState {
                             .text_color(color(MUTED))
                             .child("SEND"),
                     )
-                    .child(self.toggle("HEX 输入", self.hex_send, false, cx))
+                    .children([("文本", 'T'), ("HEX", 'H'), ("DEC", 'D')].into_iter().map(
+                        |(label, mode)| {
+                            let active = self.send_mode == mode;
+                            div()
+                                .id(SharedString::from(format!("send-mode-{mode}")))
+                                .px(px(7.))
+                                .py(px(4.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(10.))
+                                .text_color(color(if active { TEXT } else { MUTED }))
+                                .bg(color(if active { SURFACE } else { PANEL }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.send_mode = mode;
+                                        this.ending = if mode == 'T' { 1 } else { 0 };
+                                        this.error = None;
+                                        this.persist_settings(cx);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(label)
+                        },
+                    ))
                     .child(div().mx(px(3.)).w(px(1.)).h(px(14.)).bg(color(LINE)))
                     .children(endings.iter().enumerate().map(|(i, label)| {
                         let active = i == self.ending;
@@ -1287,8 +1306,9 @@ fn main() {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let input =
-                        cx.new(|cx| InputState::new(window, cx).placeholder("输入文本或 HEX 字节"));
+                    let input = cx.new(|cx| {
+                        InputState::new(window, cx).placeholder("输入文本、HEX或十进制字节")
+                    });
                     let baud_input = cx.new(|cx| {
                         InputState::new(window, cx)
                             .placeholder("波特率")
@@ -1302,6 +1322,7 @@ fn main() {
                         stop: prefs.stop.clone(),
                         parity: prefs.parity,
                         flow: prefs.flow,
+                        send_mode: prefs.send_mode,
                         dtr: false,
                         rts: false,
                         lines: link::LineStates::default(),
@@ -1311,7 +1332,6 @@ fn main() {
                         log: data::Log::default(),
                         input,
                         baud_input,
-                        hex_send: prefs.hex_send,
                         hex_view: prefs.hex_view,
                         ending: prefs.ending,
                         follow: prefs.follow,
