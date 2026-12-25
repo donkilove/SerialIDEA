@@ -1,4 +1,5 @@
 import {
+  Activity,
   Binary,
   BookMarked,
   Cable,
@@ -37,6 +38,8 @@ export function LeftStripe() {
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel);
   const composerOpen = useWorkbenchStore((s) => s.composerOpen);
   const setComposerOpen = useWorkbenchStore((s) => s.setComposerOpen);
+  const plotterOpen = useWorkbenchStore((s) => s.plotterOpen);
+  const setPlotterOpen = useWorkbenchStore((s) => s.setPlotterOpen);
 
   const topItems: { id: Exclude<LeftToolPanel, null>; title: string; icon: React.ReactNode }[] = [
     { id: "ports", title: "串口与参数 (Alt+1)", icon: <Cable className="w-[18px] h-[18px]" /> },
@@ -60,6 +63,13 @@ export function LeftStripe() {
       </div>
 
       <div className="flex flex-col items-center gap-1.5">
+        <StripeButton
+          active={plotterOpen}
+          title="显示/隐藏实时波形示波器 (Alt+6)"
+          onClick={() => setPlotterOpen(!plotterOpen)}
+        >
+          <Activity className="w-[18px] h-[18px]" />
+        </StripeButton>
         <StripeButton
           active={composerOpen}
           title="显示/隐藏底部发送面板 (Alt+4)"

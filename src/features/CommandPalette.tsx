@@ -21,6 +21,8 @@ export function CommandPalette() {
   const clearLog = useWorkbenchStore((s) => s.clearLog);
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel);
   const toggleRightPanel = useWorkbenchStore((s) => s.toggleRightPanel);
+  const plotterOpen = useWorkbenchStore((s) => s.plotterOpen);
+  const setPlotterOpen = useWorkbenchStore((s) => s.setPlotterOpen);
   const applyCommandPreset = useWorkbenchStore((s) => s.applyCommandPreset);
   const exportSessionLog = useWorkbenchStore((s) => s.exportSessionLog);
 
@@ -97,6 +99,13 @@ export function CommandPalette() {
         detail: "Alt+5",
         run: () => toggleRightPanel("inspector"),
       },
+      {
+        id: "act-panel-plotter",
+        group: "视图",
+        label: plotterOpen ? "隐藏「实时波形示波器」" : "打开「实时波形示波器」",
+        detail: "Alt+6",
+        run: () => setPlotterOpen(!plotterOpen),
+      },
     ];
 
     const presetItems: PaletteItem[] = commands.map((cmd) => ({
@@ -126,6 +135,8 @@ export function CommandPalette() {
     exportSessionLog,
     toggleLeftPanel,
     toggleRightPanel,
+    plotterOpen,
+    setPlotterOpen,
     applyCommandPreset,
   ]);
 

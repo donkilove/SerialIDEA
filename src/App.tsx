@@ -8,6 +8,7 @@ import { TransferPanel } from "./features/TransferPanel";
 import { InspectorPanel } from "./features/InspectorPanel";
 import { SessionTabs } from "./features/SessionTabs";
 import { TerminalView } from "./features/TerminalView";
+import { PlotterView } from "./features/PlotterView";
 import { ComposerPanel } from "./features/ComposerPanel";
 import { CommandPalette } from "./features/CommandPalette";
 import { useWorkbenchStore } from "./store/useWorkbenchStore";
@@ -26,10 +27,13 @@ export default function App() {
   const composerOpen = useWorkbenchStore((s) => s.composerOpen);
   const composerHeight = useWorkbenchStore((s) => s.composerHeight);
   const setComposerHeight = useWorkbenchStore((s) => s.setComposerHeight);
+  const plotterOpen = useWorkbenchStore((s) => s.plotterOpen);
+  const plotterHeight = useWorkbenchStore((s) => s.plotterHeight);
+  const setPlotterHeight = useWorkbenchStore((s) => s.setPlotterHeight);
 
   const dragRef = useRef<
     | { kind: "left" | "right"; startX: number; startSize: number }
-    | { kind: "composer"; startY: number; startSize: number }
+    | { kind: "composer" | "plotter"; startY: number; startSize: number }
     | null
   >(null);
 
@@ -95,6 +99,9 @@ export default function App() {
       } else if (e.altKey && e.key === "5") {
         e.preventDefault();
         store.toggleRightPanel("inspector");
+      } else if (e.altKey && e.key === "6") {
+        e.preventDefault();
+        store.setPlotterOpen(!store.plotterOpen);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -112,6 +119,8 @@ export default function App() {
         setRightWidth(drag.startSize - (e.clientX - drag.startX));
       } else if (drag.kind === "composer") {
         setComposerHeight(drag.startSize - (e.clientY - drag.startY));
+      } else if (drag.kind === "plotter") {
+        setPlotterHeight(drag.startSize + (e.clientY - drag.startY));
       }
     };
     const onUp = () => {
@@ -124,7 +133,7 @@ export default function App() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [setLeftWidth, setRightWidth, setComposerHeight]);
+  }, [setLeftWidth, setRightWidth, setComposerHeight, setPlotterHeight]);
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#1d1f23] text-[#f0f2f6] overflow-hidden">
@@ -160,6 +169,22 @@ export default function App() {
         <main className="flex-1 min-w-0 h-full pb-1 flex flex-col">
           <div className="flex-1 min-h-0 flex flex-col bg-[#24262c] rounded-[8px] border border-[#383c46] overflow-hidden">
             <SessionTabs />
+            {plotterOpen && (
+              <>
+                <PlotterView height={plotterHeight} />
+                <div
+                  onMouseDown={(e) => {
+                    dragRef.current = {
+                      kind: "plotter",
+                      startY: e.clientY,
+                      startSize: plotterHeight,
+                    };
+                    document.body.style.cursor = "row-resize";
+                  }}
+                  className="h-[5px] shrink-0 cursor-row-resize bg-transparent hover:bg-[#4582f7]/55 transition-colors"
+                />
+              </>
+            )}
             <TerminalView />
 
             {composerOpen && (

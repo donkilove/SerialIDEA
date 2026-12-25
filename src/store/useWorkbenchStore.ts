@@ -133,6 +133,8 @@ export interface WorkbenchStore {
   rightWidth: number;
   composerOpen: boolean;
   composerHeight: number;
+  plotterOpen: boolean;
+  plotterHeight: number;
   commandPaletteOpen: boolean;
   toast: { text: string; tone: "info" | "error" | "success" } | null;
 
@@ -148,6 +150,8 @@ export interface WorkbenchStore {
   setRightWidth: (width: number) => void;
   setComposerOpen: (open: boolean) => void;
   setComposerHeight: (height: number) => void;
+  setPlotterOpen: (open: boolean) => void;
+  setPlotterHeight: (height: number) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   showToast: (text: string, tone?: "info" | "error" | "success") => void;
 
@@ -250,6 +254,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     rightWidth: 308,
     composerOpen: true,
     composerHeight: 186,
+    plotterOpen: false,
+    plotterHeight: 240,
     commandPaletteOpen: false,
     toast: null,
 
@@ -381,6 +387,11 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
     setComposerHeight: (height) =>
       set({ composerHeight: Math.min(340, Math.max(116, height)) }),
+
+    setPlotterOpen: (open) => set({ plotterOpen: open }),
+
+    setPlotterHeight: (height) =>
+      set({ plotterHeight: Math.min(480, Math.max(150, height)) }),
 
     setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 
