@@ -1,8 +1,33 @@
-import type { DataMode } from "../types/serial";
+import type { DataMode, TextEncoding } from "../types/serial";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
+let gb18030Decoder: TextDecoder | null = null;
 
-export function formatPacketText(bytes: number[], mode: DataMode): string {
+function getGbDecoder(): TextDecoder {
+  if (!gb18030Decoder) {
+    try {
+      gb18030Decoder = new TextDecoder("gb18030", { fatal: false });
+    } catch {
+      gb18030Decoder = utf8Decoder;
+    }
+  }
+  return gb18030Decoder;
+}
+
+export function decodeBytes(bytes: number[], encoding: TextEncoding): string {
+  const decoder = encoding === "gb18030" ? getGbDecoder() : utf8Decoder;
+  return decoder
+    .decode(new Uint8Array(bytes))
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\0/g, "\\0");
+}
+
+export function formatPacketText(
+  bytes: number[],
+  mode: DataMode,
+  encoding: TextEncoding = "utf-8"
+): string {
   if (mode === "H") {
     let out = "";
     for (let i = 0; i < bytes.length; i++) {
@@ -14,11 +39,7 @@ export function formatPacketText(bytes: number[], mode: DataMode): string {
   if (mode === "D") {
     return bytes.join(" ");
   }
-  const decoded = utf8Decoder.decode(new Uint8Array(bytes));
-  return decoded
-    .replace(/\r/g, "\\r")
-    .replace(/\n/g, "\\n")
-    .replace(/\0/g, "\\0");
+  return decodeBytes(bytes, encoding);
 }
 
 export function formatBytes(n: number): string {
@@ -72,6 +93,7 @@ export function computeCrc16Modbus(bytes: number[]): number {
 export interface ByteInspection {
   length: number;
   utf8: string;
+  gb18030: string;
   hex: string;
   dec: string;
   xor8: string;
@@ -95,7 +117,8 @@ export function inspectBytes(bytes: number[]): ByteInspection {
 
   return {
     length: bytes.length,
-    utf8: formatPacketText(bytes, "T"),
+    utf8: formatPacketText(bytes, "T", "utf-8"),
+    gb18030: formatPacketText(bytes, "T", "gb18030"),
     hex: formatPacketText(bytes, "H"),
     dec: formatPacketText(bytes, "D"),
     xor8: `0x${computeXor8(bytes).toString(16).toUpperCase().padStart(2, "0")}`,

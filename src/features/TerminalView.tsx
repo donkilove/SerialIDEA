@@ -37,10 +37,14 @@ export function TerminalView() {
   const rows = useMemo(() => {
     if (!query) return rawRows;
     return rawRows.filter((pkt) => {
-      const text = formatPacketText(pkt.bytes, session.viewMode).toLowerCase();
+      const text = formatPacketText(
+        pkt.bytes,
+        session.viewMode,
+        session.textEncoding
+      ).toLowerCase();
       return text.includes(query) || pkt.time.toLowerCase().includes(query);
     });
-  }, [rawRows, query, session.viewMode]);
+  }, [rawRows, query, session.viewMode, session.textEncoding]);
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
 
@@ -69,7 +73,7 @@ export function TerminalView() {
           <div className="flex items-center p-0.5 rounded-[6px] bg-[#1b1d22] border border-[#383c46]">
             {(
               [
-                ["UTF-8", "T"],
+                ["文本", "T"],
                 ["HEX", "H"],
                 ["DEC", "D"],
               ] as [string, DataMode][]
@@ -88,6 +92,26 @@ export function TerminalView() {
               </button>
             ))}
           </div>
+
+          {session.viewMode === "T" && (
+            <button
+              type="button"
+              onClick={() =>
+                updateSession(
+                  session.id,
+                  {
+                    textEncoding:
+                      session.textEncoding === "utf-8" ? "gb18030" : "utf-8",
+                  },
+                  true
+                )
+              }
+              title="切换文本解码字符集（UTF-8 / GB18030 兼容 GBK）"
+              className="h-[26px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] text-[11.5px] font-mono-ide text-[#e2e5ec] hover:border-[#5590ff] cursor-pointer"
+            >
+              {session.textEncoding === "gb18030" ? "GBK" : "UTF-8"}
+            </button>
+          )}
 
           <div className="h-[16px] w-[1px] bg-[#383c46]" />
 
@@ -350,7 +374,11 @@ export function TerminalView() {
             {virtualizer.getVirtualItems().map((vRow) => {
               const pkt = rows[vRow.index];
               const selected = pkt.id === session.selectedPacketId;
-              const body = formatPacketText(pkt.bytes, session.viewMode);
+              const body = formatPacketText(
+                pkt.bytes,
+                session.viewMode,
+                session.textEncoding
+              );
               return (
                 <div
                   key={pkt.id}

@@ -115,7 +115,13 @@ export function StatusBar() {
           {session.follow ? "Follow" : "Manual"}
         </button>
 
-        <span className="text-[#d4d8e1]">{VIEW_LABEL[session.viewMode]}</span>
+        <span className="text-[#d4d8e1]">
+          {session.viewMode === "T"
+            ? session.textEncoding === "gb18030"
+              ? "GBK"
+              : "UTF-8"
+            : VIEW_LABEL[session.viewMode]}
+        </span>
         <span className="text-[#d4d8e1]">{ENDINGS[session.ending]}</span>
         <span
           className="text-[#b4bac6]"

@@ -186,6 +186,14 @@ pub fn load_text_file(path: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub fn save_text_file(path: String, contents: String) -> Result<usize, String> {
+    let bytes = contents.into_bytes();
+    let len = bytes.len();
+    std::fs::write(&path, bytes).map_err(|err| format!("导出文本文件失败：{err}"))?;
+    Ok(len)
+}
+
+#[tauri::command]
 pub fn get_log_snapshot(
     session_id: String,
     mode: char,

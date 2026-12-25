@@ -12,6 +12,7 @@ pub struct Settings {
     pub send_mode: char,
     pub checksum: char,
     pub view_mode: char,
+    pub text_encoding: String,
     pub ending: usize,
     pub follow: bool,
     pub show_time: bool,
@@ -34,6 +35,7 @@ impl Default for Settings {
             send_mode: 'T',
             checksum: 'N',
             view_mode: 'T',
+            text_encoding: "utf-8".into(),
             ending: 1,
             follow: true,
             show_time: true,
@@ -103,6 +105,9 @@ impl Settings {
                 "view_mode" if matches!(value, "T" | "H" | "D") => {
                     settings.view_mode = value.chars().next().unwrap()
                 }
+                "text_encoding" if matches!(value, "utf-8" | "gb18030") => {
+                    settings.text_encoding = value.into()
+                }
                 "hex_view" => settings.view_mode = if value == "true" { 'H' } else { 'T' },
                 "ending" if value.parse::<usize>().is_ok_and(|n| n < 4) => {
                     settings.ending = value.parse().unwrap()
@@ -131,7 +136,7 @@ impl Settings {
         let parent = path.parent().expect("settings path has a parent");
         fs::create_dir_all(parent)?;
         let mut contents = format!(
-            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\nending={}\nfollow={}\nshow_time={}\nauto_reconnect={}\ninterval_ms={}\nframe_mode={}\nframe_timeout_ms={}\n",
+            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\ntext_encoding={}\nending={}\nfollow={}\nshow_time={}\nauto_reconnect={}\ninterval_ms={}\nframe_mode={}\nframe_timeout_ms={}\n",
             self.port,
             self.baud,
             self.bits,
@@ -141,6 +146,7 @@ impl Settings {
             self.send_mode,
             self.checksum,
             self.view_mode,
+            self.text_encoding,
             self.ending,
             self.follow,
             self.show_time,

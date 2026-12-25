@@ -1,4 +1,5 @@
 export type DataMode = "T" | "H" | "D";
+export type TextEncoding = "utf-8" | "gb18030";
 export type ParityMode = "N" | "O" | "E";
 export type FlowMode = "N" | "H" | "S";
 export type ChecksumMode = "N" | "X" | "S" | "C";
@@ -56,6 +57,7 @@ export interface Settings {
   send_mode: DataMode;
   checksum: ChecksumMode;
   view_mode: DataMode;
+  text_encoding: TextEncoding;
   ending: number;
   follow: boolean;
   show_time: boolean;
@@ -99,6 +101,7 @@ export interface SessionState {
   rxRate: number;
   txRate: number;
   viewMode: DataMode;
+  textEncoding: TextEncoding;
   sendMode: DataMode;
   checksum: ChecksumMode;
   ending: number;

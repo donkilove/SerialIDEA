@@ -27,6 +27,7 @@ pub fn run() {
             commands::stop_capture,
             commands::clear_session_log,
             commands::load_text_file,
+            commands::save_text_file,
             commands::get_log_snapshot,
             commands::export_log,
         ])

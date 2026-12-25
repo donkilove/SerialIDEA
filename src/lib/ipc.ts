@@ -129,6 +129,13 @@ export async function loadTextFile(path: string): Promise<string> {
   return invoke<string>("load_text_file", { path });
 }
 
+export async function saveTextFile(
+  path: string,
+  contents: string
+): Promise<number> {
+  return invoke<number>("save_text_file", { path, contents });
+}
+
 export async function getLogSnapshot(
   sessionId: string,
   mode: DataMode,

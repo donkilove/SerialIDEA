@@ -26,6 +26,7 @@ const DEFAULT_SETTINGS: Settings = {
   send_mode: "T",
   checksum: "N",
   view_mode: "T",
+  text_encoding: "utf-8",
   ending: 1,
   follow: true,
   show_time: true,
@@ -72,6 +73,7 @@ function createSession(
     rxRate: 0,
     txRate: 0,
     viewMode: settings.view_mode || "T",
+    textEncoding: settings.text_encoding === "gb18030" ? "gb18030" : "utf-8",
     sendMode: settings.send_mode || "T",
     checksum: settings.checksum || "N",
     ending: settings.ending ?? 1,
@@ -196,6 +198,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       send_mode: session.sendMode,
       checksum: session.checksum,
       view_mode: session.viewMode,
+      text_encoding: session.textEncoding,
       ending: session.ending,
       follow: session.follow,
       show_time: session.showTime,
@@ -655,7 +658,11 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
         const text = rows
           .map((pkt) => {
             const dir = pkt.tx ? "TX" : "RX";
-            const body = formatPacketText(pkt.bytes, session.viewMode);
+            const body = formatPacketText(
+              pkt.bytes,
+              session.viewMode,
+              session.textEncoding
+            );
             return session.showTime ? `${pkt.time}  ${dir}  ${body}` : `${dir}  ${body}`;
           })
           .join("\n");
@@ -684,14 +691,30 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       const path = await ipc.pickSaveFile(title, defaultName);
       if (!path) return;
       try {
-        const written = await ipc.exportLog(
-          sessionId,
-          path,
-          session.viewMode,
-          session.showTime,
-          kind !== "all",
-          kind === "rx-raw"
-        );
+        let written: number;
+        if (kind !== "rx-raw" && session.viewMode === "T" && session.textEncoding === "gb18030") {
+          const source = kind === "all" ? session.packets : session.packets.filter((p) => !p.tx);
+          const text =
+            source
+              .map((pkt) => {
+                const dir = pkt.tx ? "TX" : "RX";
+                const body = formatPacketText(pkt.bytes, "T", "gb18030");
+                return session.showTime
+                  ? `${pkt.time}  ${dir}  ${body}`
+                  : `${dir}  ${body}`;
+              })
+              .join("\n") + (source.length > 0 ? "\n" : "");
+          written = await ipc.saveTextFile(path, text);
+        } else {
+          written = await ipc.exportLog(
+            sessionId,
+            path,
+            session.viewMode,
+            session.showTime,
+            kind !== "all",
+            kind === "rx-raw"
+          );
+        }
         get().showToast(`已导出 ${written} 字节`, "success");
       } catch (err) {
         get().updateSession(sessionId, { error: String(err) });

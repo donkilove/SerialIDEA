@@ -60,6 +60,7 @@ export function InspectorPanel() {
             [
               ["HEX", info.hex],
               ["UTF-8", info.utf8],
+              ["GBK / GB18030", info.gb18030],
               ["DEC", info.dec],
             ] as const
           ).map(([label, val]) => (
