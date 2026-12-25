@@ -259,6 +259,32 @@ impl AppState {
         cx.notify();
     }
 
+    fn save_log(&mut self, cx: &mut Context<Self>) {
+        let contents = self.log.snapshot(self.hex_view).into_bytes();
+        let now = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let suggested_name = format!("comtester-log-{now}.txt");
+        let directory = std::env::var_os("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dialog = cx.prompt_for_new_path(&directory, Some(&suggested_name));
+        cx.spawn(async move |app, cx| {
+            let result = match dialog.await {
+                Ok(Ok(Some(path))) => std::fs::write(path, contents)
+                    .map_err(|error| format!("保存终端记录失败：{error}")),
+                Ok(Ok(None)) => Ok(()),
+                Ok(Err(error)) => Err(format!("打开保存对话框失败：{error}")),
+                Err(error) => Err(format!("保存对话框已关闭：{error}")),
+            };
+            if let Err(error) = result {
+                let _ = app.update(cx, |this, cx| {
+                    this.error = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn save_received(&mut self, raw: bool, cx: &mut Context<Self>) {
         let (contents, extension) = if raw {
             (self.log.received_bytes(), "bin")
@@ -836,6 +862,9 @@ impl AppState {
                         cx.write_to_clipboard(ClipboardItem::new_string(
                             this.log.snapshot(this.hex_view),
                         ));
+                    }))
+                    .child(self.action("保存记录", cx, |this, cx| {
+                        this.save_log(cx);
                     }))
                     .child(self.action("保存文本", cx, |this, cx| {
                         this.save_received(false, cx);

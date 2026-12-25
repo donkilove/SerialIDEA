@@ -142,6 +142,14 @@ mod tests {
         }
     }
     #[test]
+    fn snapshot_includes_transmitted_and_received_packets() {
+        let mut log = Log::default();
+        log.push("one".into(), true, vec![0x41]);
+        log.push("two".into(), false, vec![0x42]);
+        assert_eq!(log.snapshot(false), "one  TX  A\ntwo  RX  B\n");
+    }
+
+    #[test]
     fn received_export_excludes_transmitted_packets() {
         let mut log = Log::default();
         log.push("one".into(), true, vec![0xA0]);
