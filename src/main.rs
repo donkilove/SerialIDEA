@@ -252,6 +252,45 @@ impl AppState {
         .detach();
     }
 
+    fn load_text_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择要载入的文本文件".into()),
+        });
+        let input = self.input.clone();
+        let app = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            let result = match dialog.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => std::fs::read_to_string(path)
+                        .map(Some)
+                        .map_err(|error| format!("无法载入UTF-8文本文件：{error}")),
+                    None => Ok(None),
+                },
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(error)) => Err(format!("打开文件选择器失败：{error}")),
+                Err(error) => Err(format!("文件选择器已关闭：{error}")),
+            };
+            match result {
+                Ok(Some(contents)) => {
+                    let _ = input.update_in(cx, |input, window, cx| {
+                        input.set_value(contents, window, cx);
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = app.update(cx, |this, cx| {
+                        this.error = Some(error);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     fn cancel_file(&mut self, cx: &mut Context<Self>) {
         if let Some(link) = self.link.as_ref() {
             link.cancel_file();
@@ -1155,6 +1194,23 @@ impl AppState {
                             } else {
                                 "定时发送"
                             }),
+                    )
+                    .child(
+                        div()
+                            .id("load-text-file")
+                            .px(px(7.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(color(MUTED))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.load_text_file(window, cx);
+                                }),
+                            )
+                            .child("载入文本"),
                     )
                     .child(self.action(
                         if self.file_sending {
