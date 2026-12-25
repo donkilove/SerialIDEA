@@ -307,11 +307,13 @@ export function TerminalView() {
               <div className="text-center text-[15px] text-[#f0f2f6] mb-4 font-medium">
                 {frozen
                   ? "终端视图已冻结"
-                  : connected
-                    ? `${session.port} 已就绪，等待串口数据`
-                    : session.port
-                      ? `已选择 ${session.port}，点击右上角「连接」或按 F5 开始`
-                      : "未检测到硬件串口，请接入 USB 转串口设备"}
+                  : session.status === "reconnecting"
+                    ? `等待 ${session.port} 重新接入并自动重连...`
+                    : connected
+                      ? `${session.port} 已就绪，等待串口数据`
+                      : session.port
+                        ? `已选择 ${session.port}，点击右上角「连接」或按 F5 开始`
+                        : "未检测到硬件串口，请接入 USB 转串口设备"}
               </div>
               <HintRow label="连接 / 断开当前串口" shortcut="F5" />
               <HintRow label="打开快捷命令面板" shortcut="Ctrl+K" />

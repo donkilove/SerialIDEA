@@ -41,6 +41,7 @@ export async function connectSession(
     parity: ParityMode;
     flow: FlowMode;
     frame_timeout_ms: number;
+    preserve_log?: boolean;
   },
   onBatch: (batch: SessionBatch) => void
 ): Promise<void> {

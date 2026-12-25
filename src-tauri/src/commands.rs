@@ -21,6 +21,8 @@ pub struct ConnectConfig {
     pub flow: char,
     #[serde(default = "default_frame_timeout_ms")]
     pub frame_timeout_ms: u64,
+    #[serde(default)]
+    pub preserve_log: bool,
 }
 
 #[tauri::command]
@@ -68,6 +70,7 @@ pub fn connect_session(
             flow: config.flow,
             frame_timeout_ms: config.frame_timeout_ms,
         },
+        config.preserve_log,
         on_event,
     )
 }

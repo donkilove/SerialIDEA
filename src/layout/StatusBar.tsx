@@ -15,6 +15,7 @@ export function StatusBar() {
   const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const connected = session.status === "connected";
   const opening = session.status === "opening";
+  const reconnecting = session.status === "reconnecting";
 
   return (
     <footer className="h-[28px] shrink-0 bg-[#1d1f23] border-t border-[#2d3038] px-3 flex items-center justify-between text-[12px] text-[#b4bac6] select-none">
@@ -25,13 +26,27 @@ export function StatusBar() {
             className={`w-2 h-2 rounded-full ${
               connected
                 ? "bg-[#5cd68d]"
-                : opening
+                : opening || reconnecting
                   ? "bg-[#f5b971] animate-pulse"
                   : "bg-[#7f8694]"
             }`}
           />
-          <span className={connected ? "text-[#f0f2f6] font-medium" : "text-[#b4bac6]"}>
-            {connected ? "已连接" : opening ? "连接中" : "未连接"}
+          <span
+            className={
+              connected
+                ? "text-[#f0f2f6] font-medium"
+                : reconnecting
+                  ? "text-[#f5b971] font-medium"
+                  : "text-[#b4bac6]"
+            }
+          >
+            {connected
+              ? "已连接"
+              : reconnecting
+                ? "等待设备回归"
+                : opening
+                  ? "连接中"
+                  : "未连接"}
           </span>
         </div>
 

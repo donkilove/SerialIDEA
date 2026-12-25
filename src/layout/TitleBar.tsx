@@ -48,6 +48,8 @@ export function TitleBar() {
 
   const connected = session.status === "connected";
   const opening = session.status === "opening";
+  const reconnecting = session.status === "reconnecting";
+  const busy = connected || opening || reconnecting;
 
   const frameSpec = `${session.baud} · ${session.bits}${session.parity}${session.stop}`;
 
@@ -73,8 +75,8 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => setPortMenuOpen((v) => !v)}
-            disabled={connected || opening}
-            title={connected ? "已连接期间锁定端口选择" : "切换当前标签页串口"}
+            disabled={busy}
+            title={busy ? "连接或等待重连期间锁定端口选择" : "切换当前标签页串口"}
             className="h-[28px] px-2.5 rounded-[6px] flex items-center gap-1.5 text-[13px] font-medium text-[#f0f2f6] hover:bg-[#313540] disabled:opacity-75 disabled:hover:bg-transparent transition-colors cursor-pointer"
           >
             <span className="truncate max-w-[150px]">
@@ -149,7 +151,7 @@ export function TitleBar() {
             className={`w-2 h-2 rounded-full ${
               connected
                 ? "bg-[#5cd68d]"
-                : opening
+                : opening || reconnecting
                   ? "bg-[#f5b971] animate-pulse"
                   : "bg-[#828996]"
             }`}
@@ -179,24 +181,26 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => void toggleConnect(session.id)}
-            disabled={!session.port && !connected && !opening}
+            disabled={!session.port && !busy}
             title={
               connected
                 ? "断开串口连接 (F5)"
-                : opening
-                  ? "取消连接"
-                  : `连接 ${session.port || "串口"} (F5)`
+                : reconnecting
+                  ? "取消等待设备回归"
+                  : opening
+                    ? "取消连接"
+                    : `连接 ${session.port || "串口"} (F5)`
             }
             className={`h-[28px] px-3 rounded-[6px] flex items-center gap-1.5 text-[12.5px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-              connected || opening
+              busy
                 ? "bg-[#4a262c] text-[#ff828e] hover:bg-[#5c2f36] border border-[#783d46]"
                 : "bg-[#1f3d2b] text-[#66e098] hover:bg-[#274d36] border border-[#34694a]"
             }`}
           >
-            {connected || opening ? (
+            {busy ? (
               <>
                 <Square className="w-3.5 h-3.5 fill-current" />
-                <span>{opening ? "取消" : "断开"}</span>
+                <span>{reconnecting ? "取消重连" : opening ? "取消" : "断开"}</span>
               </>
             ) : (
               <>

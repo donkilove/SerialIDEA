@@ -14,7 +14,7 @@ export function SessionTabs() {
         {sessions.map((s) => {
           const active = s.id === activeSessionId;
           const connected = s.status === "connected";
-          const opening = s.status === "opening";
+          const opening = s.status === "opening" || s.status === "reconnecting";
           return (
             <div
               key={s.id}

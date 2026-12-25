@@ -70,6 +70,7 @@ impl SessionManager {
         &self,
         session_id: String,
         config: Config,
+        preserve_log: bool,
         channel: Channel<SessionBatch>,
     ) -> Result<(), String> {
         let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
@@ -101,7 +102,14 @@ impl SessionManager {
         thread::Builder::new()
             .name(format!("serial-pump-{session_id}"))
             .spawn(move || {
-                pump_events(pump_session_id, events, log, pump_stop, channel);
+                pump_events(
+                    pump_session_id,
+                    events,
+                    log,
+                    preserve_log,
+                    pump_stop,
+                    channel,
+                );
             })
             .map_err(|err| format!("无法启动事件推送线程：{err}"))?;
 
@@ -210,6 +218,7 @@ fn pump_events(
     session_id: String,
     events_rx: Receiver<Event>,
     log: Arc<Mutex<Log>>,
+    preserve_log: bool,
     stop: Arc<AtomicBool>,
     channel: Channel<SessionBatch>,
 ) {
@@ -250,7 +259,7 @@ fn pump_events(
                 let mut urgent = false;
                 match event {
                     Event::Opened => {
-                        if let Ok(mut guard) = log.lock() {
+                        if !preserve_log && let Ok(mut guard) = log.lock() {
                             guard.clear();
                         }
                         pending_packets.clear();

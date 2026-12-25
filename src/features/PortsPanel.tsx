@@ -35,7 +35,8 @@ export function PortsPanel() {
   const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const connected = session.status === "connected";
   const opening = session.status === "opening";
-  const locked = connected || opening;
+  const reconnecting = session.status === "reconnecting";
+  const locked = connected || opening || reconnecting;
 
   return (
     <div className="h-full flex flex-col bg-[#24262c] rounded-[8px] border border-[#383c46] overflow-hidden">
@@ -287,6 +288,35 @@ export function PortsPanel() {
               ))}
             </div>
           </div>
+
+          {/* Auto-reconnect toggle */}
+          <div className="pt-1 flex items-center justify-between px-1">
+            <div>
+              <div className="text-[12px] text-[#d4d8e1]">掉线自动重连</div>
+              <div className="text-[11px] text-[#9aa1ae]">热插拔或复位后自动恢复</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={session.autoReconnect}
+              onClick={() =>
+                updateSession(
+                  session.id,
+                  { autoReconnect: !session.autoReconnect },
+                  true
+                )
+              }
+              className={`w-[38px] h-[20px] rounded-full p-0.5 transition-colors cursor-pointer ${
+                session.autoReconnect ? "bg-[#4582f7]" : "bg-[#383c46]"
+              }`}
+            >
+              <span
+                className={`block w-[16px] h-[16px] rounded-full bg-white transition-transform ${
+                  session.autoReconnect ? "translate-x-[18px]" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
         </section>
 
         {/* Modem Control Lines */}
@@ -357,17 +387,19 @@ export function PortsPanel() {
         <button
           type="button"
           onClick={() => void toggleConnect(session.id)}
-          disabled={!session.port && !connected && !opening}
+          disabled={!session.port && !locked}
           className={`w-full h-[34px] rounded-[6px] flex items-center justify-center gap-1.5 text-[13px] font-medium transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-            connected || opening
+            locked
               ? "bg-[#4a262c] text-[#ff8a95] hover:bg-[#5c2f36] border border-[#783d46]"
               : "bg-[#4582f7] text-white hover:bg-[#5991ff]"
           }`}
         >
-          {connected || opening ? (
+          {locked ? (
             <>
               <Square className="w-3.5 h-3.5 fill-current" />
-              <span>{opening ? "取消连接" : "断开串口"}</span>
+              <span>
+                {reconnecting ? "取消等待重连" : opening ? "取消连接" : "断开串口"}
+              </span>
             </>
           ) : (
             <>
