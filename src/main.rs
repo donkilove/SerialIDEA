@@ -52,6 +52,7 @@ struct AppState {
     parity: char,
     flow: char,
     send_mode: char,
+    checksum: char,
     dtr: bool,
     rts: bool,
     lines: link::LineStates,
@@ -94,6 +95,7 @@ impl AppState {
             parity: self.parity,
             flow: self.flow,
             send_mode: self.send_mode,
+            checksum: self.checksum,
             view_mode: self.view_mode,
             presets: self.presets.clone(),
             ending: self.ending,
@@ -458,6 +460,7 @@ impl AppState {
             match data::encode(
                 &self.input.read(cx).value().to_string(),
                 self.send_mode,
+                self.checksum,
                 self.ending,
             ) {
                 Ok(_) => {
@@ -480,7 +483,7 @@ impl AppState {
             return;
         }
         let value = self.input.read(cx).value().to_string();
-        let bytes = match data::encode(&value, self.send_mode, self.ending) {
+        let bytes = match data::encode(&value, self.send_mode, self.checksum, self.ending) {
             Ok(v) => v,
             Err(e) => {
                 self.error = Some(e);
@@ -1406,6 +1409,58 @@ impl AppState {
                             .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     ),
             )
+            .child(
+                div()
+                    .mt(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .mr(px(4.))
+                            .text_size(px(9.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color(MUTED))
+                            .child("校验"),
+                    )
+                    .children(
+                        [
+                            ("无", 'N'),
+                            ("XOR-8", 'X'),
+                            ("SUM-8", 'S'),
+                            ("CRC-16/MODBUS", 'C'),
+                        ]
+                        .into_iter()
+                        .map(|(label, checksum)| {
+                            let active = self.checksum == checksum;
+                            div()
+                                .id(SharedString::from(format!("checksum-{checksum}")))
+                                .px(px(6.))
+                                .py(px(3.))
+                                .rounded(px(3.))
+                                .cursor_pointer()
+                                .text_size(px(9.))
+                                .text_color(color(if active { GREEN } else { MUTED }))
+                                .bg(color(if active { SURFACE } else { PANEL }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.checksum = checksum;
+                                        this.persist_settings(cx);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(label)
+                        }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(9.))
+                            .text_color(color(MUTED))
+                            .child("附加于负载后、行结束符前 · CRC 低字节在前"),
+                    ),
+            )
             .child(if let Some((sent, total)) = self.file_progress {
                 div()
                     .mt(px(6.))
@@ -1585,6 +1640,7 @@ fn main() {
                         parity: prefs.parity,
                         flow: prefs.flow,
                         send_mode: prefs.send_mode,
+                        checksum: prefs.checksum,
                         dtr: false,
                         rts: false,
                         lines: link::LineStates::default(),

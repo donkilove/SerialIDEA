@@ -9,6 +9,7 @@ pub struct Settings {
     pub parity: char,
     pub flow: char,
     pub send_mode: char,
+    pub checksum: char,
     pub view_mode: char,
     pub ending: usize,
     pub follow: bool,
@@ -26,6 +27,7 @@ impl Default for Settings {
             parity: 'N',
             flow: 'N',
             send_mode: 'T',
+            checksum: 'N',
             view_mode: 'T',
             ending: 1,
             follow: true,
@@ -73,6 +75,9 @@ impl Settings {
                     settings.send_mode = value.chars().next().unwrap()
                 }
                 "hex_send" => settings.send_mode = if value == "true" { 'H' } else { 'T' },
+                "checksum" if matches!(value, "N" | "X" | "S" | "C") => {
+                    settings.checksum = value.chars().next().unwrap()
+                }
                 "view_mode" if matches!(value, "T" | "H" | "D") => {
                     settings.view_mode = value.chars().next().unwrap()
                 }
@@ -96,7 +101,7 @@ impl Settings {
         let parent = path.parent().expect("settings path has a parent");
         fs::create_dir_all(parent)?;
         let mut contents = format!(
-            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nview_mode={}\nending={}\nfollow={}\ninterval_ms={}\n",
+            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\nending={}\nfollow={}\ninterval_ms={}\n",
             self.port,
             self.baud,
             self.bits,
@@ -104,6 +109,7 @@ impl Settings {
             self.parity,
             self.flow,
             self.send_mode,
+            self.checksum,
             self.view_mode,
             self.ending,
             self.follow,

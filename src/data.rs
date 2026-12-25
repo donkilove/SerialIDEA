@@ -5,7 +5,7 @@ use std::sync::Arc;
 pub const ENDINGS: [&str; 4] = ["", "\r\n", "\n", "\r"];
 pub const LIMIT: usize = 4096;
 
-pub fn encode(input: &str, mode: char, ending: usize) -> Result<Vec<u8>, String> {
+pub fn encode(input: &str, mode: char, checksum: char, ending: usize) -> Result<Vec<u8>, String> {
     let mut data = match mode {
         'H' => {
             let digits: String = input.chars().filter(|c| !c.is_whitespace()).collect();
@@ -37,6 +37,28 @@ pub fn encode(input: &str, mode: char, ending: usize) -> Result<Vec<u8>, String>
         }
         _ => input.as_bytes().to_vec(),
     };
+    if data.is_empty() {
+        return Err("请输入发送内容".into());
+    }
+    match checksum {
+        'X' => data.push(data.iter().fold(0, |checksum, byte| checksum ^ *byte)),
+        'S' => data.push(data.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte))),
+        'C' => {
+            let crc = data.iter().fold(0xFFFFu16, |mut crc, byte| {
+                crc ^= *byte as u16;
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xA001
+                    } else {
+                        crc >> 1
+                    };
+                }
+                crc
+            });
+            data.extend_from_slice(&crc.to_le_bytes());
+        }
+        _ => {}
+    }
     data.extend_from_slice(ENDINGS[ending].as_bytes());
     match data.len() {
         0 => Err("请输入发送内容".into()),
@@ -138,9 +160,9 @@ mod tests {
     use super::*;
     #[test]
     fn wire_bytes() {
-        assert_eq!(encode("00 fF 0a", 'H', 0).unwrap(), [0, 255, 10]);
-        assert_eq!(encode("你好", 'T', 1).unwrap(), "你好\r\n".as_bytes());
-        assert_eq!(encode("0, 13 255", 'D', 0).unwrap(), [0, 13, 255]);
+        assert_eq!(encode("00 fF 0a", 'H', 'N', 0).unwrap(), [0, 255, 10]);
+        assert_eq!(encode("你好", 'T', 'N', 1).unwrap(), "你好\r\n".as_bytes());
+        assert_eq!(encode("0, 13 255", 'D', 'N', 0).unwrap(), [0, 13, 255]);
         let packet = Packet {
             time: "now".into(),
             tx: false,
@@ -148,12 +170,42 @@ mod tests {
         };
         assert_eq!(packet.text('D'), "0 13 255");
         for bad in ["f", "z0", "中文", " "] {
-            assert!(encode(bad, 'H', 0).is_err());
+            assert!(encode(bad, 'H', 'N', 0).is_err());
         }
         for bad in ["", "256", "-1", "1, nope"] {
-            assert!(encode(bad, 'D', 0).is_err());
+            assert!(encode(bad, 'D', 'N', 0).is_err());
         }
     }
+    #[test]
+    fn checksums_cover_modbus_vectors_and_packet_order() {
+        let request = [0x01, 0x03, 0x00, 0x00, 0x00, 0x0A];
+        assert_eq!(
+            encode("01 03 00 00 00 0A", 'H', 'X', 0).unwrap(),
+            [&request[..], &[0x08]].concat()
+        );
+        assert_eq!(
+            encode("1, 3, 0, 0, 0, 10", 'D', 'S', 0).unwrap(),
+            [&request[..], &[0x0E]].concat()
+        );
+        assert_eq!(
+            encode("01 03 00 00 00 0A", 'H', 'C', 0).unwrap(),
+            [&request[..], &[0xC5, 0xCD]].concat()
+        );
+        assert_eq!(
+            encode("01 03 00 00 00 0A", 'H', 'C', 1).unwrap(),
+            [&request[..], &[0xC5, 0xCD], b"\r\n"].concat()
+        );
+        assert_eq!(
+            encode("123456789", 'T', 'C', 0).unwrap(),
+            [b"123456789".as_slice(), &[0x37, 0x4B]].concat()
+        );
+        assert_eq!(encode("FF 02", 'H', 'S', 0).unwrap(), [0xFF, 0x02, 0x01]);
+        assert_eq!(encode("FF 02", 'H', 'X', 0).unwrap(), [0xFF, 0x02, 0xFD]);
+        for checksum in ['N', 'X', 'S', 'C'] {
+            assert!(encode("", 'T', checksum, 0).is_err());
+        }
+    }
+
     #[test]
     fn snapshot_includes_transmitted_and_received_packets() {
         let mut log = Log::default();
