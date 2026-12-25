@@ -2,10 +2,11 @@ use crate::core::codec;
 use crate::core::link::{self, Config, PortInfo};
 use crate::core::session::{SessionBatch, SessionManager};
 use crate::core::settings::{
-    self, AutoReplyRule, CommandPreset, CommandSequence, HighlightRule, Settings,
+    self, AutoReplyRule, CommandPreset, CommandSequence, HighlightRule, Settings, WorkbenchLayout,
 };
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use tauri::State;
 use tauri::ipc::Channel;
 
@@ -88,6 +89,48 @@ pub fn load_sequences() -> Vec<CommandSequence> {
 #[tauri::command]
 pub fn save_sequences(sequences: Vec<CommandSequence>) -> Result<(), String> {
     settings::save_sequences(&sequences).map_err(|err| format!("保存指令序列失败：{err}"))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelLayoutUpdate {
+    pub left_panel: Option<String>,
+    pub left_width: u32,
+    pub right_panel: Option<String>,
+    pub right_width: u32,
+    pub composer_open: bool,
+    pub composer_height: u32,
+    pub plotter_open: bool,
+    pub plotter_height: u32,
+}
+
+#[tauri::command]
+pub fn load_layout(layout: State<'_, Mutex<WorkbenchLayout>>) -> WorkbenchLayout {
+    layout
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_else(|_| settings::load_layout())
+}
+
+#[tauri::command]
+pub fn save_panel_layout(
+    panel: PanelLayoutUpdate,
+    layout: State<'_, Mutex<WorkbenchLayout>>,
+) -> Result<(), String> {
+    let snapshot = {
+        let mut guard = layout.lock().map_err(|_| "布局状态锁异常")?;
+        guard.left_panel = panel.left_panel;
+        guard.left_width = panel.left_width;
+        guard.right_panel = panel.right_panel;
+        guard.right_width = panel.right_width;
+        guard.composer_open = panel.composer_open;
+        guard.composer_height = panel.composer_height;
+        guard.plotter_open = panel.plotter_open;
+        guard.plotter_height = panel.plotter_height;
+        *guard = guard.clone().clamped();
+        guard.clone()
+    };
+    settings::save_layout(&snapshot).map_err(|err| format!("保存工作区布局失败：{err}"))
 }
 
 #[tauri::command]

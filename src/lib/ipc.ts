@@ -14,6 +14,7 @@ import type {
   SessionBatch,
   Settings,
   ViewMode,
+  WorkbenchLayout,
 } from "../types/serial";
 
 export async function listPorts(): Promise<PortInfo[]> {
@@ -58,6 +59,14 @@ export async function loadSequences(): Promise<CommandSequence[]> {
 
 export async function saveSequences(sequences: CommandSequence[]): Promise<void> {
   return invoke<void>("save_sequences", { sequences });
+}
+
+export async function loadLayout(): Promise<WorkbenchLayout> {
+  return invoke<WorkbenchLayout>("load_layout");
+}
+
+export async function savePanelLayout(panel: WorkbenchLayout): Promise<void> {
+  return invoke<void>("save_panel_layout", { panel });
 }
 
 export async function connectSession(

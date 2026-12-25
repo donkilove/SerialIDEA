@@ -296,8 +296,29 @@ export interface WorkbenchStore {
 }
 
 let toastTimer: number | null = null;
+let layoutSaveTimer: number | null = null;
 
 export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
+  const scheduleLayoutSave = () => {
+    if (layoutSaveTimer !== null) window.clearTimeout(layoutSaveTimer);
+    layoutSaveTimer = window.setTimeout(() => {
+      layoutSaveTimer = null;
+      const st = get();
+      if (!st.initialized) return;
+      void ipc
+        .savePanelLayout({
+          leftPanel: st.leftPanel,
+          leftWidth: Math.round(st.leftWidth),
+          rightPanel: st.rightPanel,
+          rightWidth: Math.round(st.rightWidth),
+          composerOpen: st.composerOpen,
+          composerHeight: Math.round(st.composerHeight),
+          plotterOpen: st.plotterOpen,
+          plotterHeight: Math.round(st.plotterHeight),
+        })
+        .catch(() => {});
+    }, 250);
+  };
   const persistFromSession = (session: SessionState) => {
     const prev = get().settings;
     const next: Settings = {
@@ -373,6 +394,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           highlightRules,
           autoReplyRules,
           sequences,
+          layout,
         ] = await Promise.all([
           ipc.listPorts(),
           ipc.loadSettings(),
@@ -380,6 +402,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           ipc.loadHighlights(),
           ipc.loadAutoReplies(),
           ipc.loadSequences(),
+          ipc.loadLayout(),
         ]);
         const first = createSession(settings, ports);
         set({
@@ -390,6 +413,14 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           highlightRules,
           autoReplyRules,
           sequences,
+          leftPanel: layout.leftPanel,
+          leftWidth: layout.leftWidth,
+          rightPanel: layout.rightPanel,
+          rightWidth: layout.rightWidth,
+          composerOpen: layout.composerOpen,
+          composerHeight: layout.composerHeight,
+          plotterOpen: layout.plotterOpen,
+          plotterHeight: layout.plotterHeight,
           sessions: [first],
           activeSessionId: first.id,
         });
@@ -477,27 +508,45 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       }));
     },
 
-    toggleLeftPanel: (panel) =>
-      set((s) => ({ leftPanel: s.leftPanel === panel ? null : panel })),
+    toggleLeftPanel: (panel) => {
+      set((s) => ({ leftPanel: s.leftPanel === panel ? null : panel }));
+      scheduleLayoutSave();
+    },
 
-    setLeftWidth: (width) =>
-      set({ leftWidth: Math.min(420, Math.max(210, width)) }),
+    setLeftWidth: (width) => {
+      set({ leftWidth: Math.min(440, Math.max(210, width)) });
+      scheduleLayoutSave();
+    },
 
-    toggleRightPanel: (panel) =>
-      set((s) => ({ rightPanel: s.rightPanel === panel ? null : panel })),
+    toggleRightPanel: (panel) => {
+      set((s) => ({ rightPanel: s.rightPanel === panel ? null : panel }));
+      scheduleLayoutSave();
+    },
 
-    setRightWidth: (width) =>
-      set({ rightWidth: Math.min(440, Math.max(220, width)) }),
+    setRightWidth: (width) => {
+      set({ rightWidth: Math.min(460, Math.max(220, width)) });
+      scheduleLayoutSave();
+    },
 
-    setComposerOpen: (open) => set({ composerOpen: open }),
+    setComposerOpen: (open) => {
+      set({ composerOpen: open });
+      scheduleLayoutSave();
+    },
 
-    setComposerHeight: (height) =>
-      set({ composerHeight: Math.min(340, Math.max(116, height)) }),
+    setComposerHeight: (height) => {
+      set({ composerHeight: Math.min(360, Math.max(116, height)) });
+      scheduleLayoutSave();
+    },
 
-    setPlotterOpen: (open) => set({ plotterOpen: open }),
+    setPlotterOpen: (open) => {
+      set({ plotterOpen: open });
+      scheduleLayoutSave();
+    },
 
-    setPlotterHeight: (height) =>
-      set({ plotterHeight: Math.min(480, Math.max(150, height)) }),
+    setPlotterHeight: (height) => {
+      set({ plotterHeight: Math.min(480, Math.max(150, height)) });
+      scheduleLayoutSave();
+    },
 
     setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 

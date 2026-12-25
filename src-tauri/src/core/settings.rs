@@ -116,6 +116,67 @@ pub struct CommandSequence {
     pub steps: Vec<SequenceStep>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbenchLayout {
+    pub left_panel: Option<String>,
+    pub left_width: u32,
+    pub right_panel: Option<String>,
+    pub right_width: u32,
+    pub composer_open: bool,
+    pub composer_height: u32,
+    pub plotter_open: bool,
+    pub plotter_height: u32,
+    pub window_width: Option<u32>,
+    pub window_height: Option<u32>,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub window_maximized: bool,
+}
+
+impl Default for WorkbenchLayout {
+    fn default() -> Self {
+        Self {
+            left_panel: Some("ports".into()),
+            left_width: 292,
+            right_panel: None,
+            right_width: 308,
+            composer_open: true,
+            composer_height: 186,
+            plotter_open: false,
+            plotter_height: 240,
+            window_width: None,
+            window_height: None,
+            window_x: None,
+            window_y: None,
+            window_maximized: false,
+        }
+    }
+}
+
+impl WorkbenchLayout {
+    pub fn clamped(mut self) -> Self {
+        self.left_width = self.left_width.clamp(210, 440);
+        self.right_width = self.right_width.clamp(220, 460);
+        self.composer_height = self.composer_height.clamp(116, 360);
+        self.plotter_height = self.plotter_height.clamp(150, 480);
+        if let Some(ref p) = self.left_panel
+            && !matches!(
+                p.as_str(),
+                "ports" | "commands" | "transfer" | "autoreply" | "sequence"
+            )
+        {
+            self.left_panel = Some("ports".into());
+        }
+        if let Some(ref p) = self.right_panel
+            && p != "inspector"
+        {
+            self.right_panel = None;
+        }
+        self
+    }
+}
+
 impl Settings {
     pub fn load() -> Self {
         let mut settings = Self::default();
@@ -307,6 +368,27 @@ pub fn save_sequences(sequences: &[CommandSequence]) -> io::Result<()> {
     fs::write(path, data)
 }
 
+pub fn load_layout() -> WorkbenchLayout {
+    let Some(path) = layout_path() else {
+        return WorkbenchLayout::default();
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return WorkbenchLayout::default();
+    };
+    serde_json::from_str::<WorkbenchLayout>(&contents)
+        .map(WorkbenchLayout::clamped)
+        .unwrap_or_default()
+}
+
+pub fn save_layout(layout: &WorkbenchLayout) -> io::Result<()> {
+    let path = layout_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
+    let parent = path.parent().expect("layout path has a parent");
+    fs::create_dir_all(parent)?;
+    let data = serde_json::to_string_pretty(layout).map_err(io::Error::other)?;
+    fs::write(path, data)
+}
+
 pub fn default_sequences() -> Vec<CommandSequence> {
     vec![CommandSequence {
         id: "seq-loopback-selfcheck".into(),
@@ -484,6 +566,10 @@ fn sequences_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("sequences.json"))
 }
 
+fn layout_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("layout.json"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,5 +593,27 @@ mod tests {
         assert_eq!(decode_preset("0"), None);
         assert_eq!(decode_preset("GG"), None);
         assert_eq!(decode_preset("FF"), None);
+    }
+
+    #[test]
+    fn workbench_layout_clamps_bounds_and_unknown_panels() {
+        let clamped = WorkbenchLayout {
+            left_panel: Some("unknown".into()),
+            left_width: 9999,
+            right_panel: Some("bad".into()),
+            right_width: 50,
+            composer_open: true,
+            composer_height: 10,
+            plotter_open: true,
+            plotter_height: 2000,
+            ..WorkbenchLayout::default()
+        }
+        .clamped();
+        assert_eq!(clamped.left_panel.as_deref(), Some("ports"));
+        assert_eq!(clamped.left_width, 440);
+        assert_eq!(clamped.right_panel, None);
+        assert_eq!(clamped.right_width, 220);
+        assert_eq!(clamped.composer_height, 116);
+        assert_eq!(clamped.plotter_height, 480);
     }
 }

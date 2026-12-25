@@ -216,3 +216,14 @@ export type LeftToolPanel =
   | "sequence"
   | null;
 export type RightToolPanel = "inspector" | null;
+
+export interface WorkbenchLayout {
+  leftPanel: LeftToolPanel;
+  leftWidth: number;
+  rightPanel: RightToolPanel;
+  rightWidth: number;
+  composerOpen: boolean;
+  composerHeight: number;
+  plotterOpen: boolean;
+  plotterHeight: number;
+}
