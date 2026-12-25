@@ -313,7 +313,7 @@ export function PlotterView({ height }: { height: number }) {
     }
     const path = await ipc.pickSaveFile(
       "导出波形数据 (.csv)",
-      buildTimestampFilename("comtester-plot", "csv")
+      buildTimestampFilename("serialidea-plot", "csv")
     );
     if (!path) return;
     try {

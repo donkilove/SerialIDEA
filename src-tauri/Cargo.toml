@@ -1,11 +1,12 @@
 [package]
-name = "comtester"
+name = "serialidea"
 version = "0.2.0"
 description = "Windows-first Serial IDE built with Tauri 2, Rust, and React"
+license-file = "../LICENSE"
 edition = "2024"
 
 [lib]
-name = "comtester_lib"
+name = "serialidea_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

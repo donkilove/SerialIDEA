@@ -180,10 +180,7 @@ impl WorkbenchLayout {
 impl Settings {
     pub fn load() -> Self {
         let mut settings = Self::default();
-        let Some(path) = settings_path() else {
-            return settings;
-        };
-        let Ok(contents) = fs::read_to_string(path) else {
+        let Some(contents) = read_config_file("settings.ini") else {
             return settings;
         };
         for line in contents.lines() {
@@ -293,10 +290,7 @@ impl Settings {
 }
 
 pub fn load_commands() -> Vec<CommandPreset> {
-    let Some(path) = commands_path() else {
-        return default_commands();
-    };
-    let Ok(contents) = fs::read_to_string(path) else {
+    let Some(contents) = read_config_file("commands.json") else {
         return default_commands();
     };
     serde_json::from_str(&contents).unwrap_or_else(|_| default_commands())
@@ -312,10 +306,7 @@ pub fn save_commands(commands: &[CommandPreset]) -> io::Result<()> {
 }
 
 pub fn load_highlights() -> Vec<HighlightRule> {
-    let Some(path) = highlights_path() else {
-        return default_highlights();
-    };
-    let Ok(contents) = fs::read_to_string(path) else {
+    let Some(contents) = read_config_file("highlights.json") else {
         return default_highlights();
     };
     serde_json::from_str(&contents).unwrap_or_else(|_| default_highlights())
@@ -331,10 +322,7 @@ pub fn save_highlights(rules: &[HighlightRule]) -> io::Result<()> {
 }
 
 pub fn load_auto_replies() -> Vec<AutoReplyRule> {
-    let Some(path) = auto_replies_path() else {
-        return default_auto_replies();
-    };
-    let Ok(contents) = fs::read_to_string(path) else {
+    let Some(contents) = read_config_file("autoreply.json") else {
         return default_auto_replies();
     };
     serde_json::from_str(&contents).unwrap_or_else(|_| default_auto_replies())
@@ -350,10 +338,7 @@ pub fn save_auto_replies(rules: &[AutoReplyRule]) -> io::Result<()> {
 }
 
 pub fn load_sequences() -> Vec<CommandSequence> {
-    let Some(path) = sequences_path() else {
-        return default_sequences();
-    };
-    let Ok(contents) = fs::read_to_string(path) else {
+    let Some(contents) = read_config_file("sequences.json") else {
         return default_sequences();
     };
     serde_json::from_str(&contents).unwrap_or_else(|_| default_sequences())
@@ -369,10 +354,7 @@ pub fn save_sequences(sequences: &[CommandSequence]) -> io::Result<()> {
 }
 
 pub fn load_layout() -> WorkbenchLayout {
-    let Some(path) = layout_path() else {
-        return WorkbenchLayout::default();
-    };
-    let Ok(contents) = fs::read_to_string(path) else {
+    let Some(contents) = read_config_file("layout.json") else {
         return WorkbenchLayout::default();
     };
     serde_json::from_str::<WorkbenchLayout>(&contents)
@@ -543,7 +525,22 @@ fn decode_preset(encoded: &str) -> Option<String> {
 fn config_dir() -> Option<PathBuf> {
     env::var_os("APPDATA")
         .or_else(|| env::var_os("LOCALAPPDATA"))
+        .map(|root| PathBuf::from(root).join("SerialIDEA"))
+}
+
+fn legacy_config_dir() -> Option<PathBuf> {
+    env::var_os("APPDATA")
+        .or_else(|| env::var_os("LOCALAPPDATA"))
         .map(|root| PathBuf::from(root).join("ComTester"))
+}
+
+fn read_config_file(filename: &str) -> Option<String> {
+    if let Some(dir) = config_dir()
+        && let Ok(contents) = fs::read_to_string(dir.join(filename))
+    {
+        return Some(contents);
+    }
+    legacy_config_dir().and_then(|dir| fs::read_to_string(dir.join(filename)).ok())
 }
 
 fn settings_path() -> Option<PathBuf> {

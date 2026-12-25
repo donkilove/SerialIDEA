@@ -869,9 +869,11 @@ mod tests {
     #[test]
     #[ignore]
     fn hardware_loopback_round_trip() {
-        let port = std::env::var("COMTESTER_HW_PORT")
-            .expect("set COMTESTER_HW_PORT (e.g. COM10) to run hardware loopback test");
-        let baud = std::env::var("COMTESTER_HW_BAUD")
+        let port = std::env::var("SERIALIDEA_HW_PORT")
+            .or_else(|_| std::env::var("COMTESTER_HW_PORT"))
+            .expect("set SERIALIDEA_HW_PORT (e.g. COM10) to run hardware loopback test");
+        let baud = std::env::var("SERIALIDEA_HW_BAUD")
+            .or_else(|_| std::env::var("COMTESTER_HW_BAUD"))
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(9600);

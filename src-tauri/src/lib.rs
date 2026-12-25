@@ -129,5 +129,5 @@ pub fn run() {
             commands::export_log,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running ComTester");
+        .expect("error while running SerialIDEA");
 }

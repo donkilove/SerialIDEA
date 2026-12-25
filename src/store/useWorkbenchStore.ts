@@ -936,10 +936,10 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       if (!session) return;
       const defaultName =
         kind === "all"
-          ? buildTimestampFilename("comtester-log", "txt")
+          ? buildTimestampFilename("serialidea-log", "txt")
           : kind === "rx-text"
-            ? buildTimestampFilename("comtester-rx", "txt")
-            : buildTimestampFilename("comtester-rx", "bin");
+            ? buildTimestampFilename("serialidea-rx", "txt")
+            : buildTimestampFilename("serialidea-rx", "bin");
       const title =
         kind === "all"
           ? "保存完整收发记录"
@@ -1028,7 +1028,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       }
       const path = await ipc.pickSaveFile(
         "选择 RX 持续写入目标文件 (.bin)",
-        buildTimestampFilename("comtester-rx", "bin")
+        buildTimestampFilename("serialidea-rx", "bin")
       );
       if (!path) return;
       try {

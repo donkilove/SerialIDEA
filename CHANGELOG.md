@@ -5,7 +5,8 @@
 ## [0.2.0] - 2026-12-25
 
 ### Changed
-- **桌面技术栈迁移**：从纯 Rust + GPUI 迁移至 **Tauri 2 + Rust + React 19 + TypeScript + Tailwind CSS v4 + Zustand**，Release 单文件体积优化至 ~3.4 MB。
+- **项目正式定名为 SerialIDEA（串口IDEA）**（原名 ComTester），采用 **MITNC-1.1**（`LicenseRef-MITNC-1.1`）协议发布，配置目录升级至 `%APPDATA%\SerialIDEA` 并自动兼容读取旧目录。
+- **桌面技术栈迁移**：从纯 Rust + GPUI 迁移至 **Tauri 2 + Rust + React 19 + TypeScript + Tailwind CSS v4 + Zustand**，Release 单文件体积优化至 ~3.5 MB。
 - **界面重构为 OpenIDEA 风格串口 IDE**：引入无边框一体化标题栏、左右极窄工具条、可折叠/拖拽 Islands 面板、多标签页会话、虚拟滚动终端、`Ctrl+K` 随处搜索命令面板与极简底部状态栏。
 - **Rust 后端升级为多会话架构**：重构为 `SessionManager` + 20 ms 批合并 `tauri::ipc::Channel` 事件推送。
 

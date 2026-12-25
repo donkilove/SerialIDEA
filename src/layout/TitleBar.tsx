@@ -67,7 +67,7 @@ export function TitleBar() {
           data-tauri-drag-region
           className="w-[24px] h-[24px] rounded-[6px] bg-gradient-to-br from-[#2bb6a8] to-[#4582f7] flex items-center justify-center text-[11px] font-bold text-white tracking-tight shrink-0 shadow-xs"
         >
-          CT
+          SI
         </div>
 
         {/* Port / Session quick switcher */}

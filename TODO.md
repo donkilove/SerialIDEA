@@ -1,6 +1,6 @@
-# ComTester TODO & 演进路线
+# SerialIDEA TODO & 演进路线
 
-> 目标：在保持轻量单文件体积（Release ~3–5 MB）与 OpenIDEA 风格工作台质感的前提下，将 ComTester 打磨为高可靠、顺手的现代串口调试 IDE。
+> 目标：在保持轻量单文件体积（Release ~3–5 MB）与 OpenIDEA 风格工作台质感的前提下，将 SerialIDEA（串口IDEA）打磨为高可靠、顺手的现代串口调试 IDE。
 
 ---
 

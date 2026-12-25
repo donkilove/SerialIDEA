@@ -1,11 +1,11 @@
-# ComTester 架构设计
+# SerialIDEA 架构设计
 
-本文档描述 ComTester（Tauri 2 + Rust + React/TS/Tailwind + Zustand）的模块分层、线程与 IPC 数据流，以及面向后续串口 IDE 能力的扩展位。
+本文档描述 SerialIDEA（串口IDEA，Tauri 2 + Rust + React/TS/Tailwind + Zustand）的模块分层、线程与 IPC 数据流，以及面向后续串口 IDE 能力的扩展位。
 
 ## 1. 目录结构
 
 ```text
-ComTester/
+SerialIDEA/
 ├── index.html
 ├── package.json / vite.config.ts / tsconfig.json
 ├── docs/
