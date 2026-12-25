@@ -9,7 +9,7 @@ pub struct Settings {
     pub parity: char,
     pub flow: char,
     pub send_mode: char,
-    pub hex_view: bool,
+    pub view_mode: char,
     pub ending: usize,
     pub follow: bool,
     pub interval_ms: u64,
@@ -25,7 +25,7 @@ impl Default for Settings {
             parity: 'N',
             flow: 'N',
             send_mode: 'T',
-            hex_view: false,
+            view_mode: 'T',
             ending: 1,
             follow: true,
             interval_ms: 500,
@@ -61,7 +61,10 @@ impl Settings {
                     settings.send_mode = value.chars().next().unwrap()
                 }
                 "hex_send" => settings.send_mode = if value == "true" { 'H' } else { 'T' },
-                "hex_view" => settings.hex_view = value == "true",
+                "view_mode" if matches!(value, "T" | "H" | "D") => {
+                    settings.view_mode = value.chars().next().unwrap()
+                }
+                "hex_view" => settings.view_mode = if value == "true" { 'H' } else { 'T' },
                 "ending" if value.parse::<usize>().is_ok_and(|n| n < 4) => {
                     settings.ending = value.parse().unwrap()
                 }
@@ -83,7 +86,7 @@ impl Settings {
         fs::write(
             path,
             format!(
-                "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nhex_view={}\nending={}\nfollow={}\ninterval_ms={}\n",
+                "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nview_mode={}\nending={}\nfollow={}\ninterval_ms={}\n",
                 self.port,
                 self.baud,
                 self.bits,
@@ -91,7 +94,7 @@ impl Settings {
                 self.parity,
                 self.flow,
                 self.send_mode,
-                self.hex_view,
+                self.view_mode,
                 self.ending,
                 self.follow,
                 self.interval_ms,

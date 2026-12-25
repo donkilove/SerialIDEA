@@ -61,7 +61,7 @@ struct AppState {
     log: data::Log,
     input: Entity<InputState>,
     baud_input: Entity<InputState>,
-    hex_view: bool,
+    view_mode: char,
     ending: usize,
     follow: bool,
     auto_send: bool,
@@ -91,7 +91,7 @@ impl AppState {
             parity: self.parity,
             flow: self.flow,
             send_mode: self.send_mode,
-            hex_view: self.hex_view,
+            view_mode: self.view_mode,
             ending: self.ending,
             follow: self.follow,
             interval_ms: self.interval_ms,
@@ -260,7 +260,7 @@ impl AppState {
     }
 
     fn save_log(&mut self, cx: &mut Context<Self>) {
-        let contents = self.log.snapshot(self.hex_view).into_bytes();
+        let contents = self.log.snapshot(self.view_mode).into_bytes();
         let now = chrono::Local::now().format("%Y%m%d-%H%M%S");
         let suggested_name = format!("comtester-log-{now}.txt");
         let directory = std::env::var_os("USERPROFILE")
@@ -290,7 +290,7 @@ impl AppState {
             (self.log.received_bytes(), "bin")
         } else {
             (
-                self.log.received_snapshot(self.hex_view).into_bytes(),
+                self.log.received_snapshot(self.view_mode).into_bytes(),
                 "txt",
             )
         };
@@ -780,7 +780,7 @@ impl AppState {
     fn terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.log.visible().len();
         let view = cx.entity();
-        let hex = self.hex_view;
+        let mode = self.view_mode;
         let follow = self.follow;
         div()
             .flex_1()
@@ -839,8 +839,9 @@ impl AppState {
                             .text_color(color(MUTED))
                             .child("VIEW"),
                     )
-                    .child(self.toggle("UTF-8", !hex, true, cx))
-                    .child(self.toggle("HEX", hex, false, cx))
+                    .child(self.toggle("UTF-8", self.view_mode == 'T', true, cx))
+                    .child(self.toggle("HEX", self.view_mode == 'H', false, cx))
+                    .child(self.toggle("DEC", self.view_mode == 'D', false, cx))
                     .child(div().mx(px(7.)).w(px(1.)).h(px(15.)).bg(color(LINE)))
                     .child(self.toggle("自动滚动", follow, true, cx))
                     .child(self.toggle("冻结视图", self.log.frozen.is_some(), false, cx))
@@ -860,7 +861,7 @@ impl AppState {
                     .child(div().mx(px(4.)).w(px(1.)).h(px(15.)).bg(color(LINE)))
                     .child(self.action("复制", cx, |this, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(
-                            this.log.snapshot(this.hex_view),
+                            this.log.snapshot(this.view_mode),
                         ));
                     }))
                     .child(self.action("保存记录", cx, |this, cx| {
@@ -924,7 +925,7 @@ impl AppState {
                                 range
                                     .filter_map(|i| rows.get(i))
                                     .map(|packet| {
-                                        let body = packet.text(hex);
+                                        let body = packet.text(mode);
                                         div()
                                             .font_family("Consolas")
                                             .h(px(27.))
@@ -1000,8 +1001,9 @@ impl AppState {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     match label {
-                        "UTF-8" => this.hex_view = false,
-                        "HEX" => this.hex_view = true,
+                        "UTF-8" => this.view_mode = 'T',
+                        "HEX" => this.view_mode = 'H',
+                        "DEC" => this.view_mode = 'D',
                         "自动滚动" => this.follow = !this.follow,
                         "冻结视图" => {
                             if this.log.frozen.is_some() {
@@ -1012,7 +1014,7 @@ impl AppState {
                         }
                         _ => {}
                     }
-                    if matches!(label, "UTF-8" | "HEX" | "自动滚动") {
+                    if matches!(label, "UTF-8" | "HEX" | "DEC" | "自动滚动") {
                         this.persist_settings(cx);
                     }
                     this.follow_latest();
@@ -1361,7 +1363,7 @@ fn main() {
                         log: data::Log::default(),
                         input,
                         baud_input,
-                        hex_view: prefs.hex_view,
+                        view_mode: prefs.view_mode,
                         ending: prefs.ending,
                         follow: prefs.follow,
                         auto_send: false,

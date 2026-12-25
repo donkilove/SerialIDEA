@@ -52,19 +52,26 @@ pub struct Packet {
 }
 
 impl Packet {
-    pub fn text(&self, hex: bool) -> String {
-        if hex {
-            let mut s = String::with_capacity(self.bytes.len() * 3);
-            for byte in &self.bytes {
-                write!(s, "{byte:02X} ").unwrap();
+    pub fn text(&self, mode: char) -> String {
+        match mode {
+            'H' => {
+                let mut s = String::with_capacity(self.bytes.len() * 3);
+                for byte in &self.bytes {
+                    write!(s, "{byte:02X} ").unwrap();
+                }
+                s.pop();
+                s
             }
-            s.pop();
-            s
-        } else {
-            String::from_utf8_lossy(&self.bytes)
+            'D' => self
+                .bytes
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => String::from_utf8_lossy(&self.bytes)
                 .replace('\r', "\\r")
                 .replace('\n', "\\n")
-                .replace('\0', "\\0")
+                .replace('\0', "\\0"),
         }
     }
     pub fn direction(&self) -> &'static str {
@@ -101,18 +108,18 @@ impl Log {
     pub fn visible(&self) -> &Rows {
         self.frozen.as_ref().unwrap_or(&self.rows)
     }
-    pub fn snapshot(&self, hex: bool) -> String {
+    pub fn snapshot(&self, mode: char) -> String {
         let mut out = String::new();
         for p in self.visible() {
-            writeln!(out, "{}  {}  {}", p.time, p.direction(), p.text(hex)).unwrap();
+            writeln!(out, "{}  {}  {}", p.time, p.direction(), p.text(mode)).unwrap();
         }
         out
     }
-    pub fn received_snapshot(&self, hex: bool) -> String {
+    pub fn received_snapshot(&self, mode: char) -> String {
         let mut out = String::new();
         for packet in &self.rows {
             if !packet.tx {
-                writeln!(out, "{}  RX  {}", packet.time, packet.text(hex)).unwrap();
+                writeln!(out, "{}  RX  {}", packet.time, packet.text(mode)).unwrap();
             }
         }
         out
@@ -134,6 +141,12 @@ mod tests {
         assert_eq!(encode("00 fF 0a", 'H', 0).unwrap(), [0, 255, 10]);
         assert_eq!(encode("你好", 'T', 1).unwrap(), "你好\r\n".as_bytes());
         assert_eq!(encode("0, 13 255", 'D', 0).unwrap(), [0, 13, 255]);
+        let packet = Packet {
+            time: "now".into(),
+            tx: false,
+            bytes: vec![0, 13, 255],
+        };
+        assert_eq!(packet.text('D'), "0 13 255");
         for bad in ["f", "z0", "中文", " "] {
             assert!(encode(bad, 'H', 0).is_err());
         }
@@ -146,7 +159,7 @@ mod tests {
         let mut log = Log::default();
         log.push("one".into(), true, vec![0x41]);
         log.push("two".into(), false, vec![0x42]);
-        assert_eq!(log.snapshot(false), "one  TX  A\ntwo  RX  B\n");
+        assert_eq!(log.snapshot('T'), "one  TX  A\ntwo  RX  B\n");
     }
 
     #[test]
@@ -157,10 +170,7 @@ mod tests {
         log.push("three".into(), true, vec![0xB0]);
         log.push("four".into(), false, vec![0x41]);
 
-        assert_eq!(
-            log.received_snapshot(true),
-            "two  RX  00 FF\nfour  RX  41\n"
-        );
+        assert_eq!(log.received_snapshot('H'), "two  RX  00 FF\nfour  RX  41\n");
         assert_eq!(log.received_bytes(), [0x00, 0xFF, 0x41]);
     }
 
@@ -172,10 +182,10 @@ mod tests {
         for _ in 0..LIMIT {
             log.push("next".into(), false, vec![65]);
         }
-        assert_eq!(log.snapshot(true), "now  TX  00 FF\n");
+        assert_eq!(log.snapshot('H'), "now  TX  00 FF\n");
         assert_eq!((log.rx, log.tx, log.expired), (LIMIT as u64, 2, 1));
         log.frozen = None;
         assert_eq!(log.visible().len(), LIMIT);
-        assert_eq!(log.visible()[0].text(false), "A");
+        assert_eq!(log.visible()[0].text('T'), "A");
     }
 }
