@@ -69,6 +69,7 @@ struct AppState {
     last_auto_send: std::time::Instant,
     file_sending: bool,
     file_progress: Option<(u64, u64)>,
+    capture_active: bool,
     error: Option<String>,
     opened_at: Option<std::time::Instant>,
     byte_time: std::time::Instant,
@@ -137,6 +138,7 @@ impl AppState {
             self.auto_send = false;
             self.file_sending = false;
             self.file_progress = None;
+            self.capture_active = false;
             self.opened_at = None;
             self.error = None;
             cx.notify();
@@ -250,6 +252,56 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    fn choose_capture_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.connected || self.capture_active {
+            return;
+        }
+        let now = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let suggested_name = format!("comtester-rx-{now}.bin");
+        let directory = std::env::var_os("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let dialog = cx.prompt_for_new_path(&directory, Some(&suggested_name));
+        let app = cx.entity();
+        cx.spawn_in(window, async move |_, cx| match dialog.await {
+            Ok(Ok(Some(path))) => {
+                let _ = app.update(cx, |this, cx| {
+                    if let Some(link) = this.link.as_ref().filter(|_| this.connected) {
+                        if let Err(error) = link.start_capture(path) {
+                            this.error = Some(error);
+                        } else {
+                            this.error = None;
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => {
+                let _ = app.update(cx, |this, cx| {
+                    this.error = Some(format!("打开保存对话框失败：{error}"));
+                    cx.notify();
+                });
+            }
+            Err(error) => {
+                let _ = app.update(cx, |this, cx| {
+                    this.error = Some(format!("保存对话框已关闭：{error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn stop_capture(&mut self, cx: &mut Context<Self>) {
+        if let Some(link) = self.link.as_ref() {
+            if let Err(error) = link.stop_capture() {
+                self.error = Some(error);
+            }
+        }
+        cx.notify();
     }
 
     fn load_text_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -898,6 +950,31 @@ impl AppState {
                         div()
                     })
                     .child(div().mx(px(4.)).w(px(1.)).h(px(15.)).bg(color(LINE)))
+                    .child(
+                        div()
+                            .id("capture-rx")
+                            .px(px(7.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(color(if self.capture_active { AMBER } else { MUTED }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    if this.capture_active {
+                                        this.stop_capture(cx);
+                                    } else {
+                                        this.choose_capture_file(window, cx);
+                                    }
+                                }),
+                            )
+                            .child(if self.capture_active {
+                                "停止记录"
+                            } else {
+                                "接收写入文件"
+                            }),
+                    )
                     .child(self.action("复制", cx, |this, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(
                             this.log.snapshot(this.view_mode),
@@ -1427,6 +1504,7 @@ fn main() {
                         last_auto_send: std::time::Instant::now(),
                         file_sending: false,
                         file_progress: None,
+                        capture_active: false,
                         error: None,
                         opened_at: None,
                         byte_time: std::time::Instant::now(),
@@ -1493,6 +1571,13 @@ fn main() {
                                                     }
                                                     should_notify = true;
                                                 }
+                                                Ok(link::Event::CaptureState { active, error }) => {
+                                                    this.capture_active = active;
+                                                    if let Some(error) = error {
+                                                        this.error = Some(error);
+                                                    }
+                                                    should_notify = true;
+                                                }
                                                 Ok(link::Event::Error(e)) => {
                                                     this.link = None;
                                                     this.connected = false;
@@ -1500,6 +1585,7 @@ fn main() {
                                                     this.auto_send = false;
                                                     this.file_sending = false;
                                                     this.file_progress = None;
+                                                    this.capture_active = false;
                                                     this.opened_at = None;
                                                     this.error = Some(e);
                                                     should_notify = true;

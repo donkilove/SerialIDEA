@@ -47,6 +47,10 @@ pub enum Event {
         cancelled: bool,
         error: Option<String>,
     },
+    CaptureState {
+        active: bool,
+        error: Option<String>,
+    },
     /// Bytes omitted from the display queue, including TX and RX.
     Lost(usize),
     Error(String),
@@ -63,6 +67,8 @@ pub struct LineStates {
 enum Command {
     Send(Vec<u8>),
     SendFile(std::path::PathBuf),
+    StartCapture(std::path::PathBuf),
+    StopCapture,
     Dtr(bool),
     Rts(bool),
 }
@@ -100,6 +106,24 @@ impl Link {
 
     pub fn cancel_file(&self) {
         self.file_cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn start_capture(&self, path: std::path::PathBuf) -> Result<(), String> {
+        self.commands
+            .try_send(Command::StartCapture(path))
+            .map_err(|err| match err {
+                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
+                TrySendError::Disconnected(_) => "连接已关闭".into(),
+            })
+    }
+
+    pub fn stop_capture(&self) -> Result<(), String> {
+        self.commands
+            .try_send(Command::StopCapture)
+            .map_err(|err| match err {
+                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
+                TrySendError::Disconnected(_) => "连接已关闭".into(),
+            })
     }
 
     pub fn set_dtr(&self, enabled: bool) -> Result<(), String> {
@@ -195,6 +219,7 @@ fn send_file(
     mut port: Option<&mut Box<dyn SerialPort>>,
     stop: &AtomicBool,
     cancelled: &AtomicBool,
+    capture: &mut Option<std::fs::File>,
     out: &mut Output,
 ) -> Result<bool, String> {
     let mut file = std::fs::File::open(&path)
@@ -235,6 +260,7 @@ fn send_file(
         }
         out.data(true, chunk.to_vec());
         if port.is_none() {
+            record_received(capture, chunk, out);
             out.data(false, chunk.to_vec());
         }
         sent += count as u64;
@@ -245,6 +271,47 @@ fn send_file(
     }
     let _ = out.tx.try_send(Event::FileProgress { sent, total });
     Ok(false)
+}
+
+fn start_capture(path: std::path::PathBuf, capture: &mut Option<std::fs::File>, out: &mut Output) {
+    match std::fs::File::create(&path) {
+        Ok(file) => {
+            *capture = Some(file);
+            let _ = out.tx.send(Event::CaptureState {
+                active: true,
+                error: None,
+            });
+        }
+        Err(error) => {
+            let _ = out.tx.send(Event::CaptureState {
+                active: false,
+                error: Some(format!("无法创建接收记录文件：{error}")),
+            });
+        }
+    }
+}
+
+fn stop_capture(capture: &mut Option<std::fs::File>, out: &mut Output) {
+    let result = capture.take().map_or(Ok(()), |mut file| file.flush());
+    let _ = out.tx.send(Event::CaptureState {
+        active: false,
+        error: result
+            .err()
+            .map(|error| format!("写入接收记录失败：{error}")),
+    });
+}
+
+fn record_received(capture: &mut Option<std::fs::File>, bytes: &[u8], out: &mut Output) {
+    let Some(file) = capture.as_mut() else {
+        return;
+    };
+    if let Err(error) = file.write_all(bytes) {
+        *capture = None;
+        let _ = out.tx.send(Event::CaptureState {
+            active: false,
+            error: Some(format!("写入接收记录失败：{error}")),
+        });
+    }
 }
 
 fn connect(config: Config) -> Result<Option<Box<dyn SerialPort>>, String> {
@@ -300,18 +367,20 @@ fn run(
     if out.tx.send(Event::Opened).is_err() {
         return Ok(());
     }
+    let mut capture = None;
     let Some(mut port) = connection else {
         while !stop.load(Ordering::Acquire) {
             out.report_loss();
             match rx.recv_timeout(POLL) {
                 Ok(Command::Send(data)) => {
                     out.data(true, data.clone());
+                    record_received(&mut capture, &data, out);
                     // The loopback is a byte-for-byte transport, so report one
                     // receive packet for each successful send command.
                     out.data(false, data);
                 }
                 Ok(Command::SendFile(path)) => {
-                    let result = send_file(path, None, stop, file_cancelled, out);
+                    let result = send_file(path, None, stop, file_cancelled, &mut capture, out);
                     let event = match result {
                         Ok(cancelled) => Event::FileFinished {
                             cancelled,
@@ -324,6 +393,8 @@ fn run(
                     };
                     let _ = out.tx.send(event);
                 }
+                Ok(Command::StartCapture(path)) => start_capture(path, &mut capture, out),
+                Ok(Command::StopCapture) => stop_capture(&mut capture, out),
                 Ok(Command::Dtr(_) | Command::Rts(_)) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -357,7 +428,14 @@ fn run(
                     }
                 }
                 Command::SendFile(path) => {
-                    let result = send_file(path, Some(&mut port), stop, file_cancelled, out);
+                    let result = send_file(
+                        path,
+                        Some(&mut port),
+                        stop,
+                        file_cancelled,
+                        &mut capture,
+                        out,
+                    );
                     let event = match result {
                         Ok(cancelled) => Event::FileFinished {
                             cancelled,
@@ -370,6 +448,8 @@ fn run(
                     };
                     let _ = out.tx.send(event);
                 }
+                Command::StartCapture(path) => start_capture(path, &mut capture, out),
+                Command::StopCapture => stop_capture(&mut capture, out),
                 Command::Dtr(enabled) => port
                     .write_data_terminal_ready(enabled)
                     .map_err(|err| format!("设置DTR失败：{err}"))?,
@@ -392,7 +472,10 @@ fn run(
         }
         match port.read(&mut buf) {
             Ok(0) => return Err("串口已断开".into()),
-            Ok(n) => out.data(false, buf[..n].to_vec()),
+            Ok(n) => {
+                record_received(&mut capture, &buf[..n], out);
+                out.data(false, buf[..n].to_vec());
+            }
             Err(err)
                 if matches!(
                     err.kind(),
@@ -475,6 +558,35 @@ mod tests {
                 error: None
             }
         ));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn loopback_records_received_bytes_to_file() {
+        let path =
+            std::env::temp_dir().join(format!("comtester-capture-{}.bin", std::process::id()));
+        let link = open(loopback());
+        assert!(matches!(next(&link), Event::Opened));
+        link.start_capture(path.clone()).unwrap();
+        assert!(matches!(
+            next(&link),
+            Event::CaptureState {
+                active: true,
+                error: None
+            }
+        ));
+        link.send(vec![0, 13, 255]).unwrap();
+        assert!(matches!(next(&link), Event::Data(true, _, _)));
+        assert!(matches!(next(&link), Event::Data(false, _, _)));
+        link.stop_capture().unwrap();
+        assert!(matches!(
+            next(&link),
+            Event::CaptureState {
+                active: false,
+                error: None
+            }
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), [0, 13, 255]);
         std::fs::remove_file(path).unwrap();
     }
 
