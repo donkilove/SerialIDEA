@@ -1284,6 +1284,67 @@ impl AppState {
                             .child(format!("{}{}", slot + 1, if saved { "*" } else { "" }))
                     }))
                     .child(div().mx(px(3.)).w(px(1.)).h(px(14.)).bg(color(LINE)))
+                    .child(
+                        div()
+                            .text_size(px(9.))
+                            .text_color(color(MUTED))
+                            .child("槽位：左键载入 · 右键保存"),
+                    )
+                    .child(
+                        div()
+                            .id("load-text-file")
+                            .px(px(7.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(10.))
+                            .text_color(color(MUTED))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.load_text_file(window, cx);
+                                }),
+                            )
+                            .child("载入文本"),
+                    )
+                    .child(self.action(
+                        if self.file_sending {
+                            "停止文件"
+                        } else {
+                            "发送文件"
+                        },
+                        cx,
+                        |this, cx| {
+                            if this.file_sending {
+                                this.cancel_file(cx);
+                            } else {
+                                this.choose_file(cx);
+                            }
+                        },
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("send")
+                            .small()
+                            .primary()
+                            .label("发送  ↵")
+                            .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .mr(px(2.))
+                            .text_size(px(9.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color(MUTED))
+                            .child("结束符"),
+                    )
                     .children(endings.iter().enumerate().map(|(i, label)| {
                         let active = i == self.ending;
                         div()
@@ -1305,6 +1366,15 @@ impl AppState {
                             )
                             .child(*label)
                     }))
+                    .child(div().mx(px(3.)).w(px(1.)).h(px(14.)).bg(color(LINE)))
+                    .child(
+                        div()
+                            .mr(px(2.))
+                            .text_size(px(9.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color(MUTED))
+                            .child("定时"),
+                    )
                     .children([100, 500, 1000].into_iter().map(|interval| {
                         let active = self.interval_ms == interval;
                         div()
@@ -1368,45 +1438,12 @@ impl AppState {
                                 "定时发送"
                             }),
                     )
-                    .child(
-                        div()
-                            .id("load-text-file")
-                            .px(px(7.))
-                            .py(px(4.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_size(px(10.))
-                            .text_color(color(MUTED))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.load_text_file(window, cx);
-                                }),
-                            )
-                            .child("载入文本"),
-                    )
-                    .child(self.action(
-                        if self.file_sending {
-                            "停止文件"
-                        } else {
-                            "发送文件"
-                        },
-                        cx,
-                        |this, cx| {
-                            if this.file_sending {
-                                this.cancel_file(cx);
-                            } else {
-                                this.choose_file(cx);
-                            }
-                        },
-                    ))
                     .child(div().flex_1())
                     .child(
-                        Button::new("send")
-                            .small()
-                            .primary()
-                            .label("发送  ↵")
-                            .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                        div()
+                            .text_size(px(9.))
+                            .text_color(color(MUTED))
+                            .child("周期 1–3600000 ms"),
                     ),
             )
             .child(
