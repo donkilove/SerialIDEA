@@ -75,7 +75,9 @@ impl Settings {
                 continue;
             }
             match key {
-                "port" if !value.is_empty() && value != "模拟回环" => settings.port = value.into(),
+                "port" if !value.is_empty() && value != "模拟回环" => {
+                    settings.port = value.into()
+                }
                 "baud" if value.parse::<u32>().is_ok_and(|n| n > 0) => settings.baud = value.into(),
                 "bits" if matches!(value, "5" | "6" | "7" | "8") => settings.bits = value.into(),
                 "stop" if matches!(value, "1" | "2") => settings.stop = value.into(),

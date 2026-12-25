@@ -74,10 +74,7 @@ pub fn disconnect_session(
 }
 
 #[tauri::command]
-pub fn close_session(
-    session_id: String,
-    manager: State<'_, SessionManager>,
-) -> Result<(), String> {
+pub fn close_session(session_id: String, manager: State<'_, SessionManager>) -> Result<(), String> {
     manager.remove_session(&session_id)
 }
 
@@ -130,10 +127,7 @@ pub fn send_file(
 }
 
 #[tauri::command]
-pub fn cancel_file(
-    session_id: String,
-    manager: State<'_, SessionManager>,
-) -> Result<(), String> {
+pub fn cancel_file(session_id: String, manager: State<'_, SessionManager>) -> Result<(), String> {
     manager.cancel_file(&session_id)
 }
 
@@ -147,10 +141,7 @@ pub fn start_capture(
 }
 
 #[tauri::command]
-pub fn stop_capture(
-    session_id: String,
-    manager: State<'_, SessionManager>,
-) -> Result<(), String> {
+pub fn stop_capture(session_id: String, manager: State<'_, SessionManager>) -> Result<(), String> {
     manager.stop_capture(&session_id)
 }
 

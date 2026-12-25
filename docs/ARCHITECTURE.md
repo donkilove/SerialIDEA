@@ -1,0 +1,76 @@
+# ComTester 架构设计
+
+本文档描述 ComTester（Tauri 2 + Rust + React/TS/Tailwind + Zustand）的模块分层、线程与 IPC 数据流，以及面向后续串口 IDE 能力的扩展位。
+
+## 1. 目录结构
+
+```text
+ComTester/
+├── index.html
+├── package.json / vite.config.ts / tsconfig.json
+├── docs/
+│   └── ARCHITECTURE.md          # 本架构说明
+├── src/                         # 前端（React 19 + TS + Tailwind v4 + Zustand）
+│   ├── main.tsx / App.tsx / index.css
+│   ├── types/serial.ts          # 与 Rust 后端一一对应的 IPC/会话类型
+│   ├── lib/
+│   │   ├── ipc.ts               # Tauri invoke / Channel / Dialog 薄封装
+│   │   └── format.ts            # 多进制格式化、速率/字节格式化、帧字节检查器解码
+│   ├── store/
+│   │   └── useWorkbenchStore.ts # 多标签会话与工作台布局单一状态源
+│   ├── layout/                  # OpenIDEA Islands 工作台外壳
+│   │   ├── TitleBar.tsx         # 无边框一体化标题栏与窗口控制
+│   │   ├── ToolStripes.tsx      # 左右 40px 极窄工具条
+│   │   └── StatusBar.tsx        # 底部 24px 状态栏
+│   └── features/                # 各功能面板
+│       ├── SessionTabs.tsx      # 多会话标签栏
+│       ├── TerminalView.tsx     # 虚拟滚动终端 + 行内过滤
+│       ├── ComposerPanel.tsx    # 发送器 + 定时发送 + 帧长预览
+│       ├── PortsPanel.tsx       # 硬件串口发现 + 通信参数 + Modem 线路
+│       ├── CommandsPanel.tsx    # 分组指令树 + 8 快捷槽位
+│       ├── TransferPanel.tsx    # 流式文件发送 + RX 写盘抓包 + 日志导出
+│       └── InspectorPanel.tsx   # 右侧帧字节检查器
+└── src-tauri/                   # Rust 核心与 Tauri 2 宿主
+    ├── Cargo.toml               # Release 体积优化（LTO / opt-level="s" / strip）
+    ├── tauri.conf.json          # 无边框窗口与 NSIS 打包配置
+    ├── capabilities/default.json
+    └── src/
+        ├── main.rs / lib.rs     # Tauri 启动与命令注册
+        ├── commands.rs          # 薄 IPC 命令层
+        └── core/
+            ├── codec.rs         # UTF-8/HEX/DEC 编解码、XOR/SUM/CRC16、4096 帧日志缓冲
+            ├── link.rs          # 独立串口 I/O 线程、有界队列、文件发送与写盘抓包
+            ├── session.rs       # 多会话 SessionManager 与 20 ms 批合并事件泵
+            └── settings.rs      # settings.ini 与 commands.json 持久化
+```
+
+## 2. 线程模型与高吞吐背压
+
+为避免高频串口流量拖慢 WebView 渲染或造成内存膨胀，数据通路按三层解耦：
+
+```mermaid
+flowchart LR
+    HW["真实串口设备<br/>(serialport)"] <--> IO["serial-io 独立线程<br/>(link.rs)"]
+    IO -->|"有界 sync_channel(512)<br/>溢出统计 Lost"| PUMP["serial-pump 线程<br/>(session.rs, 20 ms 批聚合)"]
+    PUMP -->|"写入规范日志 (4096 帧)"| LOG["Mutex&lt;Log&gt;"]
+    PUMP -->|"tauri::ipc::Channel&lt;SessionBatch&gt;"| STORE["Zustand Store<br/>(useWorkbenchStore.ts)"]
+    STORE -->|"仅渲染可视行"| VIRT["虚拟滚动终端<br/>(@tanstack/react-virtual)"]
+    IO -->|"直写 .bin (绕过内存上限)"| DISK["RX 抓包文件"]
+```
+
+关键不变式：
+1. **单会话隔离**：每个会话拥有独立的 `LinkHandle`、`serial-io` 线程、`serial-pump` 线程与 `Log` 环形缓冲，关闭标签页时通过 `AtomicBool` 与 `Drop` 干净释放端口句柄。
+2. **有界通道 + 20 ms 合并**：`serial-io` 向 `serial-pump` 写事件采用非阻塞 `try_send`，满队时准确累计丢失字节；`serial-pump` 每 20 ms（或累计 128 帧 / 状态切换事件）向前端发一次 `SessionBatch`，将高频刷屏压到最多 ~50 次 IPC/秒。
+3. **重 IO 留在 Rust**：4096 B 分块文件发送、长时间 `.bin` 抓包写盘与大日志导出全部在 Rust 侧完成，不经过 JS 字符串拼接或堆内存。
+
+## 3. 体积控制策略
+
+- **Rust 端**：`[profile.release]` 启用 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`；不引入多余重型 crate。
+- **前端端**：使用 Vite + React 19 + Tailwind CSS v4 按需编译，图标用 Tree-shake 友好的 `lucide-react`，系统字体栈优先，不打包重型 UI 组件库或大型字体文件。
+- **运行时**：Windows 10/11 直接使用系统自带 Evergreen WebView2 Runtime。
+
+## 4. 后续扩展预留位
+
+- **多协议会话（TCP / UDP）**：可将 `SessionManager` 内的 `link::open` 抽象为 `Transport` trait，前端 `SessionTabs` 与 `TerminalView` 无需大改即可共用。
+- **实时波形 / 示波器**：可在左侧工具条新增 `plotter` 面板或中央分屏视图，复用 `SessionBatch` 的原始字节流接入 Canvas / uPlot 绘图。
+- **自定义协议解析与分包**：可在 `core/codec.rs` 扩展帧定界（帧头/帧尾/空闲超时）与插件化字段解码器，并直接在右侧 `InspectorPanel` 呈现结构化字段树。

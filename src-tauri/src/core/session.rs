@@ -284,25 +284,45 @@ fn pump_events(
                     }
                     Event::Error(message) => {
                         pending_events.push(SessionEvent::Error { message });
-                        flush(&mut pending_packets, &mut pending_events, &log, had_loss_update);
+                        flush(
+                            &mut pending_packets,
+                            &mut pending_events,
+                            &log,
+                            had_loss_update,
+                        );
                         return;
                     }
                 }
                 if urgent || last_flush.elapsed() >= FLUSH_INTERVAL {
-                    flush(&mut pending_packets, &mut pending_events, &log, had_loss_update);
+                    flush(
+                        &mut pending_packets,
+                        &mut pending_events,
+                        &log,
+                        had_loss_update,
+                    );
                     had_loss_update = false;
                     last_flush = Instant::now();
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
                 if !pending_packets.is_empty() || !pending_events.is_empty() || had_loss_update {
-                    flush(&mut pending_packets, &mut pending_events, &log, had_loss_update);
+                    flush(
+                        &mut pending_packets,
+                        &mut pending_events,
+                        &log,
+                        had_loss_update,
+                    );
                     had_loss_update = false;
                     last_flush = Instant::now();
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
-                flush(&mut pending_packets, &mut pending_events, &log, had_loss_update);
+                flush(
+                    &mut pending_packets,
+                    &mut pending_events,
+                    &log,
+                    had_loss_update,
+                );
                 let _ = channel.send(SessionBatch {
                     session_id: session_id.clone(),
                     events: vec![SessionEvent::Closed],
@@ -312,5 +332,10 @@ fn pump_events(
         }
     }
 
-    flush(&mut pending_packets, &mut pending_events, &log, had_loss_update);
+    flush(
+        &mut pending_packets,
+        &mut pending_events,
+        &log,
+        had_loss_update,
+    );
 }
