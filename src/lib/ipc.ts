@@ -96,9 +96,18 @@ export async function previewPayload(
   input: string,
   mode: DataMode,
   checksum: ChecksumMode,
-  ending: number
+  ending: number,
+  options?: { headerHex?: string; footerHex?: string; escapeText?: boolean }
 ): Promise<number[]> {
-  return invoke<number[]>("preview_payload", { input, mode, checksum, ending });
+  return invoke<number[]>("preview_payload", {
+    input,
+    mode,
+    checksum,
+    ending,
+    headerHex: options?.headerHex ?? "",
+    footerHex: options?.footerHex ?? "",
+    escapeText: options?.escapeText ?? false,
+  });
 }
 
 export async function sendPayload(
@@ -106,7 +115,8 @@ export async function sendPayload(
   input: string,
   mode: DataMode,
   checksum: ChecksumMode,
-  ending: number
+  ending: number,
+  options?: { headerHex?: string; footerHex?: string; escapeText?: boolean }
 ): Promise<number> {
   return invoke<number>("send_payload", {
     sessionId,
@@ -114,6 +124,9 @@ export async function sendPayload(
     mode,
     checksum,
     ending,
+    headerHex: options?.headerHex ?? "",
+    footerHex: options?.footerHex ?? "",
+    escapeText: options?.escapeText ?? false,
   });
 }
 

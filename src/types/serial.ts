@@ -3,7 +3,18 @@ export type ViewMode = "T" | "H" | "S" | "D";
 export type TextEncoding = "utf-8" | "gb18030";
 export type ParityMode = "N" | "O" | "E";
 export type FlowMode = "N" | "H" | "S";
-export type ChecksumMode = "N" | "X" | "S" | "C";
+export type ChecksumMode =
+  | "N"
+  | "X"
+  | "S"
+  | "L"
+  | "8"
+  | "C"
+  | "M"
+  | "K"
+  | "k"
+  | "3"
+  | "4";
 export type FrameMode = "I" | "N" | "R";
 export type ConnectionStatus = "disconnected" | "opening" | "connected" | "reconnecting";
 
@@ -66,6 +77,9 @@ export interface Settings {
   interval_ms: number;
   frame_mode: FrameMode;
   frame_timeout_ms: number;
+  frame_header: string;
+  frame_footer: string;
+  escape_text: boolean;
   presets: string[];
 }
 
@@ -111,6 +125,9 @@ export interface SessionState {
   autoReconnect: boolean;
   frameMode: FrameMode;
   frameTimeoutMs: number;
+  frameHeader: string;
+  frameFooter: string;
+  escapeText: boolean;
   autoSend: boolean;
   intervalMs: number;
   intervalInput: string;

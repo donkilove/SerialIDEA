@@ -133,8 +133,19 @@ pub fn preview_payload(
     mode: char,
     checksum: char,
     ending: usize,
+    header_hex: Option<String>,
+    footer_hex: Option<String>,
+    escape_text: Option<bool>,
 ) -> Result<Vec<u8>, String> {
-    codec::encode(&input, mode, checksum, ending)
+    codec::encode_with_options(
+        &input,
+        mode,
+        checksum,
+        ending,
+        header_hex.as_deref().unwrap_or(""),
+        footer_hex.as_deref().unwrap_or(""),
+        escape_text.unwrap_or(false),
+    )
 }
 
 #[tauri::command]
@@ -144,9 +155,20 @@ pub fn send_payload(
     mode: char,
     checksum: char,
     ending: usize,
+    header_hex: Option<String>,
+    footer_hex: Option<String>,
+    escape_text: Option<bool>,
     manager: State<'_, SessionManager>,
 ) -> Result<usize, String> {
-    let bytes = codec::encode(&input, mode, checksum, ending)?;
+    let bytes = codec::encode_with_options(
+        &input,
+        mode,
+        checksum,
+        ending,
+        header_hex.as_deref().unwrap_or(""),
+        footer_hex.as_deref().unwrap_or(""),
+        escape_text.unwrap_or(false),
+    )?;
     let len = bytes.len();
     manager.send(&session_id, bytes)?;
     Ok(len)

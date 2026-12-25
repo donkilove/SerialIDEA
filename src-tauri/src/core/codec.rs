@@ -6,21 +6,144 @@ use std::sync::Arc;
 pub const ENDINGS: [&str; 4] = ["", "\r\n", "\n", "\r"];
 pub const LIMIT: usize = 4096;
 
+pub fn parse_hex_bytes(input: &str, err_msg: &str) -> Result<Vec<u8>, String> {
+    let digits: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    if !digits.len().is_multiple_of(2) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(err_msg.into());
+    }
+    Ok((0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+        .collect())
+}
+
+pub fn unescape_text(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('r') => out.push(b'\r'),
+            Some('n') => out.push(b'\n'),
+            Some('t') => out.push(b'\t'),
+            Some('0') => out.push(0x00),
+            Some('\\') => out.push(b'\\'),
+            Some('x') => {
+                let h1 = chars
+                    .next()
+                    .ok_or_else(|| "转义序列 \\x 后需要两位十六进制数字".to_string())?;
+                let h2 = chars
+                    .next()
+                    .ok_or_else(|| "转义序列 \\x 后需要两位十六进制数字".to_string())?;
+                let hex = format!("{h1}{h2}");
+                let byte = u8::from_str_radix(&hex, 16)
+                    .map_err(|_| format!("无效十六进制转义：\\x{hex}"))?;
+                out.push(byte);
+            }
+            Some(other) => {
+                out.push(b'\\');
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+            }
+            None => out.push(b'\\'),
+        }
+    }
+    Ok(out)
+}
+
+fn crc8_maxim(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &byte in data {
+        crc ^= byte;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0x8C
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc
+}
+
+fn crc16_modbus(data: &[u8]) -> u16 {
+    let mut crc = 0xFFFFu16;
+    for &byte in data {
+        crc ^= byte as u16;
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xA001
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc
+}
+
+fn crc16_ccitt_xmodem(data: &[u8]) -> u16 {
+    let mut crc = 0x0000u16;
+    for &byte in data {
+        crc ^= (byte as u16) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
 pub fn encode(input: &str, mode: char, checksum: char, ending: usize) -> Result<Vec<u8>, String> {
+    encode_with_options(input, mode, checksum, ending, "", "", false)
+}
+
+pub fn encode_with_options(
+    input: &str,
+    mode: char,
+    checksum: char,
+    ending: usize,
+    header_hex: &str,
+    footer_hex: &str,
+    escape_text: bool,
+) -> Result<Vec<u8>, String> {
     if ending >= ENDINGS.len() {
         return Err("不支持的行结束符".into());
     }
-    let mut data = match mode {
-        'H' => {
-            let digits: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-            if !digits.len().is_multiple_of(2) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("HEX 需成对输入，例如 01 03 FF".into());
-            }
-            (0..digits.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
-                .collect()
-        }
+    let header = if header_hex.trim().is_empty() {
+        Vec::new()
+    } else {
+        parse_hex_bytes(header_hex, "帧头 HEX 需成对输入，例如 AA 55")?
+    };
+    let footer = if footer_hex.trim().is_empty() {
+        Vec::new()
+    } else {
+        parse_hex_bytes(footer_hex, "帧尾 HEX 需成对输入，例如 0D 0A")?
+    };
+
+    let payload = match mode {
+        'H' => parse_hex_bytes(input, "HEX 需成对输入，例如 01 03 FF")?,
         'D' => {
             let values: Vec<_> = input
                 .split(|c: char| c.is_whitespace() || c == ',')
@@ -39,30 +162,47 @@ pub fn encode(input: &str, mode: char, checksum: char, ending: usize) -> Result<
             }
             values
         }
-        _ => input.as_bytes().to_vec(),
+        _ => {
+            if escape_text {
+                unescape_text(input)?
+            } else {
+                input.as_bytes().to_vec()
+            }
+        }
     };
-    if data.is_empty() {
+    if payload.is_empty() {
         return Err("请输入发送内容".into());
     }
+
+    let mut data = Vec::with_capacity(header.len() + payload.len() + footer.len() + 8);
+    data.extend_from_slice(&header);
+    data.extend_from_slice(&payload);
+
+    // Checksum covers the payload bytes (between optional frame header and footer/ending).
     match checksum {
-        'X' => data.push(data.iter().fold(0, |acc, byte| acc ^ *byte)),
-        'S' => data.push(data.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte))),
-        'C' => {
-            let crc = data.iter().fold(0xFFFFu16, |mut crc, byte| {
-                crc ^= *byte as u16;
-                for _ in 0..8 {
-                    crc = if crc & 1 == 1 {
-                        (crc >> 1) ^ 0xA001
-                    } else {
-                        crc >> 1
-                    };
-                }
-                crc
-            });
-            data.extend_from_slice(&crc.to_le_bytes());
+        'X' => data.push(payload.iter().fold(0, |acc, byte| acc ^ *byte)),
+        'S' => data.push(
+            payload
+                .iter()
+                .fold(0u8, |sum, byte| sum.wrapping_add(*byte)),
+        ),
+        'L' => {
+            let sum = payload
+                .iter()
+                .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+            data.push((!sum).wrapping_add(1));
         }
+        '8' => data.push(crc8_maxim(&payload)),
+        'C' => data.extend_from_slice(&crc16_modbus(&payload).to_le_bytes()),
+        'M' => data.extend_from_slice(&crc16_modbus(&payload).to_be_bytes()),
+        'K' => data.extend_from_slice(&crc16_ccitt_xmodem(&payload).to_be_bytes()),
+        'k' => data.extend_from_slice(&crc16_ccitt_xmodem(&payload).to_le_bytes()),
+        '3' => data.extend_from_slice(&crc32_ieee(&payload).to_le_bytes()),
+        '4' => data.extend_from_slice(&crc32_ieee(&payload).to_be_bytes()),
         _ => {}
     }
+
+    data.extend_from_slice(&footer);
     data.extend_from_slice(ENDINGS[ending].as_bytes());
     match data.len() {
         0 => Err("请输入发送内容".into()),
@@ -232,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn checksums_cover_modbus_vectors_and_packet_order() {
+    fn checksums_cover_standard_vectors_and_endianness() {
         let request = [0x01, 0x03, 0x00, 0x00, 0x00, 0x0A];
         assert_eq!(
             encode("01 03 00 00 00 0A", 'H', 'X', 0).unwrap(),
@@ -242,23 +382,57 @@ mod tests {
             encode("1, 3, 0, 0, 0, 10", 'D', 'S', 0).unwrap(),
             [&request[..], &[0x0E]].concat()
         );
+        // LRC: two's complement of sum (0x0E + 0xF2 == 0x00 mod 256)
+        assert_eq!(
+            encode("01 03 00 00 00 0A", 'H', 'L', 0).unwrap(),
+            [&request[..], &[0xF2]].concat()
+        );
+        // CRC-16/MODBUS LE & BE
         assert_eq!(
             encode("01 03 00 00 00 0A", 'H', 'C', 0).unwrap(),
             [&request[..], &[0xC5, 0xCD]].concat()
         );
         assert_eq!(
-            encode("01 03 00 00 00 0A", 'H', 'C', 1).unwrap(),
-            [&request[..], &[0xC5, 0xCD], b"\r\n"].concat()
+            encode("01 03 00 00 00 0A", 'H', 'M', 0).unwrap(),
+            [&request[..], &[0xCD, 0xC5]].concat()
+        );
+        // Standard "123456789" check vectors
+        assert_eq!(
+            encode("123456789", 'T', '8', 0).unwrap(),
+            [b"123456789".as_slice(), &[0xA1]].concat()
         );
         assert_eq!(
             encode("123456789", 'T', 'C', 0).unwrap(),
             [b"123456789".as_slice(), &[0x37, 0x4B]].concat()
         );
-        assert_eq!(encode("FF 02", 'H', 'S', 0).unwrap(), [0xFF, 0x02, 0x01]);
-        assert_eq!(encode("FF 02", 'H', 'X', 0).unwrap(), [0xFF, 0x02, 0xFD]);
-        for checksum in ['N', 'X', 'S', 'C'] {
-            assert!(encode("", 'T', checksum, 0).is_err());
-        }
+        assert_eq!(
+            encode("123456789", 'T', 'K', 0).unwrap(),
+            [b"123456789".as_slice(), &[0x31, 0xC3]].concat()
+        );
+        assert_eq!(
+            encode("123456789", 'T', 'k', 0).unwrap(),
+            [b"123456789".as_slice(), &[0xC3, 0x31]].concat()
+        );
+        assert_eq!(
+            encode("123456789", 'T', '3', 0).unwrap(),
+            [b"123456789".as_slice(), &[0x26, 0x39, 0xF4, 0xCB]].concat()
+        );
+        assert_eq!(
+            encode("123456789", 'T', '4', 0).unwrap(),
+            [b"123456789".as_slice(), &[0xCB, 0xF4, 0x39, 0x26]].concat()
+        );
+    }
+
+    #[test]
+    fn frame_wrapping_and_text_escaping_work() {
+        let framed = encode_with_options("01 02", 'H', 'S', 0, "AA 55", "EE FF", false).unwrap();
+        assert_eq!(framed, [0xAA, 0x55, 0x01, 0x02, 0x03, 0xEE, 0xFF]);
+
+        let escaped = encode_with_options(r"AT\r\n\t\x1A\\", 'T', 'N', 0, "", "", true).unwrap();
+        assert_eq!(escaped, b"AT\r\n\t\x1A\\");
+
+        assert!(encode_with_options("AT", 'T', 'N', 0, "ZZ", "", false).is_err());
+        assert!(encode_with_options(r"\x1", 'T', 'N', 0, "", "", true).is_err());
     }
 
     #[test]

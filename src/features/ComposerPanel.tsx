@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  Braces,
   FileCode2,
   FileUp,
   Repeat,
@@ -22,7 +23,14 @@ const CHECKSUMS: { value: ChecksumMode; label: string }[] = [
   { value: "N", label: "无校验" },
   { value: "X", label: "XOR-8" },
   { value: "S", label: "SUM-8" },
-  { value: "C", label: "CRC-16/MODBUS" },
+  { value: "L", label: "LRC" },
+  { value: "8", label: "CRC-8/MAXIM" },
+  { value: "C", label: "CRC-16/MODBUS (LE)" },
+  { value: "M", label: "CRC-16/MODBUS (BE)" },
+  { value: "K", label: "CRC-16/CCITT (BE)" },
+  { value: "k", label: "CRC-16/CCITT (LE)" },
+  { value: "3", label: "CRC-32 (LE)" },
+  { value: "4", label: "CRC-32 (BE)" },
 ];
 
 export function ComposerPanel({ height }: { height: number }) {
@@ -38,6 +46,12 @@ export function ComposerPanel({ height }: { height: number }) {
 
   const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const connected = session.status === "connected";
+
+  const [wrapOpen, setWrapOpen] = useState(false);
+  const hasWrap =
+    session.frameHeader.trim().length > 0 ||
+    session.frameFooter.trim().length > 0 ||
+    session.escapeText;
 
   const [wirePreview, setWirePreview] = useState<{
     len: number;
@@ -56,12 +70,17 @@ export function ComposerPanel({ height }: { height: number }) {
         session.input,
         session.sendMode,
         session.checksum,
-        session.ending
+        session.ending,
+        {
+          headerHex: session.frameHeader,
+          footerHex: session.frameFooter,
+          escapeText: session.escapeText,
+        }
       )
         .then((bytes) => {
           if (cancelled) return;
           const tail = bytes
-            .slice(-4)
+            .slice(-6)
             .map((b) => b.toString(16).toUpperCase().padStart(2, "0"))
             .join(" ");
           setWirePreview({ len: bytes.length, tailHex: tail, error: null });
@@ -75,7 +94,15 @@ export function ComposerPanel({ height }: { height: number }) {
       cancelled = true;
       window.clearTimeout(handle);
     };
-  }, [session.input, session.sendMode, session.checksum, session.ending]);
+  }, [
+    session.input,
+    session.sendMode,
+    session.checksum,
+    session.ending,
+    session.frameHeader,
+    session.frameFooter,
+    session.escapeText,
+  ]);
 
   return (
     <div
@@ -155,6 +182,20 @@ export function ComposerPanel({ height }: { height: number }) {
             ))}
           </select>
 
+          <button
+            type="button"
+            onClick={() => setWrapOpen((v) => !v)}
+            title="配置可选帧头/帧尾 HEX 封装与文本转义 (\\r\\n\\xHH)"
+            className={`h-[28px] px-2 rounded-[6px] flex items-center gap-1 text-[12px] border transition-colors cursor-pointer ${
+              hasWrap || wrapOpen
+                ? "bg-[#313644] border-[#5590ff] text-white"
+                : "bg-[#1b1d22] border-[#464b58] text-[#c5cad4] hover:text-white"
+            }`}
+          >
+            <Braces className="w-3.5 h-3.5" />
+            <span>封装{hasWrap ? " · 已启" : ""}</span>
+          </button>
+
           <div className="h-[16px] w-[1px] bg-[#383c46]" />
 
           {/* Auto-send controls */}
@@ -228,6 +269,50 @@ export function ComposerPanel({ height }: { height: number }) {
           )}
         </div>
       </div>
+
+      {/* Optional Frame Header/Footer & Escape Strip */}
+      {wrapOpen && (
+        <div className="shrink-0 px-3 py-1.5 flex flex-wrap items-center gap-3 bg-[#202228] border-b border-[#383c46] text-[12px] select-none">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[#aeb4c0]">帧头 HEX</span>
+            <input
+              type="text"
+              value={session.frameHeader}
+              onChange={(e) =>
+                updateSession(session.id, { frameHeader: e.target.value }, true)
+              }
+              placeholder="如 AA 55"
+              className="w-[104px] h-[25px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[12px] text-[#f0f2f6] focus:border-[#5590ff] focus:outline-none"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[#aeb4c0]">帧尾 HEX</span>
+            <input
+              type="text"
+              value={session.frameFooter}
+              onChange={(e) =>
+                updateSession(session.id, { frameFooter: e.target.value }, true)
+              }
+              placeholder="如 EE FF"
+              className="w-[104px] h-[25px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[12px] text-[#f0f2f6] focus:border-[#5590ff] focus:outline-none"
+            />
+          </div>
+          <label className="flex items-center gap-1.5 text-[#c5cad4] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={session.escapeText}
+              onChange={(e) =>
+                updateSession(session.id, { escapeText: e.target.checked }, true)
+              }
+              className="accent-[#4582f7] cursor-pointer"
+            />
+            <span>文本转义 (\r \n \t \xHH)</span>
+          </label>
+          <span className="ml-auto text-[11px] text-[#8e95a3]">
+            结构: 帧头 + 负载 + 校验(负载) + 帧尾 + 结束符
+          </span>
+        </div>
+      )}
 
       {/* Input Area + Send Button */}
       <div className="flex-1 min-h-0 p-3 flex gap-3">

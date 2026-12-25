@@ -87,7 +87,11 @@ export function InspectorPanel() {
             <div className="text-[12px] font-medium text-[#b4bac6] mb-1">校验计算</div>
             <Row label="XOR-8" value={info.xor8} />
             <Row label="SUM-8" value={info.sum8} />
+            <Row label="LRC" value={info.lrc} />
+            <Row label="CRC-8/MAXIM" value={info.crc8Maxim} />
             <Row label="CRC-16/MODBUS" value={info.crc16Le} />
+            <Row label="CRC-16/CCITT" value={info.crc16Ccitt} />
+            <Row label="CRC-32" value={info.crc32} />
           </div>
 
           {/* Numeric decoding */}

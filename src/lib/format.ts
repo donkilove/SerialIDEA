@@ -91,6 +91,21 @@ export function computeSum8(bytes: number[]): number {
   return sum;
 }
 
+export function computeLrc(bytes: number[]): number {
+  return ((~computeSum8(bytes) + 1) & 0xff) >>> 0;
+}
+
+export function computeCrc8Maxim(bytes: number[]): number {
+  let crc = 0;
+  for (const b of bytes) {
+    crc ^= b & 0xff;
+    for (let i = 0; i < 8; i++) {
+      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0x8c : crc >>> 1;
+    }
+  }
+  return crc & 0xff;
+}
+
 export function computeCrc16Modbus(bytes: number[]): number {
   let crc = 0xffff;
   for (const b of bytes) {
@@ -102,6 +117,28 @@ export function computeCrc16Modbus(bytes: number[]): number {
   return crc & 0xffff;
 }
 
+export function computeCrc16Ccitt(bytes: number[]): number {
+  let crc = 0x0000;
+  for (const b of bytes) {
+    crc ^= (b & 0xff) << 8;
+    for (let i = 0; i < 8; i++) {
+      crc = (crc & 0x8000) !== 0 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+    }
+  }
+  return crc & 0xffff;
+}
+
+export function computeCrc32(bytes: number[]): number {
+  let crc = 0xffffffff;
+  for (const b of bytes) {
+    crc ^= b & 0xff;
+    for (let i = 0; i < 8; i++) {
+      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    }
+  }
+  return (~crc) >>> 0;
+}
+
 export interface ByteInspection {
   length: number;
   utf8: string;
@@ -110,7 +147,11 @@ export interface ByteInspection {
   dec: string;
   xor8: string;
   sum8: string;
+  lrc: string;
+  crc8Maxim: string;
   crc16Le: string;
+  crc16Ccitt: string;
+  crc32: string;
   u16Le: number | null;
   u16Be: number | null;
   i16Le: number | null;
@@ -126,6 +167,8 @@ export function inspectBytes(bytes: number[]): ByteInspection {
   const crc = computeCrc16Modbus(bytes);
   const crcLo = (crc & 0xff).toString(16).toUpperCase().padStart(2, "0");
   const crcHi = ((crc >>> 8) & 0xff).toString(16).toUpperCase().padStart(2, "0");
+  const ccitt = computeCrc16Ccitt(bytes);
+  const crc32 = computeCrc32(bytes);
 
   return {
     length: bytes.length,
@@ -135,7 +178,11 @@ export function inspectBytes(bytes: number[]): ByteInspection {
     dec: formatPacketText(bytes, "D"),
     xor8: `0x${computeXor8(bytes).toString(16).toUpperCase().padStart(2, "0")}`,
     sum8: `0x${computeSum8(bytes).toString(16).toUpperCase().padStart(2, "0")}`,
+    lrc: `0x${computeLrc(bytes).toString(16).toUpperCase().padStart(2, "0")}`,
+    crc8Maxim: `0x${computeCrc8Maxim(bytes).toString(16).toUpperCase().padStart(2, "0")}`,
     crc16Le: `${crcLo} ${crcHi} (0x${crc.toString(16).toUpperCase().padStart(4, "0")})`,
+    crc16Ccitt: `0x${ccitt.toString(16).toUpperCase().padStart(4, "0")}`,
+    crc32: `0x${crc32.toString(16).toUpperCase().padStart(8, "0")}`,
     u16Le: bytes.length >= 2 ? view.getUint16(0, true) : null,
     u16Be: bytes.length >= 2 ? view.getUint16(0, false) : null,
     i16Le: bytes.length >= 2 ? view.getInt16(0, true) : null,

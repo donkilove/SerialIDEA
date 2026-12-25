@@ -47,6 +47,9 @@ const DEFAULT_SETTINGS: Settings = {
   interval_ms: 500,
   frame_mode: "I",
   frame_timeout_ms: 20,
+  frame_header: "",
+  frame_footer: "",
+  escape_text: false,
   presets: ["", "", "", "", "", "", "", ""],
 };
 
@@ -95,6 +98,9 @@ function createSession(
     autoReconnect: settings.auto_reconnect ?? true,
     frameMode: settings.frame_mode || "I",
     frameTimeoutMs: settings.frame_timeout_ms ?? 20,
+    frameHeader: settings.frame_header ?? "",
+    frameFooter: settings.frame_footer ?? "",
+    escapeText: settings.escape_text ?? false,
     autoSend: false,
     intervalMs: settings.interval_ms || 500,
     intervalInput: String(settings.interval_ms || 500),
@@ -313,6 +319,9 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       interval_ms: session.intervalMs,
       frame_mode: session.frameMode,
       frame_timeout_ms: session.frameTimeoutMs,
+      frame_header: session.frameHeader,
+      frame_footer: session.frameFooter,
+      escape_text: session.escapeText,
     };
     set({ settings: next });
     void ipc.saveSettings(next).catch((err) => {
@@ -685,13 +694,21 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
         checksum: session.checksum,
         ending: session.ending,
       };
+      const wrapOpts = overridePayload
+        ? undefined
+        : {
+            headerHex: session.frameHeader,
+            footerHex: session.frameFooter,
+            escapeText: session.escapeText,
+          };
       try {
         await ipc.sendPayload(
           sessionId,
           payload.input,
           payload.mode,
           payload.checksum,
-          payload.ending
+          payload.ending,
+          wrapOpts
         );
         const shouldRecord = options?.recordHistory ?? true;
         if (shouldRecord && payload.input.length > 0) {
@@ -782,7 +799,12 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           session.input,
           session.sendMode,
           session.checksum,
-          session.ending
+          session.ending,
+          {
+            headerHex: session.frameHeader,
+            footerHex: session.frameFooter,
+            escapeText: session.escapeText,
+          }
         );
       } catch (err) {
         get().updateSession(sessionId, { error: String(err) });

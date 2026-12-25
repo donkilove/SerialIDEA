@@ -19,7 +19,14 @@ const CHECKSUM_LABEL: Record<ChecksumMode, string> = {
   N: "",
   X: "+XOR8",
   S: "+SUM8",
+  L: "+LRC",
+  "8": "+CRC8",
   C: "+CRC16",
+  M: "+CRC16BE",
+  K: "+CCITT",
+  k: "+CCITTLE",
+  "3": "+CRC32",
+  "4": "+CRC32BE",
 };
 
 export function AutoReplyPanel() {
