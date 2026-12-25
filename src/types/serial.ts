@@ -2,6 +2,7 @@ export type DataMode = "T" | "H" | "D";
 export type ParityMode = "N" | "O" | "E";
 export type FlowMode = "N" | "H" | "S";
 export type ChecksumMode = "N" | "X" | "S" | "C";
+export type FrameMode = "I" | "N" | "R";
 export type ConnectionStatus = "disconnected" | "opening" | "connected" | "reconnecting";
 
 export interface PortInfo {
@@ -60,6 +61,7 @@ export interface Settings {
   show_time: boolean;
   auto_reconnect: boolean;
   interval_ms: number;
+  frame_mode: FrameMode;
   frame_timeout_ms: number;
   presets: string[];
 }
@@ -103,6 +105,7 @@ export interface SessionState {
   follow: boolean;
   showTime: boolean;
   autoReconnect: boolean;
+  frameMode: FrameMode;
   frameTimeoutMs: number;
   autoSend: boolean;
   intervalMs: number;

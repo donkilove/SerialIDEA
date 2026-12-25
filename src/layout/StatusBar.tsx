@@ -119,9 +119,13 @@ export function StatusBar() {
         <span className="text-[#d4d8e1]">{ENDINGS[session.ending]}</span>
         <span
           className="text-[#b4bac6]"
-          title="接收空闲超时合包窗口"
+          title="接收分帧模式"
         >
-          {session.frameTimeoutMs > 0 ? `${session.frameTimeoutMs}ms` : "Raw"}
+          {session.frameMode === "N"
+            ? "\\n"
+            : session.frameMode === "R" || session.frameTimeoutMs === 0
+              ? "Raw"
+              : `${session.frameTimeoutMs}ms`}
         </span>
       </div>
     </footer>

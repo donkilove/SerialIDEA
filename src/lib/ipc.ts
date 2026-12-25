@@ -5,6 +5,7 @@ import type {
   CommandPreset,
   DataMode,
   FlowMode,
+  FrameMode,
   ParityMode,
   PortInfo,
   SessionBatch,
@@ -40,6 +41,7 @@ export async function connectSession(
     stop: number;
     parity: ParityMode;
     flow: FlowMode;
+    frame_mode: FrameMode;
     frame_timeout_ms: number;
     preserve_log?: boolean;
   },
@@ -95,11 +97,12 @@ export async function setModemLine(
   return invoke<void>("set_modem_line", { sessionId, line, enabled });
 }
 
-export async function setFrameTimeout(
+export async function setFraming(
   sessionId: string,
+  mode: FrameMode,
   timeoutMs: number
 ): Promise<void> {
-  return invoke<void>("set_frame_timeout", { sessionId, timeoutMs });
+  return invoke<void>("set_framing", { sessionId, mode, timeoutMs });
 }
 
 export async function sendFile(sessionId: string, path: string): Promise<void> {

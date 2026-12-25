@@ -182,9 +182,9 @@ impl SessionManager {
         }
     }
 
-    pub fn set_frame_timeout(&self, session_id: &str, timeout_ms: u64) -> Result<(), String> {
+    pub fn set_framing(&self, session_id: &str, mode: char, timeout_ms: u64) -> Result<(), String> {
         if let Ok(link) = self.get_link(session_id) {
-            link.set_frame_timeout(timeout_ms)?;
+            link.set_framing(mode, timeout_ms)?;
         }
         Ok(())
     }

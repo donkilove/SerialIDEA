@@ -20,7 +20,7 @@ pub fn run() {
             commands::preview_payload,
             commands::send_payload,
             commands::set_modem_line,
-            commands::set_frame_timeout,
+            commands::set_framing,
             commands::send_file,
             commands::cancel_file,
             commands::start_capture,

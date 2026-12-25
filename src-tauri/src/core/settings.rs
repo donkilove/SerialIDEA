@@ -17,6 +17,7 @@ pub struct Settings {
     pub show_time: bool,
     pub auto_reconnect: bool,
     pub interval_ms: u64,
+    pub frame_mode: char,
     pub frame_timeout_ms: u64,
     pub presets: Vec<String>,
 }
@@ -38,6 +39,7 @@ impl Default for Settings {
             show_time: true,
             auto_reconnect: true,
             interval_ms: 500,
+            frame_mode: 'I',
             frame_timeout_ms: 20,
             presets: vec![String::new(); 8],
         }
@@ -111,6 +113,9 @@ impl Settings {
                 "interval_ms" if parse_interval(value).is_some() => {
                     settings.interval_ms = value.parse().unwrap()
                 }
+                "frame_mode" if matches!(value, "I" | "N" | "R") => {
+                    settings.frame_mode = value.chars().next().unwrap()
+                }
                 "frame_timeout_ms" if value.parse::<u64>().is_ok_and(|n| n <= 5000) => {
                     settings.frame_timeout_ms = value.parse().unwrap()
                 }
@@ -126,7 +131,7 @@ impl Settings {
         let parent = path.parent().expect("settings path has a parent");
         fs::create_dir_all(parent)?;
         let mut contents = format!(
-            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\nending={}\nfollow={}\nshow_time={}\nauto_reconnect={}\ninterval_ms={}\nframe_timeout_ms={}\n",
+            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\nending={}\nfollow={}\nshow_time={}\nauto_reconnect={}\ninterval_ms={}\nframe_mode={}\nframe_timeout_ms={}\n",
             self.port,
             self.baud,
             self.bits,
@@ -141,6 +146,7 @@ impl Settings {
             self.show_time,
             self.auto_reconnect,
             self.interval_ms,
+            self.frame_mode,
             self.frame_timeout_ms,
         );
         for (slot, preset) in self.presets.iter().take(8).enumerate() {

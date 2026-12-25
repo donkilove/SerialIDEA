@@ -18,6 +18,7 @@ const POLL: Duration = Duration::from_millis(5);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_SEND: usize = 64 * 1024;
 const MAX_FRAME_BYTES: usize = 4096;
+pub const DEFAULT_FRAME_MODE: char = 'I';
 pub const DEFAULT_FRAME_TIMEOUT_MS: u64 = 20;
 pub const MAX_FRAME_TIMEOUT_MS: u64 = 5000;
 
@@ -59,6 +60,7 @@ pub struct Config {
     pub stop: u8,
     pub parity: char,
     pub flow: char,
+    pub frame_mode: char,
     pub frame_timeout_ms: u64,
 }
 
@@ -99,7 +101,7 @@ enum Command {
     StopCapture,
     Dtr(bool),
     Rts(bool),
-    SetFrameTimeout(u64),
+    SetFraming { mode: char, timeout_ms: u64 },
 }
 
 #[derive(Clone)]
@@ -150,10 +152,17 @@ impl LinkHandle {
         self.send_cmd(Command::Rts(enabled), "串口命令队列已满，请稍后重试")
     }
 
-    pub fn set_frame_timeout(&self, timeout_ms: u64) -> Result<(), String> {
+    pub fn set_framing(&self, mode: char, timeout_ms: u64) -> Result<(), String> {
+        let valid_mode = match mode {
+            'I' | 'N' | 'R' => mode,
+            _ => return Err("不支持的分帧模式".into()),
+        };
         let clamped = timeout_ms.min(MAX_FRAME_TIMEOUT_MS);
         self.send_cmd(
-            Command::SetFrameTimeout(clamped),
+            Command::SetFraming {
+                mode: valid_mode,
+                timeout_ms: clamped,
+            },
             "串口命令队列已满，请稍后重试",
         )
     }
@@ -273,27 +282,40 @@ impl Output {
     }
 }
 
-/// Coalesces fragmented serial `read()` chunks into logical frames using an idle timeout.
+/// Assembles fragmented serial `read()` chunks into logical frames via idle timeout, newline, or raw mode.
 struct RxAssembler {
     buf: Vec<u8>,
     first_at: Option<DateTime<Local>>,
     last_at: Option<Instant>,
+    mode: char,
     timeout: Duration,
 }
 
 impl RxAssembler {
-    fn new(timeout_ms: u64) -> Self {
+    fn new(mode: char, timeout_ms: u64) -> Self {
+        let normalized_mode = match mode {
+            'I' | 'N' | 'R' => mode,
+            _ => DEFAULT_FRAME_MODE,
+        };
         Self {
             buf: Vec::with_capacity(256),
             first_at: None,
             last_at: None,
+            mode: normalized_mode,
             timeout: Duration::from_millis(timeout_ms.min(MAX_FRAME_TIMEOUT_MS)),
         }
     }
 
-    fn set_timeout(&mut self, timeout_ms: u64, out: &mut Output) {
-        self.timeout = Duration::from_millis(timeout_ms.min(MAX_FRAME_TIMEOUT_MS));
-        if self.timeout.is_zero() {
+    fn set_framing(&mut self, mode: char, timeout_ms: u64, out: &mut Output) {
+        let normalized_mode = match mode {
+            'I' | 'N' | 'R' => mode,
+            _ => DEFAULT_FRAME_MODE,
+        };
+        let next_timeout = Duration::from_millis(timeout_ms.min(MAX_FRAME_TIMEOUT_MS));
+        let mode_changed = normalized_mode != self.mode;
+        self.mode = normalized_mode;
+        self.timeout = next_timeout;
+        if mode_changed || self.mode == 'R' || (self.mode == 'I' && self.timeout.is_zero()) {
             self.flush(out);
         }
     }
@@ -302,21 +324,55 @@ impl RxAssembler {
         if chunk.is_empty() {
             return;
         }
-        if self.timeout.is_zero() {
-            out.data_at(false, wall, chunk.to_vec());
-            return;
-        }
-        if self.buf.is_empty() {
-            self.first_at = Some(wall);
-        }
-        self.buf.extend_from_slice(chunk);
-        self.last_at = Some(now);
-        if self.buf.len() >= MAX_FRAME_BYTES {
-            self.flush(out);
+        match self.mode {
+            'R' => {
+                out.data_at(false, wall, chunk.to_vec());
+            }
+            'N' => {
+                let mut start = 0usize;
+                while start < chunk.len() {
+                    if let Some(rel_nl) = chunk[start..].iter().position(|&b| b == b'\n') {
+                        let end = start + rel_nl + 1;
+                        if self.buf.is_empty() {
+                            self.first_at = Some(wall);
+                        }
+                        self.buf.extend_from_slice(&chunk[start..end]);
+                        self.flush(out);
+                        start = end;
+                    } else {
+                        if self.buf.is_empty() {
+                            self.first_at = Some(wall);
+                        }
+                        self.buf.extend_from_slice(&chunk[start..]);
+                        self.last_at = Some(now);
+                        if self.buf.len() >= MAX_FRAME_BYTES {
+                            self.flush(out);
+                        }
+                        break;
+                    }
+                }
+            }
+            _ => {
+                if self.timeout.is_zero() {
+                    out.data_at(false, wall, chunk.to_vec());
+                    return;
+                }
+                if self.buf.is_empty() {
+                    self.first_at = Some(wall);
+                }
+                self.buf.extend_from_slice(chunk);
+                self.last_at = Some(now);
+                if self.buf.len() >= MAX_FRAME_BYTES {
+                    self.flush(out);
+                }
+            }
         }
     }
 
     fn flush_if_idle(&mut self, now: Instant, out: &mut Output) {
+        if self.mode != 'I' {
+            return;
+        }
         if let Some(last) = self.last_at
             && !self.buf.is_empty()
             && now.saturating_duration_since(last) >= self.timeout
@@ -553,7 +609,7 @@ fn run(
     }
     let mut capture = None;
     let mut buf = [0; 4096];
-    let mut assembler = RxAssembler::new(config.frame_timeout_ms);
+    let mut assembler = RxAssembler::new(config.frame_mode, config.frame_timeout_ms);
     let mut last_lines = LineStates::default();
     let mut next_line_poll = Instant::now();
     while !stop.load(Ordering::Acquire) {
@@ -604,7 +660,9 @@ fn run(
                 Command::Rts(enabled) => port
                     .write_request_to_send(enabled)
                     .map_err(|err| format!("设置 RTS 失败：{err}"))?,
-                Command::SetFrameTimeout(ms) => assembler.set_timeout(ms, out),
+                Command::SetFraming { mode, timeout_ms } => {
+                    assembler.set_framing(mode, timeout_ms, out)
+                }
             }
         }
         let now = Instant::now();
@@ -666,6 +724,7 @@ mod tests {
             stop: 1,
             parity: 'N',
             flow: 'N',
+            frame_mode: DEFAULT_FRAME_MODE,
             frame_timeout_ms: DEFAULT_FRAME_TIMEOUT_MS,
         });
         assert!(matches!(next(&link), Event::Error(msg) if msg.contains("串口设备")));
@@ -680,6 +739,7 @@ mod tests {
             stop: 1,
             parity: 'X',
             flow: 'N',
+            frame_mode: DEFAULT_FRAME_MODE,
             frame_timeout_ms: DEFAULT_FRAME_TIMEOUT_MS,
         });
         assert!(matches!(next(&link), Event::Error(msg) if msg.contains("校验")));
@@ -708,7 +768,7 @@ mod tests {
     fn rx_assembler_coalesces_within_idle_timeout() {
         let (tx, rx) = mpsc::sync_channel(8);
         let mut out = Output { tx, lost: 0 };
-        let mut asm = RxAssembler::new(20);
+        let mut asm = RxAssembler::new('I', 20);
         let t0 = Instant::now();
         let w0 = Local::now();
 
@@ -734,10 +794,37 @@ mod tests {
     }
 
     #[test]
-    fn rx_assembler_zero_timeout_emits_immediately() {
+    fn rx_assembler_newline_splits_and_joins_across_chunks() {
         let (tx, rx) = mpsc::sync_channel(8);
         let mut out = Output { tx, lost: 0 };
-        let mut asm = RxAssembler::new(0);
+        let mut asm = RxAssembler::new('N', 20);
+        let t0 = Instant::now();
+
+        // Two full lines + one partial line in one chunk
+        asm.push(b"OK\r\nREADY\nPART", t0, Local::now(), &mut out);
+        assert!(matches!(rx.try_recv(), Ok(Event::Data(false, _, b)) if b == b"OK\r\n"));
+        assert!(matches!(rx.try_recv(), Ok(Event::Data(false, _, b)) if b == b"READY\n"));
+        assert!(rx.try_recv().is_err());
+
+        // Idle timeout should NOT split an incomplete line in newline mode
+        asm.flush_if_idle(t0 + Duration::from_secs(1), &mut out);
+        assert!(rx.try_recv().is_err());
+
+        // Completing chunk finishes the partial line
+        asm.push(
+            b"-2\r\n",
+            t0 + Duration::from_secs(1),
+            Local::now(),
+            &mut out,
+        );
+        assert!(matches!(rx.try_recv(), Ok(Event::Data(false, _, b)) if b == b"PART-2\r\n"));
+    }
+
+    #[test]
+    fn rx_assembler_raw_mode_emits_immediately() {
+        let (tx, rx) = mpsc::sync_channel(8);
+        let mut out = Output { tx, lost: 0 };
+        let mut asm = RxAssembler::new('R', 50);
         asm.push(b"0", Instant::now(), Local::now(), &mut out);
         asm.push(b"1", Instant::now(), Local::now(), &mut out);
         assert!(matches!(rx.try_recv(), Ok(Event::Data(false, _, bytes)) if bytes == b"0"));
@@ -748,7 +835,7 @@ mod tests {
     fn rx_assembler_flushes_at_max_frame_size() {
         let (tx, rx) = mpsc::sync_channel(8);
         let mut out = Output { tx, lost: 0 };
-        let mut asm = RxAssembler::new(50);
+        let mut asm = RxAssembler::new('I', 50);
         let chunk = vec![0xAA; MAX_FRAME_BYTES];
         asm.push(&chunk, Instant::now(), Local::now(), &mut out);
         assert!(
@@ -797,6 +884,7 @@ mod tests {
             stop: 1,
             parity: 'N',
             flow: 'N',
+            frame_mode: DEFAULT_FRAME_MODE,
             frame_timeout_ms: DEFAULT_FRAME_TIMEOUT_MS,
         });
         assert!(matches!(next(&link), Event::Opened));

@@ -25,7 +25,7 @@ export function TerminalView() {
   const exportSessionLog = useWorkbenchStore((s) => s.exportSessionLog);
   const toggleCapture = useWorkbenchStore((s) => s.toggleCapture);
   const toggleRightPanel = useWorkbenchStore((s) => s.toggleRightPanel);
-  const setFrameTimeout = useWorkbenchStore((s) => s.setFrameTimeout);
+  const setFraming = useWorkbenchStore((s) => s.setFraming);
   const rightPanel = useWorkbenchStore((s) => s.rightPanel);
 
   const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -140,34 +140,51 @@ export function TerminalView() {
           <div className="h-[16px] w-[1px] bg-[#383c46]" />
 
           <select
-            aria-label="接收空闲合包超时"
-            title="接收空闲超时自动合包：字节间隔小于设定时间则合并为同一帧（0ms 表示按底层 read 原样显示）"
-            value={session.frameTimeoutMs}
-            onChange={(e) =>
-              void setFrameTimeout(session.id, Number(e.target.value))
+            aria-label="接收分帧模式"
+            title="接收分帧方式：按换行符 \\n 切行、按空闲超时合并二进制帧，或原始直出"
+            value={
+              session.frameMode === "N"
+                ? "N"
+                : session.frameMode === "R" || session.frameTimeoutMs === 0
+                  ? "R"
+                  : `I:${session.frameTimeoutMs}`
             }
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "N") {
+                void setFraming(session.id, "N", session.frameTimeoutMs);
+              } else if (val === "R") {
+                void setFraming(session.id, "R", session.frameTimeoutMs);
+              } else {
+                const ms = Number(val.slice(2)) || 20;
+                void setFraming(session.id, "I", ms);
+              }
+            }}
             className="h-[26px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] text-[12px] font-mono-ide text-[#e2e5ec] focus:border-[#5590ff] focus:outline-none cursor-pointer"
           >
-            <option value={0} className="bg-[#2a2d34]">
-              合包: 关 (0ms)
+            <option value="N" className="bg-[#2a2d34]">
+              分帧: 换行 (\n)
             </option>
-            <option value={10} className="bg-[#2a2d34]">
+            <option value="I:10" className="bg-[#2a2d34]">
               合包: 10ms
             </option>
-            <option value={20} className="bg-[#2a2d34]">
+            <option value="I:20" className="bg-[#2a2d34]">
               合包: 20ms
             </option>
-            <option value={50} className="bg-[#2a2d34]">
+            <option value="I:50" className="bg-[#2a2d34]">
               合包: 50ms
             </option>
-            <option value={100} className="bg-[#2a2d34]">
+            <option value="I:100" className="bg-[#2a2d34]">
               合包: 100ms
             </option>
-            <option value={200} className="bg-[#2a2d34]">
+            <option value="I:200" className="bg-[#2a2d34]">
               合包: 200ms
             </option>
-            <option value={500} className="bg-[#2a2d34]">
+            <option value="I:500" className="bg-[#2a2d34]">
               合包: 500ms
+            </option>
+            <option value="R" className="bg-[#2a2d34]">
+              分帧: 原始直出
             </option>
           </select>
         </div>

@@ -7,6 +7,10 @@ use std::path::PathBuf;
 use tauri::State;
 use tauri::ipc::Channel;
 
+fn default_frame_mode() -> char {
+    link::DEFAULT_FRAME_MODE
+}
+
 fn default_frame_timeout_ms() -> u64 {
     link::DEFAULT_FRAME_TIMEOUT_MS
 }
@@ -19,6 +23,8 @@ pub struct ConnectConfig {
     pub stop: u8,
     pub parity: char,
     pub flow: char,
+    #[serde(default = "default_frame_mode")]
+    pub frame_mode: char,
     #[serde(default = "default_frame_timeout_ms")]
     pub frame_timeout_ms: u64,
     #[serde(default)]
@@ -68,6 +74,7 @@ pub fn connect_session(
             stop: config.stop,
             parity: config.parity,
             flow: config.flow,
+            frame_mode: config.frame_mode,
             frame_timeout_ms: config.frame_timeout_ms,
         },
         config.preserve_log,
@@ -128,12 +135,13 @@ pub fn set_modem_line(
 }
 
 #[tauri::command]
-pub fn set_frame_timeout(
+pub fn set_framing(
     session_id: String,
+    mode: char,
     timeout_ms: u64,
     manager: State<'_, SessionManager>,
 ) -> Result<(), String> {
-    manager.set_frame_timeout(&session_id, timeout_ms)
+    manager.set_framing(&session_id, mode, timeout_ms)
 }
 
 #[tauri::command]

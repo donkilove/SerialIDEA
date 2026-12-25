@@ -5,6 +5,7 @@ import type {
   ChecksumMode,
   CommandPreset,
   DataMode,
+  FrameMode,
   LeftToolPanel,
   PortInfo,
   RightToolPanel,
@@ -30,6 +31,7 @@ const DEFAULT_SETTINGS: Settings = {
   show_time: true,
   auto_reconnect: true,
   interval_ms: 500,
+  frame_mode: "I",
   frame_timeout_ms: 20,
   presets: ["", "", "", "", "", "", "", ""],
 };
@@ -76,6 +78,7 @@ function createSession(
     follow: settings.follow ?? true,
     showTime: settings.show_time ?? true,
     autoReconnect: settings.auto_reconnect ?? true,
+    frameMode: settings.frame_mode || "I",
     frameTimeoutMs: settings.frame_timeout_ms ?? 20,
     autoSend: false,
     intervalMs: settings.interval_ms || 500,
@@ -154,7 +157,7 @@ export interface WorkbenchStore {
   disconnect: (sessionId: string) => Promise<void>;
   toggleConnect: (sessionId: string) => Promise<void>;
   setLine: (sessionId: string, line: "DTR" | "RTS", enabled: boolean) => Promise<void>;
-  setFrameTimeout: (sessionId: string, timeoutMs: number) => Promise<void>;
+  setFraming: (sessionId: string, mode: FrameMode, timeoutMs: number) => Promise<void>;
   send: (sessionId: string, overridePayload?: { input: string; mode: DataMode; checksum: ChecksumMode; ending: number }) => Promise<boolean>;
   toggleAutoSend: (sessionId: string) => Promise<void>;
   clearLog: (sessionId: string) => Promise<void>;
@@ -198,6 +201,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       show_time: session.showTime,
       auto_reconnect: session.autoReconnect,
       interval_ms: session.intervalMs,
+      frame_mode: session.frameMode,
       frame_timeout_ms: session.frameTimeoutMs,
     };
     set({ settings: next });
@@ -296,6 +300,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                 stop,
                 parity: s.parity,
                 flow: s.flow,
+                frame_mode: s.frameMode,
                 frame_timeout_ms: s.frameTimeoutMs,
                 preserve_log: true,
               },
@@ -449,6 +454,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
             stop,
             parity: session.parity,
             flow: session.flow,
+            frame_mode: session.frameMode,
             frame_timeout_ms: session.frameTimeoutMs,
             preserve_log: false,
           },
@@ -504,13 +510,17 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       }
     },
 
-    setFrameTimeout: async (sessionId, timeoutMs) => {
+    setFraming: async (sessionId, mode, timeoutMs) => {
       const clamped = Math.max(0, Math.min(5000, Math.round(timeoutMs)));
-      get().updateSession(sessionId, { frameTimeoutMs: clamped }, true);
+      get().updateSession(
+        sessionId,
+        { frameMode: mode, frameTimeoutMs: clamped },
+        true
+      );
       const session = get().sessions.find((s) => s.id === sessionId);
       if (session && session.status === "connected") {
         try {
-          await ipc.setFrameTimeout(sessionId, clamped);
+          await ipc.setFraming(sessionId, mode, clamped);
         } catch (err) {
           get().updateSession(sessionId, { error: String(err) });
         }
