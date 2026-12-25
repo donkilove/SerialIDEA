@@ -67,6 +67,7 @@ struct AppState {
     follow: bool,
     auto_send: bool,
     interval_ms: u64,
+    interval_input: Entity<InputState>,
     last_auto_send: std::time::Instant,
     file_sending: bool,
     file_progress: Option<(u64, u64)>,
@@ -448,15 +449,23 @@ impl AppState {
         if self.auto_send {
             self.auto_send = false;
         } else if self.connected {
+            let interval_text = self.interval_input.read(cx).value().to_string();
+            let Some(interval_ms) = settings::parse_interval(&interval_text) else {
+                self.error = Some("间隔需为 1–3600000 毫秒的正整数".into());
+                cx.notify();
+                return;
+            };
             match data::encode(
                 &self.input.read(cx).value().to_string(),
                 self.send_mode,
                 self.ending,
             ) {
                 Ok(_) => {
+                    self.interval_ms = interval_ms;
                     self.auto_send = true;
                     self.last_auto_send = std::time::Instant::now();
                     self.error = None;
+                    self.persist_settings(cx);
                 }
                 Err(error) => self.error = Some(error),
             }
@@ -1306,15 +1315,36 @@ impl AppState {
                             .bg(color(if active { SURFACE } else { PANEL }))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
+                                cx.listener(move |this, _, window, cx| {
                                     this.interval_ms = interval;
                                     this.last_auto_send = std::time::Instant::now();
+                                    this.interval_input.update(cx, |input, cx| {
+                                        input.set_value(interval.to_string(), window, cx);
+                                    });
                                     this.persist_settings(cx);
                                     cx.notify();
                                 }),
                             )
                             .child(format!("{interval}ms"))
                     }))
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .h(px(24.))
+                            .px(px(5.))
+                            .flex()
+                            .items_center()
+                            .bg(color(SURFACE))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(color(LINE))
+                            .child(
+                                Input::new(&self.interval_input)
+                                    .appearance(false)
+                                    .small()
+                                    .w_full(),
+                            ),
+                    )
                     .child(
                         div()
                             .id("auto-send")
@@ -1541,6 +1571,11 @@ fn main() {
                             .placeholder("波特率")
                             .default_value(prefs.baud.clone())
                     });
+                    let interval_input = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .placeholder("毫秒")
+                            .default_value(prefs.interval_ms.to_string())
+                    });
                     let app = cx.new(|_| AppState {
                         ports,
                         selected,
@@ -1565,6 +1600,7 @@ fn main() {
                         follow: prefs.follow,
                         auto_send: false,
                         interval_ms: prefs.interval_ms,
+                        interval_input,
                         last_auto_send: std::time::Instant::now(),
                         file_sending: false,
                         file_progress: None,

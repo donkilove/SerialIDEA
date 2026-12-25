@@ -81,7 +81,7 @@ impl Settings {
                     settings.ending = value.parse().unwrap()
                 }
                 "follow" => settings.follow = value == "true",
-                "interval_ms" if matches!(value, "100" | "500" | "1000") => {
+                "interval_ms" if parse_interval(value).is_some() => {
                     settings.interval_ms = value.parse().unwrap()
                 }
                 _ => {}
@@ -117,6 +117,13 @@ impl Settings {
     }
 }
 
+pub fn parse_interval(value: &str) -> Option<u64> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|interval| (1..=3_600_000).contains(interval))
+}
+
 fn encode_preset(preset: &str) -> String {
     let mut encoded = String::with_capacity(preset.len() * 2);
     for byte in preset.bytes() {
@@ -140,6 +147,15 @@ fn decode_preset(encoded: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interval_accepts_one_millisecond_through_one_hour() {
+        assert_eq!(parse_interval("1"), Some(1));
+        assert_eq!(parse_interval("3600000"), Some(3_600_000));
+        for invalid in ["0", "3600001", "-5", "1.5", "x"] {
+            assert_eq!(parse_interval(invalid), None);
+        }
+    }
 
     #[test]
     fn preset_encoding_round_trips_utf8_and_newlines() {
