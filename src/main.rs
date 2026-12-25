@@ -25,6 +25,13 @@ fn color(c: u32) -> gpui::Hsla {
     // rgb() reads the lower 24 bits and makes the color fully opaque.
     gpui::Hsla::from(gpui::rgb(c))
 }
+fn line_value(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "ON",
+        Some(false) => "OFF",
+        None => "—",
+    }
+}
 fn fmt_bytes(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.2} MB", n as f64 / 1_000_000.0)
@@ -42,6 +49,10 @@ struct AppState {
     bits: String,
     stop: String,
     parity: char,
+    flow: char,
+    dtr: bool,
+    rts: bool,
+    lines: link::LineStates,
     link: Option<link::Link>,
     connected: bool,
     opening: bool,
@@ -138,10 +149,33 @@ impl AppState {
             bits,
             stop,
             parity: self.parity,
+            flow: self.flow,
         }));
+        self.dtr = false;
+        self.rts = false;
+        self.lines = link::LineStates::default();
         self.baud = baud.to_string();
         self.opening = true;
         self.error = None;
+        cx.notify();
+    }
+
+    fn set_line(&mut self, dtr: bool, enabled: bool, cx: &mut Context<Self>) {
+        let Some(link) = self.link.as_ref().filter(|_| self.connected) else {
+            return;
+        };
+        let result = if dtr {
+            link.set_dtr(enabled)
+        } else {
+            link.set_rts(enabled)
+        };
+        if let Err(error) = result {
+            self.error = Some(error);
+        } else if dtr {
+            self.dtr = enabled;
+        } else {
+            self.rts = enabled;
+        }
         cx.notify();
     }
 
@@ -389,6 +423,65 @@ impl AppState {
                 2,
                 cx,
             )))
+            .child(div().mt(px(10.)).child(self.field_label("FLOW CONTROL")))
+            .child(div().mt(px(5.)).child(self.small_choice(
+                match self.flow {
+                    'N' => "None".into(),
+                    'H' => "RTS/CTS".into(),
+                    _ => "XON/XOFF".into(),
+                },
+                &[("None", "N"), ("RTS/CTS", "H"), ("XON/XOFF", "S")],
+                3,
+                cx,
+            )))
+            .child(div().mt(px(10.)).child(self.field_label("MODEM LINES")))
+            .child(
+                div().flex().gap(px(6.)).children(
+                    [("DTR", self.dtr), ("RTS", self.rts)]
+                        .into_iter()
+                        .map(|(label, active)| {
+                            let is_dtr = label == "DTR";
+                            div()
+                                .id(SharedString::from(format!("line-{label}")))
+                                .flex_1()
+                                .h(px(25.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(10.))
+                                .text_color(color(if active { GREEN } else { MUTED }))
+                                .bg(color(if active { SURFACE } else { PANEL }))
+                                .border_1()
+                                .border_color(color(if active { GREEN } else { LINE }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let enabled = if is_dtr { !this.dtr } else { !this.rts };
+                                        this.set_line(is_dtr, enabled, cx);
+                                    }),
+                                )
+                                .child(if active {
+                                    format!("{label} · ON")
+                                } else {
+                                    format!("{label} · OFF")
+                                })
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .mt(px(7.))
+                    .flex()
+                    .justify_between()
+                    .text_size(px(9.))
+                    .text_color(color(MUTED))
+                    .child(format!("CTS {}", line_value(self.lines.cts)))
+                    .child(format!("DSR {}", line_value(self.lines.dsr)))
+                    .child(format!("RI {}", line_value(self.lines.ri)))
+                    .child(format!("CD {}", line_value(self.lines.cd))),
+            )
             .child(div().flex_1())
             .child(if let Some(message) = self.error.as_ref() {
                 div()
@@ -460,9 +553,10 @@ impl AppState {
         kind: u8,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let selected = self.bits.clone();
+        let bits = self.bits.clone();
         let stop = self.stop.clone();
         let parity = self.parity;
+        let flow = self.flow;
         div()
             .h(px(29.))
             .px(px(4.))
@@ -476,13 +570,14 @@ impl AppState {
             .children(choices.iter().map(move |(label, value)| {
                 let value = *value;
                 let active = match kind {
-                    0 => selected == value,
+                    0 => bits == value,
                     1 => stop == value,
-                    _ => match parity {
+                    2 => match parity {
                         'N' => value == "N",
                         'O' => value == "O",
                         _ => value == "E",
                     },
+                    _ => flow.to_string() == value,
                 };
                 let val = value.to_string();
                 div()
@@ -506,7 +601,8 @@ impl AppState {
                             match kind {
                                 0 => this.bits = val.clone(),
                                 1 => this.stop = val.clone(),
-                                _ => this.parity = val.chars().next().unwrap(),
+                                2 => this.parity = val.chars().next().unwrap(),
+                                _ => this.flow = val.chars().next().unwrap(),
                             };
                             cx.notify();
                         }),
@@ -903,7 +999,7 @@ impl AppState {
                     .text_color(color(MUTED))
                     .child(if self.connected {
                         format!(
-                            "{} · {} · {}{}{}",
+                            "{} · {} · {}{}{}{}",
                             self.selected,
                             self.baud,
                             self.bits,
@@ -912,7 +1008,12 @@ impl AppState {
                                 'O' => "O",
                                 _ => "E",
                             },
-                            self.stop
+                            self.stop,
+                            match self.flow {
+                                'N' => " · 无流控",
+                                'H' => " · RTS/CTS",
+                                _ => " · XON/XOFF",
+                            }
                         )
                     } else {
                         "选择串口或模拟回环".into()
@@ -975,6 +1076,10 @@ fn main() {
                         bits: "8".into(),
                         stop: "1".into(),
                         parity: 'N',
+                        flow: 'N',
+                        dtr: false,
+                        rts: false,
+                        lines: link::LineStates::default(),
                         link: None,
                         connected: false,
                         opening: false,
@@ -1028,6 +1133,10 @@ fn main() {
                                                 }
                                                 Ok(link::Event::Lost(n)) => {
                                                     this.log.lost += n as u64;
+                                                    should_notify = true;
+                                                }
+                                                Ok(link::Event::Lines(lines)) => {
+                                                    this.lines = lines;
                                                     should_notify = true;
                                                 }
                                                 Ok(link::Event::Error(e)) => {

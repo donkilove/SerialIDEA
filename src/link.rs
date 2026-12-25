@@ -1,5 +1,5 @@
 use chrono::{DateTime, Local};
-use serialport::{DataBits, Parity, SerialPort, StopBits};
+use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
 use std::{
     io::{ErrorKind, Read, Write},
     sync::{
@@ -31,20 +31,36 @@ pub struct Config {
     pub bits: u8,
     pub stop: u8,
     pub parity: char,
+    pub flow: char,
 }
 
 #[derive(Debug)]
 pub enum Event {
     Opened,
     Data(bool, DateTime<Local>, Vec<u8>),
+    Lines(LineStates),
     /// Bytes omitted from the display queue, including TX and RX.
     Lost(usize),
     Error(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LineStates {
+    pub cts: Option<bool>,
+    pub dsr: Option<bool>,
+    pub ri: Option<bool>,
+    pub cd: Option<bool>,
+}
+
+enum Command {
+    Send(Vec<u8>),
+    Dtr(bool),
+    Rts(bool),
+}
+
 pub struct Link {
     pub events: Receiver<Event>,
-    commands: SyncSender<Vec<u8>>,
+    commands: SyncSender<Command>,
     closed: Arc<AtomicBool>,
 }
 
@@ -54,10 +70,30 @@ impl Link {
         if data.is_empty() || data.len() > MAX_SEND {
             return Err(format!("单次发送长度应为 1 至 {MAX_SEND} 字节"));
         }
-        self.commands.try_send(data).map_err(|err| match err {
-            TrySendError::Full(_) => "发送队列已满，请稍后重试".into(),
-            TrySendError::Disconnected(_) => "连接已关闭".into(),
-        })
+        self.commands
+            .try_send(Command::Send(data))
+            .map_err(|err| match err {
+                TrySendError::Full(_) => "发送队列已满，请稍后重试".into(),
+                TrySendError::Disconnected(_) => "连接已关闭".into(),
+            })
+    }
+
+    pub fn set_dtr(&self, enabled: bool) -> Result<(), String> {
+        self.commands
+            .try_send(Command::Dtr(enabled))
+            .map_err(|err| match err {
+                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
+                TrySendError::Disconnected(_) => "连接已关闭".into(),
+            })
+    }
+
+    pub fn set_rts(&self, enabled: bool) -> Result<(), String> {
+        self.commands
+            .try_send(Command::Rts(enabled))
+            .map_err(|err| match err {
+                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
+                TrySendError::Disconnected(_) => "连接已关闭".into(),
+            })
     }
 }
 
@@ -146,6 +182,12 @@ fn connect(config: Config) -> Result<Option<Box<dyn SerialPort>>, String> {
         'E' => Parity::Even,
         _ => return Err("不支持的校验模式".into()),
     };
+    let flow = match config.flow {
+        'N' => FlowControl::None,
+        'H' => FlowControl::Hardware,
+        'S' => FlowControl::Software,
+        _ => return Err("不支持的流控模式".into()),
+    };
     if config.baud == 0 {
         return Err("波特率必须大于零".into());
     }
@@ -156,6 +198,7 @@ fn connect(config: Config) -> Result<Option<Box<dyn SerialPort>>, String> {
         .data_bits(bits)
         .stop_bits(stop)
         .parity(parity)
+        .flow_control(flow)
         .timeout(POLL)
         .open()
         .map(Some)
@@ -164,7 +207,7 @@ fn connect(config: Config) -> Result<Option<Box<dyn SerialPort>>, String> {
 
 fn run(
     config: Config,
-    rx: &Receiver<Vec<u8>>,
+    rx: &Receiver<Command>,
     stop: &AtomicBool,
     out: &mut Output,
 ) -> Result<(), String> {
@@ -176,12 +219,13 @@ fn run(
         while !stop.load(Ordering::Acquire) {
             out.report_loss();
             match rx.recv_timeout(POLL) {
-                Ok(data) => {
+                Ok(Command::Send(data)) => {
                     out.data(true, data.clone());
                     // The loopback is a byte-for-byte transport, so report one
                     // receive packet for each successful send command.
                     out.data(false, data);
                 }
+                Ok(Command::Dtr(_) | Command::Rts(_)) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -189,21 +233,49 @@ fn run(
         return Ok(());
     };
     let mut buf = [0; 4096];
+    let mut last_lines = LineStates::default();
+    let mut next_line_poll = std::time::Instant::now();
     while !stop.load(Ordering::Acquire) {
         out.report_loss();
-        if let Ok(data) = rx.try_recv() {
-            let mut written = 0;
-            while written < data.len() && !stop.load(Ordering::Acquire) {
-                match port.write(&data[written..]) {
-                    Ok(0) => return Err(format!("串口写入超时，已写入 {written} 字节")),
-                    Ok(n) => written += n,
-                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                    Err(err) => return Err(format!("串口写入失败，已写入 {written} 字节：{err}")),
+        if let Ok(command) = rx.try_recv() {
+            match command {
+                Command::Send(data) => {
+                    let mut written = 0;
+                    while written < data.len() && !stop.load(Ordering::Acquire) {
+                        match port.write(&data[written..]) {
+                            Ok(0) => {
+                                return Err(format!("串口写入超时，已写入 {written} 字节"));
+                            }
+                            Ok(n) => written += n,
+                            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                            Err(err) => {
+                                return Err(format!("串口写入失败，已写入 {written} 字节：{err}"));
+                            }
+                        }
+                    }
+                    if written == data.len() {
+                        out.data(true, data);
+                    }
                 }
+                Command::Dtr(enabled) => port
+                    .write_data_terminal_ready(enabled)
+                    .map_err(|err| format!("设置DTR失败：{err}"))?,
+                Command::Rts(enabled) => port
+                    .write_request_to_send(enabled)
+                    .map_err(|err| format!("设置RTS失败：{err}"))?,
             }
-            if written == data.len() {
-                out.data(true, data);
+        }
+        if std::time::Instant::now() >= next_line_poll {
+            let lines = LineStates {
+                cts: port.read_clear_to_send().ok(),
+                dsr: port.read_data_set_ready().ok(),
+                ri: port.read_ring_indicator().ok(),
+                cd: port.read_carrier_detect().ok(),
+            };
+            if lines != last_lines && out.tx.try_send(Event::Lines(lines)).is_ok() {
+                last_lines = lines;
             }
+            next_line_poll = std::time::Instant::now() + Duration::from_millis(250);
         }
         match port.read(&mut buf) {
             Ok(0) => return Err("串口已断开".into()),
@@ -233,6 +305,7 @@ mod tests {
             bits: 8,
             stop: 1,
             parity: 'N',
+            flow: 'N',
         }
     }
 
@@ -308,7 +381,10 @@ mod tests {
         assert!(link.send(vec![2]).unwrap_err().contains("已满"));
         drop(link);
         assert!(closed.load(Ordering::Acquire));
-        assert_eq!(rx.try_recv().unwrap(), vec![1; MAX_SEND]);
-        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert!(matches!(rx.try_recv(), Ok(Command::Send(data)) if data == vec![1; MAX_SEND]));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
     }
 }
