@@ -1,0 +1,848 @@
+import { create } from "zustand";
+import * as ipc from "../lib/ipc";
+import { buildTimestampFilename, formatPacketText } from "../lib/format";
+import type {
+  ChecksumMode,
+  CommandPreset,
+  DataMode,
+  LeftToolPanel,
+  PortInfo,
+  RightToolPanel,
+  SessionBatch,
+  SessionState,
+  Settings,
+} from "../types/serial";
+
+const MAX_LOG_ROWS = 4096;
+
+const DEFAULT_SETTINGS: Settings = {
+  port: "",
+  baud: "115200",
+  bits: "8",
+  stop: "1",
+  parity: "N",
+  flow: "N",
+  send_mode: "T",
+  checksum: "N",
+  view_mode: "T",
+  ending: 1,
+  follow: true,
+  show_time: true,
+  interval_ms: 500,
+  presets: ["", "", "", "", "", "", "", ""],
+};
+
+let sessionSeq = 1;
+
+function createSession(
+  settings: Settings,
+  ports: PortInfo[],
+  preferredPort?: string
+): SessionState {
+  const id = `session-${sessionSeq++}`;
+  const availableNames = ports.map((p) => p.name);
+  let port = preferredPort ?? settings.port;
+  if (!port || (availableNames.length > 0 && !availableNames.includes(port))) {
+    port = availableNames[0] ?? "";
+  }
+  return {
+    id,
+    title: port || `会话 ${sessionSeq - 1}`,
+    port,
+    baud: settings.baud || "115200",
+    bits: settings.bits || "8",
+    stop: settings.stop || "1",
+    parity: settings.parity || "N",
+    flow: settings.flow || "N",
+    status: "disconnected",
+    dtr: false,
+    rts: false,
+    lines: { cts: null, dsr: null, ri: null, cd: null },
+    packets: [],
+    frozenPackets: null,
+    selectedPacketId: null,
+    rx: 0,
+    tx: 0,
+    lost: 0,
+    expired: 0,
+    rxRate: 0,
+    txRate: 0,
+    viewMode: settings.view_mode || "T",
+    sendMode: settings.send_mode || "T",
+    checksum: settings.checksum || "N",
+    ending: settings.ending ?? 1,
+    follow: settings.follow ?? true,
+    showTime: settings.show_time ?? true,
+    autoSend: false,
+    intervalMs: settings.interval_ms || 500,
+    intervalInput: String(settings.interval_ms || 500),
+    input: "",
+    searchQuery: "",
+    searchOpen: false,
+    fileSending: false,
+    fileProgress: null,
+    filePath: null,
+    captureActive: false,
+    capturePath: null,
+    error: null,
+  };
+}
+
+// Per-session timers and rate tracking live outside React state to avoid churn.
+const autoSendTimers = new Map<string, number>();
+const rateSnapshots = new Map<string, { rx: number; tx: number; ts: number }>();
+
+function stopAutoSendTimer(sessionId: string) {
+  const handle = autoSendTimers.get(sessionId);
+  if (handle !== undefined) {
+    window.clearInterval(handle);
+    autoSendTimers.delete(sessionId);
+  }
+}
+
+export interface WorkbenchStore {
+  initialized: boolean;
+  ports: PortInfo[];
+  settings: Settings;
+  commands: CommandPreset[];
+  sessions: SessionState[];
+  activeSessionId: string;
+
+  // OpenIDEA-style workbench layout
+  leftPanel: LeftToolPanel;
+  leftWidth: number;
+  rightPanel: RightToolPanel;
+  rightWidth: number;
+  composerOpen: boolean;
+  composerHeight: number;
+  commandPaletteOpen: boolean;
+  toast: { text: string; tone: "info" | "error" | "success" } | null;
+
+  // Lifecycle
+  init: () => Promise<void>;
+  refreshPorts: () => Promise<void>;
+  tickRates: () => void;
+
+  // Layout controls
+  toggleLeftPanel: (panel: Exclude<LeftToolPanel, null>) => void;
+  setLeftWidth: (width: number) => void;
+  toggleRightPanel: (panel: Exclude<RightToolPanel, null>) => void;
+  setRightWidth: (width: number) => void;
+  setComposerOpen: (open: boolean) => void;
+  setComposerHeight: (height: number) => void;
+  setCommandPaletteOpen: (open: boolean) => void;
+  showToast: (text: string, tone?: "info" | "error" | "success") => void;
+
+  // Multi-session tabs
+  addSession: (port?: string) => void;
+  setActiveSession: (sessionId: string) => void;
+  closeSession: (sessionId: string) => Promise<void>;
+
+  // Session config & state mutations
+  updateSession: (
+    sessionId: string,
+    patch: Partial<SessionState>,
+    persist?: boolean
+  ) => void;
+  connect: (sessionId: string) => Promise<void>;
+  disconnect: (sessionId: string) => Promise<void>;
+  toggleConnect: (sessionId: string) => Promise<void>;
+  setLine: (sessionId: string, line: "DTR" | "RTS", enabled: boolean) => Promise<void>;
+  send: (sessionId: string, overridePayload?: { input: string; mode: DataMode; checksum: ChecksumMode; ending: number }) => Promise<boolean>;
+  toggleAutoSend: (sessionId: string) => Promise<void>;
+  clearLog: (sessionId: string) => Promise<void>;
+  toggleFreeze: (sessionId: string) => void;
+  copyLog: (sessionId: string) => Promise<void>;
+  exportSessionLog: (sessionId: string, kind: "all" | "rx-text" | "rx-raw") => Promise<void>;
+  loadTextIntoComposer: (sessionId: string) => Promise<void>;
+  startFileSend: (sessionId: string) => Promise<void>;
+  cancelFileSend: (sessionId: string) => Promise<void>;
+  toggleCapture: (sessionId: string) => Promise<void>;
+
+  // Quick slots (8 legacy-compatible presets) & Command Library
+  saveQuickSlot: (sessionId: string, slot: number) => Promise<void>;
+  loadQuickSlot: (sessionId: string, slot: number) => void;
+  addCommandPreset: (preset: Omit<CommandPreset, "id">) => Promise<void>;
+  deleteCommandPreset: (id: string) => Promise<void>;
+  applyCommandPreset: (sessionId: string, preset: CommandPreset, sendNow: boolean) => Promise<void>;
+
+  // Internal batch handler
+  handleBatch: (batch: SessionBatch) => void;
+}
+
+let toastTimer: number | null = null;
+
+export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
+  const persistFromSession = (session: SessionState) => {
+    const prev = get().settings;
+    const next: Settings = {
+      ...prev,
+      port: session.port || prev.port,
+      baud: session.baud,
+      bits: session.bits,
+      stop: session.stop,
+      parity: session.parity,
+      flow: session.flow,
+      send_mode: session.sendMode,
+      checksum: session.checksum,
+      view_mode: session.viewMode,
+      ending: session.ending,
+      follow: session.follow,
+      show_time: session.showTime,
+      interval_ms: session.intervalMs,
+    };
+    set({ settings: next });
+    void ipc.saveSettings(next).catch((err) => {
+      get().showToast(String(err), "error");
+    });
+  };
+
+  const initialSession = createSession(DEFAULT_SETTINGS, []);
+
+  return {
+    initialized: false,
+    ports: [],
+    settings: DEFAULT_SETTINGS,
+    commands: [],
+    sessions: [initialSession],
+    activeSessionId: initialSession.id,
+
+    leftPanel: "ports",
+    leftWidth: 268,
+    rightPanel: null,
+    rightWidth: 280,
+    composerOpen: true,
+    composerHeight: 168,
+    commandPaletteOpen: false,
+    toast: null,
+
+    showToast: (text, tone = "info") => {
+      if (toastTimer !== null) window.clearTimeout(toastTimer);
+      set({ toast: { text, tone } });
+      toastTimer = window.setTimeout(() => {
+        set({ toast: null });
+        toastTimer = null;
+      }, 3200);
+    },
+
+    init: async () => {
+      if (get().initialized) return;
+      try {
+        const [ports, settings, commands] = await Promise.all([
+          ipc.listPorts(),
+          ipc.loadSettings(),
+          ipc.loadCommands(),
+        ]);
+        const first = createSession(settings, ports);
+        set({
+          initialized: true,
+          ports,
+          settings,
+          commands,
+          sessions: [first],
+          activeSessionId: first.id,
+        });
+      } catch (err) {
+        set({ initialized: true });
+        get().showToast(`初始化失败：${String(err)}`, "error");
+      }
+    },
+
+    refreshPorts: async () => {
+      try {
+        const ports = await ipc.listPorts();
+        const availableNames = ports.map((p) => p.name);
+        set((state) => ({
+          ports,
+          sessions: state.sessions.map((s) => {
+            if (s.status !== "disconnected") return s;
+            if (!s.port && availableNames.length > 0) {
+              return { ...s, port: availableNames[0], title: availableNames[0] };
+            }
+            return s;
+          }),
+        }));
+      } catch {
+        // Ignore transient enumeration failures
+      }
+    },
+
+    tickRates: () => {
+      const now = performance.now();
+      set((state) => ({
+        sessions: state.sessions.map((s) => {
+          if (s.status !== "connected") {
+            rateSnapshots.delete(s.id);
+            if (s.rxRate === 0 && s.txRate === 0) return s;
+            return { ...s, rxRate: 0, txRate: 0 };
+          }
+          const prev = rateSnapshots.get(s.id);
+          if (!prev) {
+            rateSnapshots.set(s.id, { rx: s.rx, tx: s.tx, ts: now });
+            return s;
+          }
+          const dt = Math.max((now - prev.ts) / 1000, 0.001);
+          const rxRate = Math.max(0, Math.round((s.rx - prev.rx) / dt));
+          const txRate = Math.max(0, Math.round((s.tx - prev.tx) / dt));
+          rateSnapshots.set(s.id, { rx: s.rx, tx: s.tx, ts: now });
+          if (rxRate === s.rxRate && txRate === s.txRate) return s;
+          return { ...s, rxRate, txRate };
+        }),
+      }));
+    },
+
+    toggleLeftPanel: (panel) =>
+      set((s) => ({ leftPanel: s.leftPanel === panel ? null : panel })),
+
+    setLeftWidth: (width) =>
+      set({ leftWidth: Math.min(420, Math.max(210, width)) }),
+
+    toggleRightPanel: (panel) =>
+      set((s) => ({ rightPanel: s.rightPanel === panel ? null : panel })),
+
+    setRightWidth: (width) =>
+      set({ rightWidth: Math.min(440, Math.max(220, width)) }),
+
+    setComposerOpen: (open) => set({ composerOpen: open }),
+
+    setComposerHeight: (height) =>
+      set({ composerHeight: Math.min(340, Math.max(116, height)) }),
+
+    setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+
+    addSession: (port) => {
+      const { settings, ports, sessions } = get();
+      // Try picking an unused port first if no explicit port was requested
+      let chosen = port;
+      if (!chosen) {
+        const used = new Set(sessions.map((s) => s.port));
+        const unused = ports.find((p) => !used.has(p.name));
+        chosen = unused?.name ?? ports[0]?.name ?? "";
+      }
+      const next = createSession(settings, ports, chosen);
+      set({
+        sessions: [...sessions, next],
+        activeSessionId: next.id,
+      });
+    },
+
+    setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
+
+    closeSession: async (sessionId) => {
+      stopAutoSendTimer(sessionId);
+      rateSnapshots.delete(sessionId);
+      await ipc.closeSessionBackend(sessionId).catch(() => {});
+      const { sessions, activeSessionId, settings, ports } = get();
+      if (sessions.length <= 1) {
+        const fresh = createSession(settings, ports);
+        set({ sessions: [fresh], activeSessionId: fresh.id });
+        return;
+      }
+      const idx = sessions.findIndex((s) => s.id === sessionId);
+      const remaining = sessions.filter((s) => s.id !== sessionId);
+      const nextActive =
+        activeSessionId === sessionId
+          ? remaining[Math.max(0, idx - 1)].id
+          : activeSessionId;
+      set({ sessions: remaining, activeSessionId: nextActive });
+    },
+
+    updateSession: (sessionId, patch, persist = false) => {
+      let updated: SessionState | undefined;
+      set((state) => ({
+        sessions: state.sessions.map((s) => {
+          if (s.id !== sessionId) return s;
+          const next = { ...s, ...patch };
+          if (patch.port !== undefined && patch.port) {
+            next.title = patch.port;
+          }
+          updated = next;
+          return next;
+        }),
+      }));
+      if (persist && updated) {
+        persistFromSession(updated);
+      }
+    },
+
+    connect: async (sessionId) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session || session.status !== "disconnected") return;
+      if (!session.port.trim()) {
+        get().updateSession(sessionId, { error: "请先选择真实串口设备" });
+        return;
+      }
+      const baud = Number.parseInt(session.baud, 10);
+      if (!Number.isInteger(baud) || baud <= 0) {
+        get().updateSession(sessionId, { error: "波特率需为正整数" });
+        return;
+      }
+      const bits = Number.parseInt(session.bits, 10);
+      const stop = Number.parseInt(session.stop, 10);
+
+      get().updateSession(
+        sessionId,
+        {
+          status: "opening",
+          error: null,
+          dtr: false,
+          rts: false,
+          lines: { cts: null, dsr: null, ri: null, cd: null },
+        },
+        true
+      );
+
+      try {
+        await ipc.connectSession(
+          sessionId,
+          {
+            port: session.port,
+            baud,
+            bits,
+            stop,
+            parity: session.parity,
+            flow: session.flow,
+          },
+          (batch) => get().handleBatch(batch)
+        );
+      } catch (err) {
+        get().updateSession(sessionId, {
+          status: "disconnected",
+          error: String(err),
+        });
+      }
+    },
+
+    disconnect: async (sessionId) => {
+      stopAutoSendTimer(sessionId);
+      rateSnapshots.delete(sessionId);
+      await ipc.disconnectSession(sessionId).catch(() => {});
+      get().updateSession(sessionId, {
+        status: "disconnected",
+        autoSend: false,
+        fileSending: false,
+        fileProgress: null,
+        captureActive: false,
+        rxRate: 0,
+        txRate: 0,
+        error: null,
+      });
+    },
+
+    toggleConnect: async (sessionId) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session) return;
+      if (session.status === "disconnected") {
+        await get().connect(sessionId);
+      } else {
+        await get().disconnect(sessionId);
+      }
+    },
+
+    setLine: async (sessionId, line, enabled) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session || session.status !== "connected") return;
+      try {
+        await ipc.setModemLine(sessionId, line, enabled);
+        get().updateSession(sessionId, {
+          ...(line === "DTR" ? { dtr: enabled } : { rts: enabled }),
+          error: null,
+        });
+      } catch (err) {
+        get().updateSession(sessionId, { error: String(err) });
+      }
+    },
+
+    send: async (sessionId, overridePayload) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session) return false;
+      if (session.fileSending) {
+        get().updateSession(sessionId, {
+          error: "文件发送进行中，请等待完成或先停止文件发送",
+        });
+        return false;
+      }
+      if (session.status !== "connected") {
+        get().updateSession(sessionId, { error: "请先连接串口" });
+        return false;
+      }
+      const payload = overridePayload ?? {
+        input: session.input,
+        mode: session.sendMode,
+        checksum: session.checksum,
+        ending: session.ending,
+      };
+      try {
+        await ipc.sendPayload(
+          sessionId,
+          payload.input,
+          payload.mode,
+          payload.checksum,
+          payload.ending
+        );
+        if (session.error) {
+          get().updateSession(sessionId, { error: null });
+        }
+        return true;
+      } catch (err) {
+        get().updateSession(sessionId, { error: String(err) });
+        return false;
+      }
+    },
+
+    toggleAutoSend: async (sessionId) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session) return;
+      if (session.autoSend) {
+        stopAutoSendTimer(sessionId);
+        get().updateSession(sessionId, { autoSend: false });
+        return;
+      }
+      if (session.fileSending) {
+        get().updateSession(sessionId, {
+          error: "文件发送进行中，请等待完成或先停止文件发送",
+        });
+        return;
+      }
+      if (session.status !== "connected") {
+        get().updateSession(sessionId, { error: "请先连接串口" });
+        return;
+      }
+      const parsed = Number.parseInt(session.intervalInput.trim(), 10);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3_600_000) {
+        get().updateSession(sessionId, {
+          error: "间隔需为 1–3600000 毫秒的正整数",
+        });
+        return;
+      }
+      try {
+        await ipc.previewPayload(
+          session.input,
+          session.sendMode,
+          session.checksum,
+          session.ending
+        );
+      } catch (err) {
+        get().updateSession(sessionId, { error: String(err) });
+        return;
+      }
+
+      get().updateSession(
+        sessionId,
+        { autoSend: true, intervalMs: parsed, error: null },
+        true
+      );
+
+      stopAutoSendTimer(sessionId);
+      const timer = window.setInterval(async () => {
+        const cur = get().sessions.find((s) => s.id === sessionId);
+        if (!cur || !cur.autoSend || cur.status !== "connected") {
+          stopAutoSendTimer(sessionId);
+          return;
+        }
+        const ok = await get().send(sessionId);
+        if (!ok) {
+          stopAutoSendTimer(sessionId);
+          get().updateSession(sessionId, { autoSend: false });
+        }
+      }, parsed);
+      autoSendTimers.set(sessionId, timer);
+    },
+
+    clearLog: async (sessionId) => {
+      await ipc.clearSessionLog(sessionId).catch(() => {});
+      rateSnapshots.delete(sessionId);
+      get().updateSession(sessionId, {
+        packets: [],
+        frozenPackets: null,
+        selectedPacketId: null,
+        rx: 0,
+        tx: 0,
+        lost: 0,
+        expired: 0,
+        rxRate: 0,
+        txRate: 0,
+      });
+    },
+
+    toggleFreeze: (sessionId) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session) return;
+      get().updateSession(sessionId, {
+        frozenPackets: session.frozenPackets ? null : [...session.packets],
+      });
+    },
+
+    copyLog: async (sessionId) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session) return;
+      try {
+        const rows = session.frozenPackets ?? session.packets;
+        const text = rows
+          .map((pkt) => {
+            const dir = pkt.tx ? "TX" : "RX";
+            const body = formatPacketText(pkt.bytes, session.viewMode);
+            return session.showTime ? `${pkt.time}  ${dir}  ${body}` : `${dir}  ${body}`;
+          })
+          .join("\n");
+        await navigator.clipboard.writeText(text);
+        get().showToast(`已复制 ${rows.length} 条记录`, "success");
+      } catch (err) {
+        get().showToast(`复制失败：${String(err)}`, "error");
+      }
+    },
+
+    exportSessionLog: async (sessionId, kind) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session) return;
+      const defaultName =
+        kind === "all"
+          ? buildTimestampFilename("comtester-log", "txt")
+          : kind === "rx-text"
+            ? buildTimestampFilename("comtester-rx", "txt")
+            : buildTimestampFilename("comtester-rx", "bin");
+      const title =
+        kind === "all"
+          ? "保存完整收发记录"
+          : kind === "rx-text"
+            ? "保存 RX 文本记录"
+            : "保存 RX 原始二进制 (.bin)";
+      const path = await ipc.pickSaveFile(title, defaultName);
+      if (!path) return;
+      try {
+        const written = await ipc.exportLog(
+          sessionId,
+          path,
+          session.viewMode,
+          session.showTime,
+          kind !== "all",
+          kind === "rx-raw"
+        );
+        get().showToast(`已导出 ${written} 字节`, "success");
+      } catch (err) {
+        get().updateSession(sessionId, { error: String(err) });
+      }
+    },
+
+    loadTextIntoComposer: async (sessionId) => {
+      const path = await ipc.pickOpenFile("选择要载入的 UTF-8 文本文件");
+      if (!path) return;
+      try {
+        const contents = await ipc.loadTextFile(path);
+        get().updateSession(sessionId, { input: contents, error: null });
+        set({ composerOpen: true });
+      } catch (err) {
+        get().updateSession(sessionId, { error: String(err) });
+      }
+    },
+
+    startFileSend: async (sessionId) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session || session.status !== "connected" || session.fileSending) return;
+      const path = await ipc.pickOpenFile("选择要发送的文件");
+      if (!path) return;
+      stopAutoSendTimer(sessionId);
+      try {
+        await ipc.sendFile(sessionId, path);
+        get().updateSession(sessionId, {
+          fileSending: true,
+          autoSend: false,
+          fileProgress: { sent: 0, total: 0 },
+          filePath: path,
+          error: null,
+        });
+      } catch (err) {
+        get().updateSession(sessionId, { error: String(err) });
+      }
+    },
+
+    cancelFileSend: async (sessionId) => {
+      await ipc.cancelFile(sessionId).catch(() => {});
+    },
+
+    toggleCapture: async (sessionId) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session || session.status !== "connected") return;
+      if (session.captureActive) {
+        try {
+          await ipc.stopCapture(sessionId);
+        } catch (err) {
+          get().updateSession(sessionId, { error: String(err) });
+        }
+        return;
+      }
+      const path = await ipc.pickSaveFile(
+        "选择 RX 持续写入目标文件 (.bin)",
+        buildTimestampFilename("comtester-rx", "bin")
+      );
+      if (!path) return;
+      try {
+        await ipc.startCapture(sessionId, path);
+        get().updateSession(sessionId, { capturePath: path, error: null });
+      } catch (err) {
+        get().updateSession(sessionId, { error: String(err) });
+      }
+    },
+
+    saveQuickSlot: async (sessionId, slot) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session) return;
+      if (!session.input) {
+        get().updateSession(sessionId, { error: "发送内容为空，无法保存预设" });
+        return;
+      }
+      const presets = [...get().settings.presets];
+      while (presets.length < 8) presets.push("");
+      presets[slot] = session.input;
+      const nextSettings = { ...get().settings, presets };
+      set({ settings: nextSettings });
+      await ipc.saveSettings(nextSettings).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+      get().showToast(`已保存到槽位 #${slot + 1}`, "success");
+    },
+
+    loadQuickSlot: (sessionId, slot) => {
+      const value = get().settings.presets[slot];
+      if (!value) {
+        get().updateSession(sessionId, { error: `槽位 #${slot + 1} 为空` });
+        return;
+      }
+      get().updateSession(sessionId, { input: value, error: null });
+      set({ composerOpen: true });
+    },
+
+    addCommandPreset: async (preset) => {
+      const next: CommandPreset = {
+        ...preset,
+        id: `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      const commands = [...get().commands, next];
+      set({ commands });
+      await ipc.saveCommands(commands).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+    },
+
+    deleteCommandPreset: async (id) => {
+      const commands = get().commands.filter((c) => c.id !== id);
+      set({ commands });
+      await ipc.saveCommands(commands).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+    },
+
+    applyCommandPreset: async (sessionId, preset, sendNow) => {
+      get().updateSession(sessionId, {
+        input: preset.payload,
+        sendMode: preset.mode,
+        checksum: preset.checksum,
+        ending: preset.ending,
+        error: null,
+      });
+      set({ composerOpen: true });
+      if (sendNow) {
+        await get().send(sessionId, {
+          input: preset.payload,
+          mode: preset.mode,
+          checksum: preset.checksum,
+          ending: preset.ending,
+        });
+      }
+    },
+
+    handleBatch: (batch) => {
+      set((state) => ({
+        sessions: state.sessions.map((s) => {
+          if (s.id !== batch.session_id) return s;
+          let next = { ...s };
+          for (const ev of batch.events) {
+            switch (ev.kind) {
+              case "opened":
+                rateSnapshots.delete(s.id);
+                next = {
+                  ...next,
+                  status: "connected",
+                  packets: [],
+                  frozenPackets: null,
+                  selectedPacketId: null,
+                  rx: 0,
+                  tx: 0,
+                  lost: 0,
+                  expired: 0,
+                  rxRate: 0,
+                  txRate: 0,
+                  error: null,
+                };
+                break;
+              case "packets": {
+                if (ev.packets.length > 0) {
+                  const combined =
+                    next.packets.length + ev.packets.length > MAX_LOG_ROWS
+                      ? [...next.packets, ...ev.packets].slice(-MAX_LOG_ROWS)
+                      : [...next.packets, ...ev.packets];
+                  next.packets = combined;
+                }
+                next.rx = ev.rx;
+                next.tx = ev.tx;
+                next.lost = ev.lost;
+                next.expired = ev.expired;
+                break;
+              }
+              case "lines":
+                next.lines = ev.lines;
+                break;
+              case "fileProgress":
+                next.fileProgress = { sent: ev.sent, total: ev.total };
+                break;
+              case "fileFinished":
+                next.fileSending = false;
+                next.fileProgress = null;
+                if (ev.cancelled) {
+                  next.error = "文件发送已停止";
+                } else if (ev.error) {
+                  next.error = ev.error;
+                }
+                break;
+              case "captureState":
+                next.captureActive = ev.active;
+                if (!ev.active) next.capturePath = null;
+                if (ev.error) next.error = ev.error;
+                break;
+              case "error":
+                stopAutoSendTimer(s.id);
+                rateSnapshots.delete(s.id);
+                next = {
+                  ...next,
+                  status: "disconnected",
+                  autoSend: false,
+                  fileSending: false,
+                  fileProgress: null,
+                  captureActive: false,
+                  rxRate: 0,
+                  txRate: 0,
+                  error: ev.message,
+                };
+                break;
+              case "closed":
+                stopAutoSendTimer(s.id);
+                rateSnapshots.delete(s.id);
+                next = {
+                  ...next,
+                  status: "disconnected",
+                  autoSend: false,
+                  fileSending: false,
+                  fileProgress: null,
+                  captureActive: false,
+                  rxRate: 0,
+                  txRate: 0,
+                };
+                break;
+            }
+          }
+          return next;
+        }),
+      }));
+    },
+  };
+});

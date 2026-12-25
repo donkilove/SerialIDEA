@@ -1,9 +1,10 @@
 use chrono::{DateTime, Local};
-use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
+use serde::Serialize;
+use serialport::{DataBits, FlowControl, Parity, SerialPort, SerialPortType, StopBits};
 use std::{
     io::{ErrorKind, Read, Write},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -14,19 +15,39 @@ use std::{
 const POLL: Duration = Duration::from_millis(10);
 const MAX_SEND: usize = 64 * 1024;
 
-pub fn ports() -> Vec<String> {
-    let mut names: Vec<_> = serialport::available_ports()
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct PortInfo {
+    pub name: String,
+    pub description: String,
+}
+
+pub fn list_ports() -> Vec<PortInfo> {
+    let mut infos: Vec<PortInfo> = serialport::available_ports()
         .unwrap_or_default()
         .into_iter()
-        .map(|port| port.port_name)
+        .map(|port| {
+            let description = match port.port_type {
+                SerialPortType::UsbPort(usb) => usb
+                    .product
+                    .or(usb.manufacturer)
+                    .unwrap_or_else(|| format!("USB {:04X}:{:04X}", usb.vid, usb.pid)),
+                SerialPortType::BluetoothPort => "蓝牙串口".into(),
+                SerialPortType::PciPort => "PCI 串口".into(),
+                SerialPortType::Unknown => "系统串口".into(),
+            };
+            PortInfo {
+                name: port.port_name,
+                description,
+            }
+        })
         .collect();
-    names.sort_unstable();
-    names.dedup();
-    names
+    infos.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    infos.dedup_by(|a, b| a.name == b.name);
+    infos
 }
 
 pub struct Config {
-    pub port: Option<String>,
+    pub port: String,
     pub baud: u32,
     pub bits: u8,
     pub stop: u8,
@@ -56,7 +77,7 @@ pub enum Event {
     Error(String),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct LineStates {
     pub cts: Option<bool>,
     pub dsr: Option<bool>,
@@ -73,6 +94,59 @@ enum Command {
     Rts(bool),
 }
 
+#[derive(Clone)]
+pub struct LinkHandle {
+    commands: Arc<Mutex<SyncSender<Command>>>,
+    file_cancelled: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
+}
+
+impl LinkHandle {
+    fn send_cmd(&self, cmd: Command, full_msg: &str) -> Result<(), String> {
+        let tx = self.commands.lock().map_err(|_| "串口命令锁异常")?;
+        tx.try_send(cmd).map_err(|err| match err {
+            TrySendError::Full(_) => full_msg.into(),
+            TrySendError::Disconnected(_) => "连接已关闭".into(),
+        })
+    }
+
+    pub fn send(&self, data: Vec<u8>) -> Result<(), String> {
+        if data.is_empty() || data.len() > MAX_SEND {
+            return Err(format!("单次发送长度应为 1 至 {MAX_SEND} 字节"));
+        }
+        self.send_cmd(Command::Send(data), "发送队列已满，请稍后重试")
+    }
+
+    pub fn send_file(&self, path: std::path::PathBuf) -> Result<(), String> {
+        self.file_cancelled.store(false, Ordering::Release);
+        self.send_cmd(Command::SendFile(path), "串口命令队列已满，请稍后重试")
+    }
+
+    pub fn cancel_file(&self) {
+        self.file_cancelled.store(true, Ordering::Release);
+    }
+
+    pub fn start_capture(&self, path: std::path::PathBuf) -> Result<(), String> {
+        self.send_cmd(Command::StartCapture(path), "串口命令队列已满，请稍后重试")
+    }
+
+    pub fn stop_capture(&self) -> Result<(), String> {
+        self.send_cmd(Command::StopCapture, "串口命令队列已满，请稍后重试")
+    }
+
+    pub fn set_dtr(&self, enabled: bool) -> Result<(), String> {
+        self.send_cmd(Command::Dtr(enabled), "串口命令队列已满，请稍后重试")
+    }
+
+    pub fn set_rts(&self, enabled: bool) -> Result<(), String> {
+        self.send_cmd(Command::Rts(enabled), "串口命令队列已满，请稍后重试")
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
 pub struct Link {
     pub events: Receiver<Event>,
     commands: SyncSender<Command>,
@@ -81,7 +155,24 @@ pub struct Link {
 }
 
 impl Link {
-    /// A successful enqueue is not a write confirmation. Wait for TX data.
+    pub fn split(self) -> (LinkHandle, Receiver<Event>) {
+        // Use ManuallyDrop to move fields out without triggering Drop::drop (which marks closed=true).
+        let me = std::mem::ManuallyDrop::new(self);
+        // SAFETY: Each field is read exactly once from ManuallyDrop<Link>.
+        let events = unsafe { std::ptr::read(&me.events) };
+        let commands = unsafe { std::ptr::read(&me.commands) };
+        let file_cancelled = unsafe { std::ptr::read(&me.file_cancelled) };
+        let closed = unsafe { std::ptr::read(&me.closed) };
+        (
+            LinkHandle {
+                commands: Arc::new(Mutex::new(commands)),
+                file_cancelled,
+                closed,
+            },
+            events,
+        )
+    }
+
     pub fn send(&self, data: Vec<u8>) -> Result<(), String> {
         if data.is_empty() || data.len() > MAX_SEND {
             return Err(format!("单次发送长度应为 1 至 {MAX_SEND} 字节"));
@@ -93,67 +184,16 @@ impl Link {
                 TrySendError::Disconnected(_) => "连接已关闭".into(),
             })
     }
-
-    pub fn send_file(&self, path: std::path::PathBuf) -> Result<(), String> {
-        self.file_cancelled.store(false, Ordering::Release);
-        self.commands
-            .try_send(Command::SendFile(path))
-            .map_err(|err| match err {
-                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
-                TrySendError::Disconnected(_) => "连接已关闭".into(),
-            })
-    }
-
-    pub fn cancel_file(&self) {
-        self.file_cancelled.store(true, Ordering::Release);
-    }
-
-    pub fn start_capture(&self, path: std::path::PathBuf) -> Result<(), String> {
-        self.commands
-            .try_send(Command::StartCapture(path))
-            .map_err(|err| match err {
-                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
-                TrySendError::Disconnected(_) => "连接已关闭".into(),
-            })
-    }
-
-    pub fn stop_capture(&self) -> Result<(), String> {
-        self.commands
-            .try_send(Command::StopCapture)
-            .map_err(|err| match err {
-                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
-                TrySendError::Disconnected(_) => "连接已关闭".into(),
-            })
-    }
-
-    pub fn set_dtr(&self, enabled: bool) -> Result<(), String> {
-        self.commands
-            .try_send(Command::Dtr(enabled))
-            .map_err(|err| match err {
-                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
-                TrySendError::Disconnected(_) => "连接已关闭".into(),
-            })
-    }
-
-    pub fn set_rts(&self, enabled: bool) -> Result<(), String> {
-        self.commands
-            .try_send(Command::Rts(enabled))
-            .map_err(|err| match err {
-                TrySendError::Full(_) => "串口命令队列已满，请稍后重试".into(),
-                TrySendError::Disconnected(_) => "连接已关闭".into(),
-            })
-    }
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
-        // Don't drain queued commands into the device after disconnect.
         self.closed.store(true, Ordering::Release);
     }
 }
 
 pub fn open(config: Config) -> Link {
-    let (tx, events) = mpsc::sync_channel(256);
+    let (tx, events) = mpsc::sync_channel(512);
     let (commands, rx) = mpsc::sync_channel(32);
     let file_cancelled = Arc::new(AtomicBool::new(false));
     let cancel = file_cancelled.clone();
@@ -168,7 +208,6 @@ pub fn open(config: Config) -> Link {
         .spawn(move || {
             let result = run(config, &rx, &stop, &cancel, &mut output);
             drop(rx);
-            // The port has been released. Terminal notifications can wait for space.
             if let Err(message) = result {
                 if output.lost > 0 {
                     let _ = output.tx.send(Event::Lost(output.lost));
@@ -216,10 +255,9 @@ impl Output {
 
 fn send_file(
     path: std::path::PathBuf,
-    mut port: Option<&mut Box<dyn SerialPort>>,
+    port: &mut Box<dyn SerialPort>,
     stop: &AtomicBool,
     cancelled: &AtomicBool,
-    capture: &mut Option<std::fs::File>,
     out: &mut Output,
 ) -> Result<bool, String> {
     let mut file = std::fs::File::open(&path)
@@ -242,27 +280,21 @@ fn send_file(
             break;
         }
         let chunk = &buf[..count];
-        if let Some(port) = port.as_deref_mut() {
-            let mut written = 0;
-            while written < chunk.len() {
-                if stop.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
-                    return Ok(true);
-                }
-                match port.write(&chunk[written..]) {
-                    Ok(0) => return Err(format!("文件发送超时，已写入 {sent} 字节")),
-                    Ok(n) => written += n,
-                    Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                    Err(error) => {
-                        return Err(format!("文件发送失败，已写入 {sent} 字节：{error}"));
-                    }
+        let mut written = 0;
+        while written < chunk.len() {
+            if stop.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+                return Ok(true);
+            }
+            match port.write(&chunk[written..]) {
+                Ok(0) => return Err(format!("文件发送超时，已写入 {sent} 字节")),
+                Ok(n) => written += n,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    return Err(format!("文件发送失败，已写入 {sent} 字节：{error}"));
                 }
             }
         }
         out.data(true, chunk.to_vec());
-        if port.is_none() {
-            record_received(capture, chunk, out);
-            out.data(false, chunk.to_vec());
-        }
         sent += count as u64;
         if last_progress.elapsed() >= Duration::from_millis(100) {
             let _ = out.tx.try_send(Event::FileProgress { sent, total });
@@ -314,7 +346,10 @@ fn record_received(capture: &mut Option<std::fs::File>, bytes: &[u8], out: &mut 
     }
 }
 
-fn connect(config: Config) -> Result<Option<Box<dyn SerialPort>>, String> {
+fn connect(config: Config) -> Result<Box<dyn SerialPort>, String> {
+    if config.port.trim().is_empty() {
+        return Err("请先选择串口设备".into());
+    }
     let bits = match config.bits {
         5 => DataBits::Five,
         6 => DataBits::Six,
@@ -342,18 +377,14 @@ fn connect(config: Config) -> Result<Option<Box<dyn SerialPort>>, String> {
     if config.baud == 0 {
         return Err("波特率必须大于零".into());
     }
-    let Some(name) = config.port else {
-        return Ok(None);
-    };
-    serialport::new(&name, config.baud)
+    serialport::new(&config.port, config.baud)
         .data_bits(bits)
         .stop_bits(stop)
         .parity(parity)
         .flow_control(flow)
         .timeout(POLL)
         .open()
-        .map(Some)
-        .map_err(|err| format!("无法打开 {name}：{err}"))
+        .map_err(|err| format!("无法打开 {}：{err}", config.port))
 }
 
 fn run(
@@ -363,45 +394,11 @@ fn run(
     file_cancelled: &AtomicBool,
     out: &mut Output,
 ) -> Result<(), String> {
-    let connection = connect(config)?;
+    let mut port = connect(config)?;
     if out.tx.send(Event::Opened).is_err() {
         return Ok(());
     }
     let mut capture = None;
-    let Some(mut port) = connection else {
-        while !stop.load(Ordering::Acquire) {
-            out.report_loss();
-            match rx.recv_timeout(POLL) {
-                Ok(Command::Send(data)) => {
-                    out.data(true, data.clone());
-                    record_received(&mut capture, &data, out);
-                    // The loopback is a byte-for-byte transport, so report one
-                    // receive packet for each successful send command.
-                    out.data(false, data);
-                }
-                Ok(Command::SendFile(path)) => {
-                    let result = send_file(path, None, stop, file_cancelled, &mut capture, out);
-                    let event = match result {
-                        Ok(cancelled) => Event::FileFinished {
-                            cancelled,
-                            error: None,
-                        },
-                        Err(error) => Event::FileFinished {
-                            cancelled: false,
-                            error: Some(error),
-                        },
-                    };
-                    let _ = out.tx.send(event);
-                }
-                Ok(Command::StartCapture(path)) => start_capture(path, &mut capture, out),
-                Ok(Command::StopCapture) => stop_capture(&mut capture, out),
-                Ok(Command::Dtr(_) | Command::Rts(_)) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        return Ok(());
-    };
     let mut buf = [0; 4096];
     let mut last_lines = LineStates::default();
     let mut next_line_poll = std::time::Instant::now();
@@ -428,14 +425,7 @@ fn run(
                     }
                 }
                 Command::SendFile(path) => {
-                    let result = send_file(
-                        path,
-                        Some(&mut port),
-                        stop,
-                        file_cancelled,
-                        &mut capture,
-                        out,
-                    );
+                    let result = send_file(path, &mut port, stop, file_cancelled, out);
                     let event = match result {
                         Ok(cancelled) => Event::FileFinished {
                             cancelled,
@@ -452,10 +442,10 @@ fn run(
                 Command::StopCapture => stop_capture(&mut capture, out),
                 Command::Dtr(enabled) => port
                     .write_data_terminal_ready(enabled)
-                    .map_err(|err| format!("设置DTR失败：{err}"))?,
+                    .map_err(|err| format!("设置 DTR 失败：{err}"))?,
                 Command::Rts(enabled) => port
                     .write_request_to_send(enabled)
-                    .map_err(|err| format!("设置RTS失败：{err}"))?,
+                    .map_err(|err| format!("设置 RTS 失败：{err}"))?,
             }
         }
         if std::time::Instant::now() >= next_line_poll {
@@ -494,107 +484,32 @@ fn run(
 mod tests {
     use super::*;
 
-    fn loopback() -> Config {
-        Config {
-            port: None,
-            baud: 115200,
-            bits: 8,
-            stop: 1,
-            parity: 'N',
-            flow: 'N',
-        }
-    }
-
     fn next(link: &Link) -> Event {
         link.events.recv_timeout(Duration::from_secs(2)).unwrap()
     }
 
     #[test]
-    fn binary_loopback_preserves_order() {
-        let link = open(loopback());
-        assert!(matches!(next(&link), Event::Opened));
-        link.send(vec![0, 255, 13]).unwrap();
-        for sent in [true, false] {
-            assert!(
-                matches!(next(&link), Event::Data(tx, _, bytes) if sent == tx && bytes == [0, 255, 13])
-            );
-        }
-    }
-
-    #[test]
-    fn loopback_reports_one_receive_record_per_send() {
-        let link = open(loopback());
-        assert!(matches!(next(&link), Event::Opened));
-        link.send(b"Hello\r\n".to_vec()).unwrap();
-        assert!(matches!(next(&link), Event::Data(true, _, bytes) if bytes == b"Hello\r\n"));
-        assert!(matches!(next(&link), Event::Data(false, _, bytes) if bytes == b"Hello\r\n"));
-        assert!(matches!(
-            link.events.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
-    }
-
-    #[test]
-    fn loopback_sends_file_in_order() {
-        let path = std::env::temp_dir().join(format!("comtester-test-{}.bin", std::process::id()));
-        std::fs::write(&path, [0, 255, 13, 10, 65]).unwrap();
-        let link = open(loopback());
-        assert!(matches!(next(&link), Event::Opened));
-        link.send_file(path.clone()).unwrap();
-        assert!(
-            matches!(next(&link), Event::Data(true, _, bytes) if bytes == [0, 255, 13, 10, 65])
-        );
-        assert!(
-            matches!(next(&link), Event::Data(false, _, bytes) if bytes == [0, 255, 13, 10, 65])
-        );
-        assert!(matches!(
-            next(&link),
-            Event::FileProgress { sent: 5, total: 5 }
-        ));
-        assert!(matches!(
-            next(&link),
-            Event::FileFinished {
-                cancelled: false,
-                error: None
-            }
-        ));
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn loopback_records_received_bytes_to_file() {
-        let path =
-            std::env::temp_dir().join(format!("comtester-capture-{}.bin", std::process::id()));
-        let link = open(loopback());
-        assert!(matches!(next(&link), Event::Opened));
-        link.start_capture(path.clone()).unwrap();
-        assert!(matches!(
-            next(&link),
-            Event::CaptureState {
-                active: true,
-                error: None
-            }
-        ));
-        link.send(vec![0, 13, 255]).unwrap();
-        assert!(matches!(next(&link), Event::Data(true, _, _)));
-        assert!(matches!(next(&link), Event::Data(false, _, _)));
-        link.stop_capture().unwrap();
-        assert!(matches!(
-            next(&link),
-            Event::CaptureState {
-                active: false,
-                error: None
-            }
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), [0, 13, 255]);
-        std::fs::remove_file(path).unwrap();
+    fn empty_port_is_rejected() {
+        let link = open(Config {
+            port: String::new(),
+            baud: 115200,
+            bits: 8,
+            stop: 1,
+            parity: 'N',
+            flow: 'N',
+        });
+        assert!(matches!(next(&link), Event::Error(msg) if msg.contains("串口设备")));
     }
 
     #[test]
     fn invalid_config_is_terminal() {
         let link = open(Config {
+            port: "COM999".into(),
+            baud: 115200,
+            bits: 8,
+            stop: 1,
             parity: 'X',
-            ..loopback()
+            flow: 'N',
         });
         assert!(matches!(next(&link), Event::Error(msg) if msg.contains("校验")));
         assert!(link.send(vec![1]).is_err());
@@ -639,5 +554,35 @@ mod tests {
             rx.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
         ));
+    }
+
+    #[test]
+    #[ignore]
+    fn hardware_loopback_round_trip() {
+        let port = std::env::var("COMTESTER_HW_PORT")
+            .expect("set COMTESTER_HW_PORT (e.g. COM10) to run hardware loopback test");
+        let link = open(Config {
+            port,
+            baud: 115200,
+            bits: 8,
+            stop: 1,
+            parity: 'N',
+            flow: 'N',
+        });
+        assert!(matches!(next(&link), Event::Opened));
+
+        let payload = b"ComTester-HW-Loopback\x00\xFF\r\n".to_vec();
+        link.send(payload.clone()).unwrap();
+
+        let mut received = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while received.len() < payload.len() && std::time::Instant::now() < deadline {
+            if let Ok(Event::Data(false, _, bytes)) =
+                link.events.recv_timeout(Duration::from_millis(200))
+            {
+                received.extend_from_slice(&bytes);
+            }
+        }
+        assert_eq!(received, payload);
     }
 }

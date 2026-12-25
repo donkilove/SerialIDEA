@@ -1,0 +1,202 @@
+use crate::core::codec;
+use crate::core::link::{self, Config, PortInfo};
+use crate::core::session::{SessionBatch, SessionManager};
+use crate::core::settings::{self, CommandPreset, Settings};
+use serde::Deserialize;
+use std::path::PathBuf;
+use tauri::State;
+use tauri::ipc::Channel;
+
+#[derive(Debug, Deserialize)]
+pub struct ConnectConfig {
+    pub port: String,
+    pub baud: u32,
+    pub bits: u8,
+    pub stop: u8,
+    pub parity: char,
+    pub flow: char,
+}
+
+#[tauri::command]
+pub fn list_ports() -> Vec<PortInfo> {
+    link::list_ports()
+}
+
+#[tauri::command]
+pub fn load_settings() -> Settings {
+    Settings::load()
+}
+
+#[tauri::command]
+pub fn save_settings(settings: Settings) -> Result<(), String> {
+    settings
+        .save()
+        .map_err(|err| format!("保存设置失败：{err}"))
+}
+
+#[tauri::command]
+pub fn load_commands() -> Vec<CommandPreset> {
+    settings::load_commands()
+}
+
+#[tauri::command]
+pub fn save_commands(commands: Vec<CommandPreset>) -> Result<(), String> {
+    settings::save_commands(&commands).map_err(|err| format!("保存指令库失败：{err}"))
+}
+
+#[tauri::command]
+pub fn connect_session(
+    session_id: String,
+    config: ConnectConfig,
+    on_event: Channel<SessionBatch>,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.connect(
+        session_id,
+        Config {
+            port: config.port,
+            baud: config.baud,
+            bits: config.bits,
+            stop: config.stop,
+            parity: config.parity,
+            flow: config.flow,
+        },
+        on_event,
+    )
+}
+
+#[tauri::command]
+pub fn disconnect_session(
+    session_id: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.disconnect(&session_id)
+}
+
+#[tauri::command]
+pub fn close_session(
+    session_id: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.remove_session(&session_id)
+}
+
+#[tauri::command]
+pub fn preview_payload(
+    input: String,
+    mode: char,
+    checksum: char,
+    ending: usize,
+) -> Result<Vec<u8>, String> {
+    codec::encode(&input, mode, checksum, ending)
+}
+
+#[tauri::command]
+pub fn send_payload(
+    session_id: String,
+    input: String,
+    mode: char,
+    checksum: char,
+    ending: usize,
+    manager: State<'_, SessionManager>,
+) -> Result<usize, String> {
+    let bytes = codec::encode(&input, mode, checksum, ending)?;
+    let len = bytes.len();
+    manager.send(&session_id, bytes)?;
+    Ok(len)
+}
+
+#[tauri::command]
+pub fn set_modem_line(
+    session_id: String,
+    line: String,
+    enabled: bool,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    match line.as_str() {
+        "DTR" => manager.set_line(&session_id, true, enabled),
+        "RTS" => manager.set_line(&session_id, false, enabled),
+        _ => Err(format!("不支持的控制线：{line}")),
+    }
+}
+
+#[tauri::command]
+pub fn send_file(
+    session_id: String,
+    path: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.send_file(&session_id, PathBuf::from(path))
+}
+
+#[tauri::command]
+pub fn cancel_file(
+    session_id: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.cancel_file(&session_id)
+}
+
+#[tauri::command]
+pub fn start_capture(
+    session_id: String,
+    path: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.start_capture(&session_id, PathBuf::from(path))
+}
+
+#[tauri::command]
+pub fn stop_capture(
+    session_id: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.stop_capture(&session_id)
+}
+
+#[tauri::command]
+pub fn clear_session_log(
+    session_id: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.clear_log(&session_id)
+}
+
+#[tauri::command]
+pub fn load_text_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|err| format!("无法载入 UTF-8 文本文件：{err}"))
+}
+
+#[tauri::command]
+pub fn get_log_snapshot(
+    session_id: String,
+    mode: char,
+    show_time: bool,
+    manager: State<'_, SessionManager>,
+) -> Result<String, String> {
+    manager.with_log(&session_id, |log| log.snapshot(mode, show_time))
+}
+
+#[tauri::command]
+pub fn export_log(
+    session_id: String,
+    path: String,
+    mode: char,
+    show_time: bool,
+    rx_only: bool,
+    raw_binary: bool,
+    manager: State<'_, SessionManager>,
+) -> Result<usize, String> {
+    let data = manager.with_log(&session_id, |log| {
+        if raw_binary {
+            log.received_bytes()
+        } else if rx_only {
+            log.received_snapshot(mode, show_time).into_bytes()
+        } else {
+            log.snapshot(mode, show_time).into_bytes()
+        }
+    })?;
+    let len = data.len();
+    std::fs::write(&path, data).map_err(|err| format!("导出文件失败：{err}"))?;
+    Ok(len)
+}

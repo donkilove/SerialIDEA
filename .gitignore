@@ -1,3 +1,8 @@
 /target/
 /target-review/
+/src-tauri/target/
+/src-tauri/gen/
+/node_modules/
+/dist/
 /.openidea/
+*.local

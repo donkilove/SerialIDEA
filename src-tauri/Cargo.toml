@@ -1,0 +1,30 @@
+[package]
+name = "comtester"
+version = "0.2.0"
+description = "Windows-first Serial IDE built with Tauri 2, Rust, and React"
+edition = "2024"
+
+[lib]
+name = "comtester_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serialport = { version = "4.7", default-features = false }
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

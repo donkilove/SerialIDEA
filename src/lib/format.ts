@@ -1,0 +1,112 @@
+import type { DataMode } from "../types/serial";
+
+const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
+
+export function formatPacketText(bytes: number[], mode: DataMode): string {
+  if (mode === "H") {
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      if (i > 0) out += " ";
+      out += bytes[i].toString(16).toUpperCase().padStart(2, "0");
+    }
+    return out;
+  }
+  if (mode === "D") {
+    return bytes.join(" ");
+  }
+  const decoded = utf8Decoder.decode(new Uint8Array(bytes));
+  return decoded
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\0/g, "\\0");
+}
+
+export function formatBytes(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)} MB`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+export function formatRate(bytesPerSec: number): string {
+  if (bytesPerSec >= 1_000_000) return `${(bytesPerSec / 1_000_000).toFixed(2)} MB/s`;
+  if (bytesPerSec >= 1_000) return `${(bytesPerSec / 1_000).toFixed(1)} KB/s`;
+  return `${bytesPerSec} B/s`;
+}
+
+export function lineLabel(v: boolean | null): string {
+  if (v === true) return "HIGH";
+  if (v === false) return "LOW";
+  return "—";
+}
+
+export function buildTimestampFilename(prefix: string, ext: string): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+  return `${prefix}-${stamp}.${ext}`;
+}
+
+export function computeXor8(bytes: number[]): number {
+  let acc = 0;
+  for (const b of bytes) acc ^= b;
+  return acc & 0xff;
+}
+
+export function computeSum8(bytes: number[]): number {
+  let sum = 0;
+  for (const b of bytes) sum = (sum + b) & 0xff;
+  return sum;
+}
+
+export function computeCrc16Modbus(bytes: number[]): number {
+  let crc = 0xffff;
+  for (const b of bytes) {
+    crc ^= b;
+    for (let i = 0; i < 8; i++) {
+      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xa001 : crc >>> 1;
+    }
+  }
+  return crc & 0xffff;
+}
+
+export interface ByteInspection {
+  length: number;
+  utf8: string;
+  hex: string;
+  dec: string;
+  xor8: string;
+  sum8: string;
+  crc16Le: string;
+  u16Le: number | null;
+  u16Be: number | null;
+  i16Le: number | null;
+  u32Le: number | null;
+  u32Be: number | null;
+  f32Le: number | null;
+  f32Be: number | null;
+}
+
+export function inspectBytes(bytes: number[]): ByteInspection {
+  const arr = new Uint8Array(bytes);
+  const view = new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
+  const crc = computeCrc16Modbus(bytes);
+  const crcLo = (crc & 0xff).toString(16).toUpperCase().padStart(2, "0");
+  const crcHi = ((crc >>> 8) & 0xff).toString(16).toUpperCase().padStart(2, "0");
+
+  return {
+    length: bytes.length,
+    utf8: formatPacketText(bytes, "T"),
+    hex: formatPacketText(bytes, "H"),
+    dec: formatPacketText(bytes, "D"),
+    xor8: `0x${computeXor8(bytes).toString(16).toUpperCase().padStart(2, "0")}`,
+    sum8: `0x${computeSum8(bytes).toString(16).toUpperCase().padStart(2, "0")}`,
+    crc16Le: `${crcLo} ${crcHi} (0x${crc.toString(16).toUpperCase().padStart(4, "0")})`,
+    u16Le: bytes.length >= 2 ? view.getUint16(0, true) : null,
+    u16Be: bytes.length >= 2 ? view.getUint16(0, false) : null,
+    i16Le: bytes.length >= 2 ? view.getInt16(0, true) : null,
+    u32Le: bytes.length >= 4 ? view.getUint32(0, true) : null,
+    u32Be: bytes.length >= 4 ? view.getUint32(0, false) : null,
+    f32Le: bytes.length >= 4 ? view.getFloat32(0, true) : null,
+    f32Be: bytes.length >= 4 ? view.getFloat32(0, false) : null,
+  };
+}

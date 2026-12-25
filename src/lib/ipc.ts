@@ -1,0 +1,164 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import type {
+  ChecksumMode,
+  CommandPreset,
+  DataMode,
+  FlowMode,
+  ParityMode,
+  PortInfo,
+  SessionBatch,
+  Settings,
+} from "../types/serial";
+
+export async function listPorts(): Promise<PortInfo[]> {
+  return invoke<PortInfo[]>("list_ports");
+}
+
+export async function loadSettings(): Promise<Settings> {
+  return invoke<Settings>("load_settings");
+}
+
+export async function saveSettings(settings: Settings): Promise<void> {
+  return invoke<void>("save_settings", { settings });
+}
+
+export async function loadCommands(): Promise<CommandPreset[]> {
+  return invoke<CommandPreset[]>("load_commands");
+}
+
+export async function saveCommands(commands: CommandPreset[]): Promise<void> {
+  return invoke<void>("save_commands", { commands });
+}
+
+export async function connectSession(
+  sessionId: string,
+  config: {
+    port: string;
+    baud: number;
+    bits: number;
+    stop: number;
+    parity: ParityMode;
+    flow: FlowMode;
+  },
+  onBatch: (batch: SessionBatch) => void
+): Promise<void> {
+  const channel = new Channel<SessionBatch>();
+  channel.onmessage = onBatch;
+  return invoke<void>("connect_session", {
+    sessionId,
+    config,
+    onEvent: channel,
+  });
+}
+
+export async function disconnectSession(sessionId: string): Promise<void> {
+  return invoke<void>("disconnect_session", { sessionId });
+}
+
+export async function closeSessionBackend(sessionId: string): Promise<void> {
+  return invoke<void>("close_session", { sessionId });
+}
+
+export async function previewPayload(
+  input: string,
+  mode: DataMode,
+  checksum: ChecksumMode,
+  ending: number
+): Promise<number[]> {
+  return invoke<number[]>("preview_payload", { input, mode, checksum, ending });
+}
+
+export async function sendPayload(
+  sessionId: string,
+  input: string,
+  mode: DataMode,
+  checksum: ChecksumMode,
+  ending: number
+): Promise<number> {
+  return invoke<number>("send_payload", {
+    sessionId,
+    input,
+    mode,
+    checksum,
+    ending,
+  });
+}
+
+export async function setModemLine(
+  sessionId: string,
+  line: "DTR" | "RTS",
+  enabled: boolean
+): Promise<void> {
+  return invoke<void>("set_modem_line", { sessionId, line, enabled });
+}
+
+export async function sendFile(sessionId: string, path: string): Promise<void> {
+  return invoke<void>("send_file", { sessionId, path });
+}
+
+export async function cancelFile(sessionId: string): Promise<void> {
+  return invoke<void>("cancel_file", { sessionId });
+}
+
+export async function startCapture(sessionId: string, path: string): Promise<void> {
+  return invoke<void>("start_capture", { sessionId, path });
+}
+
+export async function stopCapture(sessionId: string): Promise<void> {
+  return invoke<void>("stop_capture", { sessionId });
+}
+
+export async function clearSessionLog(sessionId: string): Promise<void> {
+  return invoke<void>("clear_session_log", { sessionId });
+}
+
+export async function loadTextFile(path: string): Promise<string> {
+  return invoke<string>("load_text_file", { path });
+}
+
+export async function getLogSnapshot(
+  sessionId: string,
+  mode: DataMode,
+  showTime: boolean
+): Promise<string> {
+  return invoke<string>("get_log_snapshot", { sessionId, mode, showTime });
+}
+
+export async function exportLog(
+  sessionId: string,
+  path: string,
+  mode: DataMode,
+  showTime: boolean,
+  rxOnly: boolean,
+  rawBinary: boolean
+): Promise<number> {
+  return invoke<number>("export_log", {
+    sessionId,
+    path,
+    mode,
+    showTime,
+    rxOnly,
+    rawBinary,
+  });
+}
+
+export async function pickOpenFile(title: string): Promise<string | null> {
+  const result = await openDialog({
+    title,
+    multiple: false,
+    directory: false,
+  });
+  return typeof result === "string" ? result : null;
+}
+
+export async function pickSaveFile(
+  title: string,
+  defaultPath: string
+): Promise<string | null> {
+  const result = await saveDialog({
+    title,
+    defaultPath,
+  });
+  return typeof result === "string" ? result : null;
+}

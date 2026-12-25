@@ -1,6 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::{env, fs, io, path::PathBuf};
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     pub port: String,
     pub baud: String,
@@ -21,7 +22,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            port: "模拟回环".into(),
+            port: String::new(),
             baud: "115200".into(),
             bits: "8".into(),
             stop: "1".into(),
@@ -39,10 +40,21 @@ impl Default for Settings {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CommandPreset {
+    pub id: String,
+    pub group: String,
+    pub name: String,
+    pub payload: String,
+    pub mode: char,
+    pub checksum: char,
+    pub ending: usize,
+}
+
 impl Settings {
     pub fn load() -> Self {
         let mut settings = Self::default();
-        let Some(path) = path() else {
+        let Some(path) = settings_path() else {
             return settings;
         };
         let Ok(contents) = fs::read_to_string(path) else {
@@ -63,7 +75,7 @@ impl Settings {
                 continue;
             }
             match key {
-                "port" if !value.is_empty() => settings.port = value.into(),
+                "port" if !value.is_empty() && value != "模拟回环" => settings.port = value.into(),
                 "baud" if value.parse::<u32>().is_ok_and(|n| n > 0) => settings.baud = value.into(),
                 "bits" if matches!(value, "5" | "6" | "7" | "8") => settings.bits = value.into(),
                 "stop" if matches!(value, "1" | "2") => settings.stop = value.into(),
@@ -99,7 +111,7 @@ impl Settings {
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let path = path()
+        let path = settings_path()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
         let parent = path.parent().expect("settings path has a parent");
         fs::create_dir_all(parent)?;
@@ -125,6 +137,57 @@ impl Settings {
         }
         fs::write(path, contents)
     }
+}
+
+pub fn load_commands() -> Vec<CommandPreset> {
+    let Some(path) = commands_path() else {
+        return default_commands();
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return default_commands();
+    };
+    serde_json::from_str(&contents).unwrap_or_else(|_| default_commands())
+}
+
+pub fn save_commands(commands: &[CommandPreset]) -> io::Result<()> {
+    let path = commands_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
+    let parent = path.parent().expect("commands path has a parent");
+    fs::create_dir_all(parent)?;
+    let data = serde_json::to_string_pretty(commands).map_err(io::Error::other)?;
+    fs::write(path, data)
+}
+
+fn default_commands() -> Vec<CommandPreset> {
+    vec![
+        CommandPreset {
+            id: "cmd-at-ping".into(),
+            group: "AT 调试".into(),
+            name: "AT 握手测试".into(),
+            payload: "AT".into(),
+            mode: 'T',
+            checksum: 'N',
+            ending: 1,
+        },
+        CommandPreset {
+            id: "cmd-at-ver".into(),
+            group: "AT 调试".into(),
+            name: "查询固件版本".into(),
+            payload: "AT+GMR".into(),
+            mode: 'T',
+            checksum: 'N',
+            ending: 1,
+        },
+        CommandPreset {
+            id: "cmd-modbus-read".into(),
+            group: "Modbus RTU".into(),
+            name: "读保持寄存器 (0x03)".into(),
+            payload: "01 03 00 00 00 0A".into(),
+            mode: 'H',
+            checksum: 'C',
+            ending: 0,
+        },
+    ]
 }
 
 pub fn parse_interval(value: &str) -> Option<u64> {
@@ -154,6 +217,20 @@ fn decode_preset(encoded: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+fn config_dir() -> Option<PathBuf> {
+    env::var_os("APPDATA")
+        .or_else(|| env::var_os("LOCALAPPDATA"))
+        .map(|root| PathBuf::from(root).join("ComTester"))
+}
+
+fn settings_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("settings.ini"))
+}
+
+fn commands_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("commands.json"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,10 +255,4 @@ mod tests {
         assert_eq!(decode_preset("GG"), None);
         assert_eq!(decode_preset("FF"), None);
     }
-}
-
-fn path() -> Option<PathBuf> {
-    env::var_os("APPDATA")
-        .or_else(|| env::var_os("LOCALAPPDATA"))
-        .map(|root| PathBuf::from(root).join("ComTester").join("settings.ini"))
 }

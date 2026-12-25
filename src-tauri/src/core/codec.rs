@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -6,6 +7,9 @@ pub const ENDINGS: [&str; 4] = ["", "\r\n", "\n", "\r"];
 pub const LIMIT: usize = 4096;
 
 pub fn encode(input: &str, mode: char, checksum: char, ending: usize) -> Result<Vec<u8>, String> {
+    if ending >= ENDINGS.len() {
+        return Err("不支持的行结束符".into());
+    }
     let mut data = match mode {
         'H' => {
             let digits: String = input.chars().filter(|c| !c.is_whitespace()).collect();
@@ -41,7 +45,7 @@ pub fn encode(input: &str, mode: char, checksum: char, ending: usize) -> Result<
         return Err("请输入发送内容".into());
     }
     match checksum {
-        'X' => data.push(data.iter().fold(0, |checksum, byte| checksum ^ *byte)),
+        'X' => data.push(data.iter().fold(0, |acc, byte| acc ^ *byte)),
         'S' => data.push(data.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte))),
         'C' => {
             let crc = data.iter().fold(0xFFFFu16, |mut crc, byte| {
@@ -67,7 +71,9 @@ pub fn encode(input: &str, mode: char, checksum: char, ending: usize) -> Result<
     }
 }
 
+#[derive(Clone, Debug, Serialize)]
 pub struct Packet {
+    pub id: u64,
     pub time: String,
     pub tx: bool,
     pub bytes: Vec<u8>,
@@ -96,6 +102,7 @@ impl Packet {
                 .replace('\0', "\\0"),
         }
     }
+
     pub fn direction(&self) -> &'static str {
         if self.tx { "TX" } else { "RX" }
     }
@@ -106,15 +113,15 @@ pub type Rows = VecDeque<Arc<Packet>>;
 #[derive(Default)]
 pub struct Log {
     pub rows: Rows,
-    pub frozen: Option<Rows>,
     pub rx: u64,
     pub tx: u64,
     pub lost: u64,
     pub expired: u64,
+    next_id: u64,
 }
 
 impl Log {
-    pub fn push(&mut self, time: String, tx: bool, bytes: Vec<u8>) {
+    pub fn push(&mut self, time: String, tx: bool, bytes: Vec<u8>) -> Arc<Packet> {
         let count = bytes.len() as u64;
         if tx {
             self.tx += count;
@@ -125,14 +132,28 @@ impl Log {
             self.rows.pop_front();
             self.expired += 1;
         }
-        self.rows.push_back(Arc::new(Packet { time, tx, bytes }));
+        self.next_id += 1;
+        let packet = Arc::new(Packet {
+            id: self.next_id,
+            time,
+            tx,
+            bytes,
+        });
+        self.rows.push_back(packet.clone());
+        packet
     }
-    pub fn visible(&self) -> &Rows {
-        self.frozen.as_ref().unwrap_or(&self.rows)
+
+    pub fn clear(&mut self) {
+        self.rows.clear();
+        self.rx = 0;
+        self.tx = 0;
+        self.lost = 0;
+        self.expired = 0;
     }
+
     pub fn snapshot(&self, mode: char, show_time: bool) -> String {
         let mut out = String::new();
-        for packet in self.visible() {
+        for packet in &self.rows {
             if show_time {
                 writeln!(
                     out,
@@ -148,6 +169,7 @@ impl Log {
         }
         out
     }
+
     pub fn received_snapshot(&self, mode: char, show_time: bool) -> String {
         let mut out = String::new();
         for packet in &self.rows {
@@ -161,6 +183,7 @@ impl Log {
         }
         out
     }
+
     pub fn received_bytes(&self) -> Vec<u8> {
         self.rows
             .iter()
@@ -173,12 +196,14 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn wire_bytes() {
         assert_eq!(encode("00 fF 0a", 'H', 'N', 0).unwrap(), [0, 255, 10]);
         assert_eq!(encode("你好", 'T', 'N', 1).unwrap(), "你好\r\n".as_bytes());
         assert_eq!(encode("0, 13 255", 'D', 'N', 0).unwrap(), [0, 13, 255]);
         let packet = Packet {
+            id: 1,
             time: "now".into(),
             tx: false,
             bytes: vec![0, 13, 255],
@@ -191,6 +216,7 @@ mod tests {
             assert!(encode(bad, 'D', 'N', 0).is_err());
         }
     }
+
     #[test]
     fn checksums_cover_modbus_vectors_and_packet_order() {
         let request = [0x01, 0x03, 0x00, 0x00, 0x00, 0x0A];
@@ -248,17 +274,13 @@ mod tests {
     }
 
     #[test]
-    fn freeze_does_not_stop_capture() {
+    fn ring_buffer_caps_at_limit() {
         let mut log = Log::default();
-        log.push("now".into(), true, vec![0, 255]);
-        log.frozen = Some(log.rows.clone());
-        for _ in 0..LIMIT {
+        for _ in 0..=LIMIT {
             log.push("next".into(), false, vec![65]);
         }
-        assert_eq!(log.snapshot('H', true), "now  TX  00 FF\n");
-        assert_eq!((log.rx, log.tx, log.expired), (LIMIT as u64, 2, 1));
-        log.frozen = None;
-        assert_eq!(log.visible().len(), LIMIT);
-        assert_eq!(log.visible()[0].text('T'), "A");
+        assert_eq!(log.rows.len(), LIMIT);
+        assert_eq!(log.expired, 1);
+        assert_eq!(log.rx, (LIMIT + 1) as u64);
     }
 }
