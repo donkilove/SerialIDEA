@@ -86,6 +86,9 @@ function createSession(
     intervalMs: settings.interval_ms || 500,
     intervalInput: String(settings.interval_ms || 500),
     input: "",
+    sendHistory: [],
+    historyIndex: -1,
+    historyDraft: "",
     searchQuery: "",
     searchOpen: false,
     fileSending: false,
@@ -160,7 +163,12 @@ export interface WorkbenchStore {
   toggleConnect: (sessionId: string) => Promise<void>;
   setLine: (sessionId: string, line: "DTR" | "RTS", enabled: boolean) => Promise<void>;
   setFraming: (sessionId: string, mode: FrameMode, timeoutMs: number) => Promise<void>;
-  send: (sessionId: string, overridePayload?: { input: string; mode: DataMode; checksum: ChecksumMode; ending: number }) => Promise<boolean>;
+  send: (
+    sessionId: string,
+    overridePayload?: { input: string; mode: DataMode; checksum: ChecksumMode; ending: number },
+    options?: { recordHistory?: boolean }
+  ) => Promise<boolean>;
+  navigateHistory: (sessionId: string, direction: "prev" | "next") => void;
   toggleAutoSend: (sessionId: string) => Promise<void>;
   clearLog: (sessionId: string) => Promise<void>;
   toggleFreeze: (sessionId: string) => void;
@@ -173,7 +181,7 @@ export interface WorkbenchStore {
 
   // Quick slots (8 legacy-compatible presets) & Command Library
   saveQuickSlot: (sessionId: string, slot: number) => Promise<void>;
-  loadQuickSlot: (sessionId: string, slot: number) => void;
+  loadQuickSlot: (sessionId: string, slot: number, sendNow?: boolean) => Promise<void>;
   addCommandPreset: (preset: Omit<CommandPreset, "id">) => Promise<void>;
   deleteCommandPreset: (id: string) => Promise<void>;
   applyCommandPreset: (sessionId: string, preset: CommandPreset, sendNow: boolean) => Promise<void>;
@@ -530,7 +538,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       }
     },
 
-    send: async (sessionId, overridePayload) => {
+    send: async (sessionId, overridePayload, options) => {
       const session = get().sessions.find((s) => s.id === sessionId);
       if (!session) return false;
       if (session.fileSending) {
@@ -557,13 +565,62 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           payload.checksum,
           payload.ending
         );
-        if (session.error) {
+        const shouldRecord = options?.recordHistory ?? true;
+        if (shouldRecord && payload.input.length > 0) {
+          const deduped = [
+            payload.input,
+            ...session.sendHistory.filter((item) => item !== payload.input),
+          ].slice(0, 50);
+          get().updateSession(sessionId, {
+            sendHistory: deduped,
+            historyIndex: -1,
+            historyDraft: "",
+            error: null,
+          });
+        } else if (session.error) {
           get().updateSession(sessionId, { error: null });
         }
         return true;
       } catch (err) {
         get().updateSession(sessionId, { error: String(err) });
         return false;
+      }
+    },
+
+    navigateHistory: (sessionId, direction) => {
+      const session = get().sessions.find((s) => s.id === sessionId);
+      if (!session || session.sendHistory.length === 0) return;
+
+      if (direction === "prev") {
+        const nextIndex = Math.min(
+          session.sendHistory.length - 1,
+          session.historyIndex + 1
+        );
+        if (nextIndex === session.historyIndex) return;
+        const draft =
+          session.historyIndex === -1 ? session.input : session.historyDraft;
+        get().updateSession(sessionId, {
+          input: session.sendHistory[nextIndex],
+          historyIndex: nextIndex,
+          historyDraft: draft,
+          error: null,
+        });
+      } else {
+        if (session.historyIndex === -1) return;
+        const nextIndex = session.historyIndex - 1;
+        if (nextIndex < 0) {
+          get().updateSession(sessionId, {
+            input: session.historyDraft,
+            historyIndex: -1,
+            error: null,
+          });
+        } else {
+          get().updateSession(sessionId, {
+            input: session.sendHistory[nextIndex],
+            historyIndex: nextIndex,
+            error: null,
+          });
+        }
       }
     },
 
@@ -617,7 +674,9 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           stopAutoSendTimer(sessionId);
           return;
         }
-        const ok = await get().send(sessionId);
+        const ok = await get().send(sessionId, undefined, {
+          recordHistory: false,
+        });
         if (!ok) {
           stopAutoSendTimer(sessionId);
           get().updateSession(sessionId, { autoSend: false });
@@ -799,14 +858,31 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       get().showToast(`已保存到槽位 #${slot + 1}`, "success");
     },
 
-    loadQuickSlot: (sessionId, slot) => {
+    loadQuickSlot: async (sessionId, slot, sendNow = false) => {
       const value = get().settings.presets[slot];
       if (!value) {
         get().updateSession(sessionId, { error: `槽位 #${slot + 1} 为空` });
         return;
       }
-      get().updateSession(sessionId, { input: value, error: null });
+      get().updateSession(sessionId, {
+        input: value,
+        historyIndex: -1,
+        error: null,
+      });
       set({ composerOpen: true });
+      if (sendNow) {
+        const cur = get().sessions.find((s) => s.id === sessionId);
+        if (cur) {
+          await get().send(sessionId, {
+            input: value,
+            mode: cur.sendMode,
+            checksum: cur.checksum,
+            ending: cur.ending,
+          });
+        }
+      } else {
+        get().showToast(`已载入槽位 #${slot + 1}`, "info");
+      }
     },
 
     addCommandPreset: async (preset) => {

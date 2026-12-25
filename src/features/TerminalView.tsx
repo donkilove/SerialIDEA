@@ -361,6 +361,7 @@ export function TerminalView() {
               <HintRow label="打开快捷命令面板" shortcut="Ctrl+K" />
               <HintRow label="终端日志过滤" shortcut="Ctrl+F" />
               <HintRow label="新建串口会话标签" shortcut="Ctrl+T" />
+              <HintRow label="载入 / 直发槽位 1–8" shortcut="Ctrl+(Shift)+1..8" />
               <HintRow label="切换串口 / 指令 / 传输面板" shortcut="Alt+1 / 2 / 3" />
             </div>
           </div>

@@ -30,6 +30,7 @@ export function ComposerPanel({ height }: { height: number }) {
   const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
   const updateSession = useWorkbenchStore((s) => s.updateSession);
   const send = useWorkbenchStore((s) => s.send);
+  const navigateHistory = useWorkbenchStore((s) => s.navigateHistory);
   const toggleAutoSend = useWorkbenchStore((s) => s.toggleAutoSend);
   const loadTextIntoComposer = useWorkbenchStore((s) => s.loadTextIntoComposer);
   const startFileSend = useWorkbenchStore((s) => s.startFileSend);
@@ -234,12 +235,37 @@ export function ComposerPanel({ height }: { height: number }) {
           <textarea
             value={session.input}
             onChange={(e) =>
-              updateSession(session.id, { input: e.target.value, error: null })
+              updateSession(session.id, {
+                input: e.target.value,
+                historyIndex: -1,
+                error: null,
+              })
             }
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 void send(session.id);
+                return;
+              }
+              if (e.key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+                const el = e.currentTarget;
+                const beforeCursor = el.value.slice(0, el.selectionStart);
+                if (!beforeCursor.includes("\n")) {
+                  e.preventDefault();
+                  navigateHistory(session.id, "prev");
+                }
+              } else if (
+                e.key === "ArrowDown" &&
+                !e.shiftKey &&
+                !e.ctrlKey &&
+                !e.altKey
+              ) {
+                const el = e.currentTarget;
+                const afterCursor = el.value.slice(el.selectionEnd);
+                if (!afterCursor.includes("\n")) {
+                  e.preventDefault();
+                  navigateHistory(session.id, "next");
+                }
               }
             }}
             placeholder={
@@ -269,7 +295,12 @@ export function ComposerPanel({ height }: { height: number }) {
                 校验位于负载与行结束符之间 · CRC-16 低字节在前
               </span>
             )}
-            <span className="text-[#9aa1ae] shrink-0">Enter 发送 · Shift+Enter 换行</span>
+            <span className="text-[#9aa1ae] shrink-0">
+              {session.sendHistory.length > 0
+                ? `↑↓ 历史 (${session.sendHistory.length}) · `
+                : "↑↓ 历史 · "}
+              Enter 发送 · Shift+Enter 换行
+            </span>
           </div>
         </div>
 

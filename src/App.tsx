@@ -71,6 +71,15 @@ export default function App() {
         void store.toggleConnect(store.activeSessionId);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const digitMatch = /^Digit([1-8])$/.exec(e.code);
+        if (digitMatch) {
+          e.preventDefault();
+          const slot = Number(digitMatch[1]) - 1;
+          void store.loadQuickSlot(store.activeSessionId, slot, e.shiftKey);
+          return;
+        }
+      }
       if (e.altKey && e.key === "1") {
         e.preventDefault();
         store.toggleLeftPanel("ports");

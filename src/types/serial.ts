@@ -115,6 +115,9 @@ export interface SessionState {
   intervalMs: number;
   intervalInput: string;
   input: string;
+  sendHistory: string[];
+  historyIndex: number;
+  historyDraft: string;
   searchQuery: string;
   searchOpen: boolean;
   fileSending: boolean;

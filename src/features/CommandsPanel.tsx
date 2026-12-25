@@ -198,7 +198,7 @@ export function CommandsPanel() {
       {/* Legacy 8 Quick Slots */}
       <div className="shrink-0 p-3 border-t border-[#383c46] bg-[#202228] space-y-2">
         <div className="flex items-center justify-between text-[11.5px] text-[#aeb4c0]">
-          <span>快速槽位 (1–8)</span>
+          <span>快速槽位 (Ctrl+1..8)</span>
           <span>左键载入 · 右键保存</span>
         </div>
         <div className="grid grid-cols-4 gap-1.5">
@@ -209,8 +209,12 @@ export function CommandsPanel() {
               <button
                 key={slot}
                 type="button"
-                title={saved ? `槽位 #${slot + 1}: ${val}` : `空槽位 #${slot + 1}（右键保存）`}
-                onClick={() => loadQuickSlot(session.id, slot)}
+                title={
+                  saved
+                    ? `槽位 #${slot + 1} (Ctrl+${slot + 1} 载入 / Ctrl+Shift+${slot + 1} 直发): ${val}`
+                    : `空槽位 #${slot + 1}（右键保存当前发送框内容）`
+                }
+                onClick={() => void loadQuickSlot(session.id, slot, false)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   void saveQuickSlot(session.id, slot);
