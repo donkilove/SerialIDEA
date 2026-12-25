@@ -67,6 +67,8 @@ struct AppState {
     auto_send: bool,
     interval_ms: u64,
     last_auto_send: std::time::Instant,
+    file_sending: bool,
+    file_progress: Option<(u64, u64)>,
     error: Option<String>,
     opened_at: Option<std::time::Instant>,
     byte_time: std::time::Instant,
@@ -133,6 +135,8 @@ impl AppState {
             self.connected = false;
             self.opening = false;
             self.auto_send = false;
+            self.file_sending = false;
+            self.file_progress = None;
             self.opened_at = None;
             self.error = None;
             cx.notify();
@@ -204,6 +208,57 @@ impl AppState {
         cx.notify();
     }
 
+    fn choose_file(&mut self, cx: &mut Context<Self>) {
+        if !self.connected || self.file_sending {
+            return;
+        }
+        let dialog = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择要发送的文件".into()),
+        });
+        let app = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let result = dialog.await;
+            let _ = app.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) => {
+                    if let Some(path) = paths.into_iter().next() {
+                        if let Some(link) = this.link.as_ref().filter(|_| this.connected) {
+                            match link.send_file(path) {
+                                Ok(()) => {
+                                    this.file_sending = true;
+                                    this.auto_send = false;
+                                    this.file_progress = Some((0, 0));
+                                    this.error = None;
+                                }
+                                Err(error) => this.error = Some(error),
+                            }
+                        }
+                    }
+                    cx.notify();
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => {
+                    this.error = Some(format!("打开文件选择器失败：{error}"));
+                    cx.notify();
+                }
+                Err(error) => {
+                    this.error = Some(format!("文件选择器已关闭：{error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn cancel_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(link) = self.link.as_ref() {
+            link.cancel_file();
+        }
+        cx.notify();
+    }
+
     fn save_received(&mut self, raw: bool, cx: &mut Context<Self>) {
         let (contents, extension) = if raw {
             (self.log.received_bytes(), "bin")
@@ -260,6 +315,9 @@ impl AppState {
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
+        if self.file_sending {
+            return;
+        }
         let value = self.input.read(cx).value().to_string();
         let bytes = match data::encode(&value, self.hex_send, self.ending) {
             Ok(v) => v,
@@ -1048,6 +1106,21 @@ impl AppState {
                                 "定时发送"
                             }),
                     )
+                    .child(self.action(
+                        if self.file_sending {
+                            "停止文件"
+                        } else {
+                            "发送文件"
+                        },
+                        cx,
+                        |this, cx| {
+                            if this.file_sending {
+                                this.cancel_file(cx);
+                            } else {
+                                this.choose_file(cx);
+                            }
+                        },
+                    ))
                     .child(div().flex_1())
                     .child(
                         Button::new("send")
@@ -1057,6 +1130,19 @@ impl AppState {
                             .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     ),
             )
+            .child(if let Some((sent, total)) = self.file_progress {
+                div()
+                    .mt(px(6.))
+                    .text_size(px(9.))
+                    .text_color(color(BLUE))
+                    .child(if total == 0 {
+                        "正在发送空文件".into()
+                    } else {
+                        format!("文件发送 {sent} / {total} 字节")
+                    })
+            } else {
+                div()
+            })
             .child(
                 div()
                     .flex()
@@ -1232,6 +1318,8 @@ fn main() {
                         auto_send: false,
                         interval_ms: prefs.interval_ms,
                         last_auto_send: std::time::Instant::now(),
+                        file_sending: false,
+                        file_progress: None,
                         error: None,
                         opened_at: None,
                         byte_time: std::time::Instant::now(),
@@ -1281,11 +1369,30 @@ fn main() {
                                                     this.lines = lines;
                                                     should_notify = true;
                                                 }
+                                                Ok(link::Event::FileProgress { sent, total }) => {
+                                                    this.file_progress = Some((sent, total));
+                                                    should_notify = true;
+                                                }
+                                                Ok(link::Event::FileFinished {
+                                                    cancelled,
+                                                    error,
+                                                }) => {
+                                                    this.file_sending = false;
+                                                    this.file_progress = None;
+                                                    if cancelled {
+                                                        this.error = Some("文件发送已停止".into());
+                                                    } else if let Some(error) = error {
+                                                        this.error = Some(error);
+                                                    }
+                                                    should_notify = true;
+                                                }
                                                 Ok(link::Event::Error(e)) => {
                                                     this.link = None;
                                                     this.connected = false;
                                                     this.opening = false;
                                                     this.auto_send = false;
+                                                    this.file_sending = false;
+                                                    this.file_progress = None;
                                                     this.opened_at = None;
                                                     this.error = Some(e);
                                                     should_notify = true;
