@@ -11,9 +11,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { formatPacketText } from "../lib/format";
+import { formatAsciiPreview, formatPacketText } from "../lib/format";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
-import type { DataMode } from "../types/serial";
+import type { ViewMode } from "../types/serial";
 
 export function TerminalView() {
   const sessions = useWorkbenchStore((s) => s.sessions);
@@ -75,8 +75,9 @@ export function TerminalView() {
               [
                 ["文本", "T"],
                 ["HEX", "H"],
+                ["HEX+ASCII", "S"],
                 ["DEC", "D"],
-              ] as [string, DataMode][]
+              ] as [string, ViewMode][]
             ).map(([label, mode]) => (
               <button
                 key={mode}
@@ -374,11 +375,15 @@ export function TerminalView() {
             {virtualizer.getVirtualItems().map((vRow) => {
               const pkt = rows[vRow.index];
               const selected = pkt.id === session.selectedPacketId;
-              const body = formatPacketText(
-                pkt.bytes,
-                session.viewMode,
-                session.textEncoding
-              );
+              const isSplit = session.viewMode === "S";
+              const body = isSplit
+                ? formatPacketText(pkt.bytes, "H")
+                : formatPacketText(
+                    pkt.bytes,
+                    session.viewMode,
+                    session.textEncoding
+                  );
+              const ascii = isSplit ? formatAsciiPreview(pkt.bytes) : null;
               return (
                 <div
                   key={pkt.id}
@@ -416,11 +421,21 @@ export function TerminalView() {
                   </span>
                   <span
                     className={`min-w-0 truncate select-text ${
-                      pkt.tx ? "text-[#f7dfc0]" : "text-[#f2f4f8]"
-                    }`}
+                      isSplit ? "flex-1" : ""
+                    } ${pkt.tx ? "text-[#f7dfc0]" : "text-[#f2f4f8]"}`}
                   >
                     {body}
                   </span>
+                  {isSplit && ascii !== null && (
+                    <span
+                      className={`w-[210px] shrink-0 pl-3 border-l border-[#383c46] truncate select-text text-[13px] ${
+                        pkt.tx ? "text-[#e5c294]" : "text-[#9fd0ff]"
+                      }`}
+                      title={ascii}
+                    >
+                      {ascii}
+                    </span>
+                  )}
                   <span className="ml-auto text-[11.5px] text-[#8e95a3] shrink-0">
                     {pkt.bytes.length} B
                   </span>

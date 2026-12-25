@@ -4,7 +4,7 @@ import { useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const ENDINGS = ["无", "CRLF", "LF", "CR"] as const;
 const FLOW_LABEL = { N: "无流控", H: "RTS/CTS", S: "XON/XOFF" } as const;
-const VIEW_LABEL = { T: "UTF-8", H: "HEX", D: "DEC" } as const;
+const VIEW_LABEL = { T: "UTF-8", H: "HEX", S: "HEX+ASCII", D: "DEC" } as const;
 
 export function StatusBar() {
   const sessions = useWorkbenchStore((s) => s.sessions);

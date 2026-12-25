@@ -90,6 +90,20 @@ impl Packet {
                 s.pop();
                 s
             }
+            'S' => {
+                let mut hex = String::with_capacity(self.bytes.len() * 3);
+                let mut ascii = String::with_capacity(self.bytes.len());
+                for &byte in &self.bytes {
+                    write!(hex, "{byte:02X} ").unwrap();
+                    ascii.push(if (0x20..=0x7E).contains(&byte) {
+                        byte as char
+                    } else {
+                        '.'
+                    });
+                }
+                hex.pop();
+                format!("{hex}  |  {ascii}")
+            }
             'D' => self
                 .bytes
                 .iter()
@@ -255,6 +269,13 @@ mod tests {
         assert_eq!(log.snapshot('T', true), "one  TX  A\ntwo  RX  B\n");
         assert_eq!(log.snapshot('T', false), "TX  A\nRX  B\n");
         assert_eq!(log.snapshot('H', false), "TX  41\nRX  42\n");
+        let split_pkt = Packet {
+            id: 3,
+            time: "t".into(),
+            tx: false,
+            bytes: vec![0x41, 0x54, 0x0D, 0x0A],
+        };
+        assert_eq!(split_pkt.text('S'), "41 54 0D 0A  |  AT..");
     }
 
     #[test]

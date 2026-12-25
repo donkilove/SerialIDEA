@@ -10,6 +10,7 @@ import type {
   PortInfo,
   SessionBatch,
   Settings,
+  ViewMode,
 } from "../types/serial";
 
 export async function listPorts(): Promise<PortInfo[]> {
@@ -138,7 +139,7 @@ export async function saveTextFile(
 
 export async function getLogSnapshot(
   sessionId: string,
-  mode: DataMode,
+  mode: ViewMode,
   showTime: boolean
 ): Promise<string> {
   return invoke<string>("get_log_snapshot", { sessionId, mode, showTime });
@@ -147,7 +148,7 @@ export async function getLogSnapshot(
 export async function exportLog(
   sessionId: string,
   path: string,
-  mode: DataMode,
+  mode: ViewMode,
   showTime: boolean,
   rxOnly: boolean,
   rawBinary: boolean

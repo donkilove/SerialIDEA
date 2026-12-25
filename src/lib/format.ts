@@ -1,4 +1,4 @@
-import type { DataMode, TextEncoding } from "../types/serial";
+import type { TextEncoding, ViewMode } from "../types/serial";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 let gb18030Decoder: TextDecoder | null = null;
@@ -23,9 +23,18 @@ export function decodeBytes(bytes: number[], encoding: TextEncoding): string {
     .replace(/\0/g, "\\0");
 }
 
+export function formatAsciiPreview(bytes: number[]): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    out += b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".";
+  }
+  return out;
+}
+
 export function formatPacketText(
   bytes: number[],
-  mode: DataMode,
+  mode: ViewMode,
   encoding: TextEncoding = "utf-8"
 ): string {
   if (mode === "H") {
@@ -35,6 +44,9 @@ export function formatPacketText(
       out += bytes[i].toString(16).toUpperCase().padStart(2, "0");
     }
     return out;
+  }
+  if (mode === "S") {
+    return `${formatPacketText(bytes, "H")}  |  ${formatAsciiPreview(bytes)}`;
   }
   if (mode === "D") {
     return bytes.join(" ");

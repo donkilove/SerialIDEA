@@ -102,7 +102,7 @@ impl Settings {
                 "checksum" if matches!(value, "N" | "X" | "S" | "C") => {
                     settings.checksum = value.chars().next().unwrap()
                 }
-                "view_mode" if matches!(value, "T" | "H" | "D") => {
+                "view_mode" if matches!(value, "T" | "H" | "S" | "D") => {
                     settings.view_mode = value.chars().next().unwrap()
                 }
                 "text_encoding" if matches!(value, "utf-8" | "gb18030") => {
