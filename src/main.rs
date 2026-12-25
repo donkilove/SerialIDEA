@@ -457,6 +457,8 @@ impl AppState {
     fn toggle_auto_send(&mut self, cx: &mut Context<Self>) {
         if self.auto_send {
             self.auto_send = false;
+        } else if self.file_sending {
+            self.error = Some("文件发送进行中，请等待完成或先停止文件发送".into());
         } else if self.connected {
             let interval_text = self.interval_input.read(cx).value().to_string();
             let Some(interval_ms) = settings::parse_interval(&interval_text) else {
@@ -487,6 +489,8 @@ impl AppState {
 
     fn send(&mut self, cx: &mut Context<Self>) {
         if self.file_sending {
+            self.error = Some("文件发送进行中，请等待完成或先停止文件发送".into());
+            cx.notify();
             return;
         }
         let value = self.input.read(cx).value().to_string();
