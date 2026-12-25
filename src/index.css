@@ -2,22 +2,22 @@
 
 @layer base {
   :root {
-    --ide-canvas: #18181a;
-    --ide-island: #1e1f22;
-    --ide-surface: #25262b;
-    --ide-surface-hover: #2c2e34;
-    --ide-border: #2b2d30;
-    --ide-border-strong: #393b40;
-    --ide-text: #dfe1e5;
-    --ide-text-muted: #868a91;
-    --ide-text-dim: #6f737a;
-    --ide-accent: #3574f0;
-    --ide-accent-soft: #2e436e;
-    --ide-green: #57965c;
-    --ide-green-bright: #6aab73;
-    --ide-amber: #cf8e6d;
-    --ide-red: #f75464;
-    --ide-blue: #6b9bfa;
+    --ide-canvas: #1d1f23;
+    --ide-island: #24262c;
+    --ide-surface: #2c2f37;
+    --ide-surface-hover: #353944;
+    --ide-field: #1b1d22;
+    --ide-border: #383c46;
+    --ide-border-strong: #4b505d;
+    --ide-text: #f0f2f6;
+    --ide-text-secondary: #c5cad4;
+    --ide-text-muted: #9aa1ae;
+    --ide-accent: #4582f7;
+    --ide-accent-soft: #2f4b7c;
+    --ide-green: #5cd68d;
+    --ide-amber: #f5b971;
+    --ide-red: #ff707e;
+    --ide-blue: #7cc0ff;
     color-scheme: dark;
   }
 
@@ -36,8 +36,8 @@
     background: var(--ide-canvas);
     color: var(--ide-text);
     font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-    font-size: 12px;
-    line-height: 1.4;
+    font-size: 13px;
+    line-height: 1.45;
     overflow: hidden;
   }
 
@@ -46,19 +46,19 @@
     font-variant-ligatures: none;
   }
 
-  /* Slim JetBrains-style dark scrollbars */
+  /* Clear, subtle dark scrollbars */
   ::-webkit-scrollbar {
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(134, 138, 145, 0.25);
+    background: rgba(154, 161, 174, 0.32);
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(134, 138, 145, 0.45);
+    background: rgba(154, 161, 174, 0.55);
   }
 }

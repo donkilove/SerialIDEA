@@ -58,34 +58,34 @@ export function CommandsPanel() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#1e1f22] rounded-[8px] border border-[#2b2d30] overflow-hidden">
-      <div className="h-[34px] shrink-0 px-3 flex items-center justify-between border-b border-[#2b2d30]">
-        <span className="text-[12px] font-medium text-[#dfe1e5]">指令库与预设</span>
-        <div className="flex items-center gap-0.5">
+    <div className="h-full flex flex-col bg-[#24262c] rounded-[8px] border border-[#383c46] overflow-hidden">
+      <div className="h-[38px] shrink-0 px-3 flex items-center justify-between border-b border-[#383c46]">
+        <span className="text-[13px] font-semibold text-[#f0f2f6]">指令库与预设</span>
+        <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={() => setAdding((v) => !v)}
             title="将当前发送框内容保存为指令"
-            className="w-[22px] h-[22px] rounded flex items-center justify-center text-[#868a91] hover:bg-[#2b2d30] hover:text-[#dfe1e5] cursor-pointer"
+            className="w-[26px] h-[26px] rounded-[5px] flex items-center justify-center text-[#b4bac6] hover:bg-[#343844] hover:text-white cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" />
           </button>
           <button
             type="button"
             onClick={() => toggleLeftPanel("commands")}
             title="收起面板"
-            className="w-[22px] h-[22px] rounded flex items-center justify-center text-[#868a91] hover:bg-[#2b2d30] hover:text-[#dfe1e5] cursor-pointer"
+            className="w-[26px] h-[26px] rounded-[5px] flex items-center justify-center text-[#b4bac6] hover:bg-[#343844] hover:text-white cursor-pointer"
           >
-            <Minus className="w-3.5 h-3.5" />
+            <Minus className="w-4 h-4" />
           </button>
         </div>
       </div>
 
       {adding && (
-        <div className="p-2.5 bg-[#1b1c1f] border-b border-[#2b2d30] space-y-1.5">
-          <div className="text-[11px] text-[#868a91]">
-            保存当前输入（{MODE_TAG[session.sendMode]}）：
-            <span className="font-mono-ide text-[#dfe1e5] ml-1">
+        <div className="p-3 bg-[#202228] border-b border-[#383c46] space-y-2">
+          <div className="text-[12px] text-[#b4bac6] truncate">
+            当前输入（{MODE_TAG[session.sendMode]}）：
+            <span className="font-mono-ide text-[#f0f2f6] ml-1">
               {session.input || "(发送框为空)"}
             </span>
           </div>
@@ -94,7 +94,7 @@ export function CommandsPanel() {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="指令名称，如：读取温度"
-            className="w-full h-[26px] px-2 rounded-[5px] bg-[#18181a] border border-[#32343a] text-[12px] text-[#dfe1e5] focus:border-[#3574f0] focus:outline-none"
+            className="w-full h-[30px] px-2.5 rounded-[6px] bg-[#1b1d22] border border-[#464b58] text-[12.5px] text-[#f0f2f6] focus:border-[#5590ff] focus:outline-none"
           />
           <div className="flex gap-1.5">
             <input
@@ -102,13 +102,13 @@ export function CommandsPanel() {
               value={group}
               onChange={(e) => setGroup(e.target.value)}
               placeholder="分组名"
-              className="flex-1 min-w-0 h-[26px] px-2 rounded-[5px] bg-[#18181a] border border-[#32343a] text-[12px] text-[#dfe1e5] focus:border-[#3574f0] focus:outline-none"
+              className="flex-1 min-w-0 h-[30px] px-2.5 rounded-[6px] bg-[#1b1d22] border border-[#464b58] text-[12.5px] text-[#f0f2f6] focus:border-[#5590ff] focus:outline-none"
             />
             <button
               type="button"
               onClick={() => void handleAdd()}
               disabled={!name.trim() || !session.input.trim()}
-              className="px-2.5 h-[26px] rounded-[5px] bg-[#3574f0] text-white text-[11px] hover:bg-[#4682f5] disabled:opacity-40 cursor-pointer"
+              className="px-3 h-[30px] rounded-[6px] bg-[#4582f7] text-white text-[12.5px] font-medium hover:bg-[#5991ff] disabled:opacity-40 cursor-pointer"
             >
               保存
             </button>
@@ -117,7 +117,7 @@ export function CommandsPanel() {
       )}
 
       {/* Tree-style command library */}
-      <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1">
+      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5">
         {grouped.map(([grp, items]) => {
           const isCollapsed = !!collapsed[grp];
           return (
@@ -127,42 +127,42 @@ export function CommandsPanel() {
                 onClick={() =>
                   setCollapsed((c) => ({ ...c, [grp]: !c[grp] }))
                 }
-                className="w-full h-[25px] px-1.5 rounded-[5px] flex items-center gap-1.5 text-[12px] text-[#bcbec4] hover:bg-[#27282d] cursor-pointer"
+                className="w-full h-[30px] px-2 rounded-[6px] flex items-center gap-2 text-[13px] font-medium text-[#d4d8e1] hover:bg-[#2f333d] cursor-pointer"
               >
                 {isCollapsed ? (
-                  <ChevronRight className="w-3.5 h-3.5 text-[#868a91]" />
+                  <ChevronRight className="w-4 h-4 text-[#9aa1ae]" />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-[#868a91]" />
+                  <ChevronDown className="w-4 h-4 text-[#9aa1ae]" />
                 )}
-                <Folder className="w-3.5 h-3.5 text-[#9da0a8]" />
+                <Folder className="w-4 h-4 text-[#b4bac6]" />
                 <span className="truncate">{grp}</span>
-                <span className="ml-auto text-[10px] text-[#6f737a] font-mono-ide">
+                <span className="ml-auto text-[11.5px] text-[#9aa1ae] font-mono-ide">
                   {items.length}
                 </span>
               </button>
 
               {!isCollapsed && (
-                <div className="pl-4 mt-0.5 space-y-0.5">
+                <div className="pl-4 mt-1 space-y-1">
                   {items.map((cmd) => (
                     <div
                       key={cmd.id}
                       onClick={() => void applyCommandPreset(session.id, cmd, false)}
-                      className="group px-2 py-1.5 rounded-[5px] hover:bg-[#27282d] flex items-start gap-1.5 cursor-pointer"
+                      className="group px-2.5 py-2 rounded-[6px] hover:bg-[#2f333d] flex items-start gap-2 cursor-pointer"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[12px] text-[#dfe1e5] truncate">
+                          <span className="text-[13px] text-[#f0f2f6] truncate">
                             {cmd.name}
                           </span>
-                          <span className="px-1 rounded text-[9px] font-mono-ide bg-[#25262b] text-[#868a91] shrink-0">
+                          <span className="px-1.5 py-0.5 rounded text-[10.5px] font-mono-ide bg-[#313540] text-[#c5cad4] shrink-0">
                             {MODE_TAG[cmd.mode]}
                           </span>
                         </div>
-                        <div className="text-[10px] font-mono-ide text-[#868a91] truncate mt-0.5">
+                        <div className="text-[12px] font-mono-ide text-[#9aa1ae] truncate mt-0.5">
                           {cmd.payload}
                         </div>
                       </div>
-                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -170,9 +170,9 @@ export function CommandsPanel() {
                             void applyCommandPreset(session.id, cmd, true);
                           }}
                           title="直接发送"
-                          className="w-[20px] h-[20px] rounded flex items-center justify-center text-[#6aab73] hover:bg-[#243829] cursor-pointer"
+                          className="w-[24px] h-[24px] rounded flex items-center justify-center text-[#66e098] hover:bg-[#1f3d2b] cursor-pointer"
                         >
-                          <Play className="w-3 h-3 fill-current" />
+                          <Play className="w-3.5 h-3.5 fill-current" />
                         </button>
                         <button
                           type="button"
@@ -181,9 +181,9 @@ export function CommandsPanel() {
                             void deleteCommandPreset(cmd.id);
                           }}
                           title="删除指令"
-                          className="w-[20px] h-[20px] rounded flex items-center justify-center text-[#868a91] hover:text-[#f75464] hover:bg-[#3c2427] cursor-pointer"
+                          className="w-[24px] h-[24px] rounded flex items-center justify-center text-[#aeb4c0] hover:text-[#ff828e] hover:bg-[#4a262c] cursor-pointer"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
@@ -195,13 +195,13 @@ export function CommandsPanel() {
         })}
       </div>
 
-      {/* Legacy 8 Quick Slots for fast keyboard/mouse workflows */}
-      <div className="shrink-0 p-2.5 border-t border-[#2b2d30] bg-[#1b1c1f] space-y-1.5">
-        <div className="flex items-center justify-between text-[10px] text-[#868a91]">
+      {/* Legacy 8 Quick Slots */}
+      <div className="shrink-0 p-3 border-t border-[#383c46] bg-[#202228] space-y-2">
+        <div className="flex items-center justify-between text-[11.5px] text-[#aeb4c0]">
           <span>快速槽位 (1–8)</span>
           <span>左键载入 · 右键保存</span>
         </div>
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-4 gap-1.5">
           {Array.from({ length: 8 }, (_, slot) => {
             const val = presets[slot] || "";
             const saved = val.length > 0;
@@ -215,10 +215,10 @@ export function CommandsPanel() {
                   e.preventDefault();
                   void saveQuickSlot(session.id, slot);
                 }}
-                className={`h-[24px] rounded-[4px] font-mono-ide text-[11px] border transition-colors cursor-pointer ${
+                className={`h-[28px] rounded-[5px] font-mono-ide text-[12px] font-medium border transition-colors cursor-pointer ${
                   saved
-                    ? "bg-[#25262b] border-[#393b40] text-[#6aab73] hover:border-[#6aab73]"
-                    : "bg-[#18181a] border-[#2b2d30] text-[#6f737a] hover:text-[#dfe1e5]"
+                    ? "bg-[#2c2f37] border-[#4b505d] text-[#66e098] hover:border-[#66e098]"
+                    : "bg-[#1b1d22] border-[#383c46] text-[#9aa1ae] hover:text-white hover:border-[#4b505d]"
                 }`}
               >
                 #{slot + 1}

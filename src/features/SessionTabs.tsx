@@ -9,7 +9,7 @@ export function SessionTabs() {
   const closeSession = useWorkbenchStore((s) => s.closeSession);
 
   return (
-    <div className="h-[34px] shrink-0 flex items-center bg-[#1b1c1f] border-b border-[#2b2d30] px-1 overflow-x-auto select-none">
+    <div className="h-[38px] shrink-0 flex items-center bg-[#202228] border-b border-[#383c46] px-1 overflow-x-auto select-none">
       <div className="flex items-center h-full">
         {sessions.map((s) => {
           const active = s.id === activeSessionId;
@@ -19,28 +19,28 @@ export function SessionTabs() {
             <div
               key={s.id}
               onClick={() => setActiveSession(s.id)}
-              className={`group relative h-full px-3 flex items-center gap-2 text-[12px] cursor-pointer border-r border-[#2b2d30]/70 transition-colors ${
+              className={`group relative h-full px-3.5 flex items-center gap-2 text-[13px] cursor-pointer border-r border-[#383c46]/80 transition-colors ${
                 active
-                  ? "bg-[#1e1f22] text-[#dfe1e5]"
-                  : "text-[#868a91] hover:bg-[#232428] hover:text-[#bcbec4]"
+                  ? "bg-[#24262c] text-[#f0f2f6] font-medium"
+                  : "text-[#aeb4c0] hover:bg-[#2a2d35] hover:text-[#f0f2f6]"
               }`}
             >
               {active && (
-                <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-[#3574f0]" />
+                <span className="absolute bottom-0 left-0 right-0 h-[2.5px] bg-[#4582f7]" />
               )}
               <span
-                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                className={`w-2 h-2 rounded-full shrink-0 ${
                   connected
-                    ? "bg-[#6aab73]"
+                    ? "bg-[#5cd68d]"
                     : opening
-                      ? "bg-[#cf8e6d] animate-pulse"
-                      : "bg-[#5a5d64]"
+                      ? "bg-[#f5b971] animate-pulse"
+                      : "bg-[#7f8694]"
                 }`}
               />
-              <span className="font-mono-ide text-[12px] whitespace-nowrap">
+              <span className="font-mono-ide text-[13px] whitespace-nowrap">
                 {s.port || s.title}
               </span>
-              <span className="font-mono-ide text-[10px] text-[#6f737a] whitespace-nowrap">
+              <span className="font-mono-ide text-[11.5px] text-[#9aa1ae] whitespace-nowrap">
                 {s.baud}
               </span>
               <button
@@ -50,9 +50,9 @@ export function SessionTabs() {
                   void closeSession(s.id);
                 }}
                 title="关闭会话"
-                className="w-[16px] h-[16px] rounded flex items-center justify-center text-[#6f737a] opacity-60 group-hover:opacity-100 hover:bg-[#32343a] hover:text-white cursor-pointer"
+                className="w-[18px] h-[18px] rounded flex items-center justify-center text-[#9aa1ae] opacity-70 group-hover:opacity-100 hover:bg-[#3a3f4c] hover:text-white cursor-pointer"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           );
@@ -63,9 +63,9 @@ export function SessionTabs() {
         type="button"
         onClick={() => addSession()}
         title="新建串口会话 (Ctrl+T)"
-        className="ml-1 w-[24px] h-[24px] rounded-[5px] flex items-center justify-center text-[#868a91] hover:bg-[#2b2d30] hover:text-[#dfe1e5] cursor-pointer shrink-0"
+        className="ml-1.5 w-[26px] h-[26px] rounded-[5px] flex items-center justify-center text-[#b4bac6] hover:bg-[#343844] hover:text-white cursor-pointer shrink-0"
       >
-        <Plus className="w-3.5 h-3.5" />
+        <Plus className="w-4 h-4" />
       </button>
     </div>
   );

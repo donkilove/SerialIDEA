@@ -28,27 +28,27 @@ export function InspectorPanel() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-[#1e1f22] rounded-[8px] border border-[#2b2d30] overflow-hidden">
-      <div className="h-[34px] shrink-0 px-3 flex items-center justify-between border-b border-[#2b2d30]">
-        <span className="text-[12px] font-medium text-[#dfe1e5]">帧字节检查器</span>
+    <div className="h-full flex flex-col bg-[#24262c] rounded-[8px] border border-[#383c46] overflow-hidden">
+      <div className="h-[38px] shrink-0 px-3 flex items-center justify-between border-b border-[#383c46]">
+        <span className="text-[13px] font-semibold text-[#f0f2f6]">帧字节检查器</span>
         <button
           type="button"
           onClick={() => toggleRightPanel("inspector")}
           title="收起检查器"
-          className="w-[22px] h-[22px] rounded flex items-center justify-center text-[#868a91] hover:bg-[#2b2d30] hover:text-[#dfe1e5] cursor-pointer"
+          className="w-[26px] h-[26px] rounded-[5px] flex items-center justify-center text-[#b4bac6] hover:bg-[#343844] hover:text-white cursor-pointer"
         >
-          <Minus className="w-3.5 h-3.5" />
+          <Minus className="w-4 h-4" />
         </button>
       </div>
 
       {!packet || !info ? (
-        <div className="flex-1 flex items-center justify-center p-4 text-center text-[11px] text-[#868a91]">
+        <div className="flex-1 flex items-center justify-center p-5 text-center text-[12.5px] text-[#aeb4c0] leading-relaxed">
           点击终端里的任意一行数据帧，即可实时查看多进制、校验和与数值解码。
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto p-3 space-y-3 text-[11px]">
-          <div className="flex items-center justify-between text-[#9da0a8] font-mono-ide">
-            <span className={packet.tx ? "text-[#cf8e6d]" : "text-[#6b9bfa]"}>
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-[12.5px]">
+          <div className="flex items-center justify-between text-[#c5cad4] font-mono-ide">
+            <span className={packet.tx ? "text-[#f5b971] font-semibold" : "text-[#7cc0ff] font-semibold"}>
               {packet.tx ? "TX 发送帧" : "RX 接收帧"}
             </span>
             <span>
@@ -63,35 +63,35 @@ export function InspectorPanel() {
               ["DEC", info.dec],
             ] as const
           ).map(([label, val]) => (
-            <div key={label} className="space-y-1">
-              <div className="flex items-center justify-between text-[#868a91]">
-                <span>{label}</span>
+            <div key={label} className="space-y-1.5">
+              <div className="flex items-center justify-between text-[#b4bac6] text-[12px]">
+                <span className="font-medium">{label}</span>
                 <button
                   type="button"
                   onClick={() => copyText(label, val)}
-                  className="p-0.5 rounded hover:bg-[#2b2d30] hover:text-white cursor-pointer"
+                  className="p-1 rounded hover:bg-[#343844] hover:text-white cursor-pointer"
                   title={`复制 ${label}`}
                 >
-                  <Copy className="w-3 h-3" />
+                  <Copy className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <div className="p-2 rounded-[5px] bg-[#18181a] border border-[#2b2d30] font-mono-ide text-[11px] text-[#dfe1e5] break-all max-h-[84px] overflow-y-auto select-text">
+              <div className="p-2.5 rounded-[6px] bg-[#1b1d22] border border-[#383c46] font-mono-ide text-[12.5px] text-[#f0f2f6] break-all max-h-[96px] overflow-y-auto select-text">
                 {val}
               </div>
             </div>
           ))}
 
           {/* Checksums */}
-          <div className="pt-2 border-t border-[#2b2d30] space-y-1">
-            <div className="text-[#868a91] mb-1">校验计算</div>
+          <div className="pt-3 border-t border-[#383c46] space-y-1.5">
+            <div className="text-[12px] font-medium text-[#b4bac6] mb-1">校验计算</div>
             <Row label="XOR-8" value={info.xor8} />
             <Row label="SUM-8" value={info.sum8} />
             <Row label="CRC-16/MODBUS" value={info.crc16Le} />
           </div>
 
           {/* Numeric decoding */}
-          <div className="pt-2 border-t border-[#2b2d30] space-y-1">
-            <div className="text-[#868a91] mb-1">首字节数值解码</div>
+          <div className="pt-3 border-t border-[#383c46] space-y-1.5">
+            <div className="text-[12px] font-medium text-[#b4bac6] mb-1">首字节数值解码</div>
             <Row label="uint16 (LE / BE)" value={info.u16Le !== null ? `${info.u16Le} / ${info.u16Be}` : "—"} />
             <Row label="int16 (LE)" value={info.i16Le !== null ? String(info.i16Le) : "—"} />
             <Row label="uint32 (LE / BE)" value={info.u32Le !== null ? `${info.u32Le} / ${info.u32Be}` : "—"} />
@@ -112,9 +112,9 @@ export function InspectorPanel() {
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-2 py-0.5 font-mono-ide">
-      <span className="text-[#868a91] font-sans">{label}</span>
-      <span className="text-[#dfe1e5] select-text truncate">{value}</span>
+    <div className="flex items-center justify-between gap-2 py-0.5 font-mono-ide text-[12.5px]">
+      <span className="text-[#aeb4c0] font-sans">{label}</span>
+      <span className="text-[#f0f2f6] select-text truncate">{value}</span>
     </div>
   );
 }

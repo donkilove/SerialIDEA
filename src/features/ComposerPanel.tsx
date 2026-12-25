@@ -44,7 +44,6 @@ export function ComposerPanel({ height }: { height: number }) {
     error: string | null;
   } | null>(null);
 
-  // Live lightweight preview of encoded byte count & appended checksum/ending
   useEffect(() => {
     if (!session.input) {
       setWirePreview(null);
@@ -80,13 +79,13 @@ export function ComposerPanel({ height }: { height: number }) {
   return (
     <div
       style={{ height }}
-      className="shrink-0 flex flex-col bg-[#1b1c1f] border-t border-[#2b2d30]"
+      className="shrink-0 flex flex-col bg-[#24262c] border-t border-[#383c46]"
     >
-      {/* Compact Single-Row Control Ribbon */}
-      <div className="min-h-[34px] shrink-0 px-2.5 py-1 flex flex-wrap items-center justify-between gap-2 border-b border-[#2b2d30] select-none">
-        <div className="flex flex-wrap items-center gap-1.5">
+      {/* Control Ribbon */}
+      <div className="min-h-[38px] shrink-0 px-3 py-1 flex flex-wrap items-center justify-between gap-2 border-b border-[#383c46] select-none">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Send mode */}
-          <div className="flex items-center p-0.5 rounded-[5px] bg-[#18181a] border border-[#2b2d30]">
+          <div className="flex items-center p-0.5 rounded-[6px] bg-[#1b1d22] border border-[#383c46]">
             {(
               [
                 ["文本", "T"],
@@ -108,10 +107,10 @@ export function ComposerPanel({ height }: { height: number }) {
                     true
                   )
                 }
-                className={`h-[20px] px-2 rounded-[4px] text-[11px] transition-colors cursor-pointer ${
+                className={`h-[24px] px-2.5 rounded-[4px] text-[12px] font-medium transition-colors cursor-pointer ${
                   session.sendMode === mode
-                    ? "bg-[#2e436e] text-white"
-                    : "text-[#868a91] hover:text-[#dfe1e5]"
+                    ? "bg-[#35568f] text-white"
+                    : "text-[#aeb4c0] hover:text-white"
                 }`}
               >
                 {label}
@@ -126,10 +125,10 @@ export function ComposerPanel({ height }: { height: number }) {
             onChange={(e) =>
               updateSession(session.id, { ending: Number(e.target.value) }, true)
             }
-            className="h-[24px] px-1.5 rounded-[5px] bg-[#18181a] border border-[#2b2d30] text-[11px] font-mono-ide text-[#bcbec4] focus:border-[#3574f0] focus:outline-none cursor-pointer"
+            className="h-[28px] px-2 rounded-[6px] bg-[#1b1d22] border border-[#464b58] text-[12px] font-mono-ide text-[#e2e5ec] focus:border-[#5590ff] focus:outline-none cursor-pointer"
           >
             {ENDINGS.map((end) => (
-              <option key={end.value} value={end.value} className="bg-[#25262b]">
+              <option key={end.value} value={end.value} className="bg-[#2a2d34]">
                 结束符: {end.label}
               </option>
             ))}
@@ -146,19 +145,19 @@ export function ComposerPanel({ height }: { height: number }) {
                 true
               )
             }
-            className="h-[24px] px-1.5 rounded-[5px] bg-[#18181a] border border-[#2b2d30] text-[11px] text-[#bcbec4] focus:border-[#3574f0] focus:outline-none cursor-pointer"
+            className="h-[28px] px-2 rounded-[6px] bg-[#1b1d22] border border-[#464b58] text-[12px] text-[#e2e5ec] focus:border-[#5590ff] focus:outline-none cursor-pointer"
           >
             {CHECKSUMS.map((c) => (
-              <option key={c.value} value={c.value} className="bg-[#25262b]">
+              <option key={c.value} value={c.value} className="bg-[#2a2d34]">
                 {c.label}
               </option>
             ))}
           </select>
 
-          <div className="h-[14px] w-[1px] bg-[#2b2d30]" />
+          <div className="h-[16px] w-[1px] bg-[#383c46]" />
 
           {/* Auto-send controls */}
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <input
               type="text"
               value={session.intervalInput}
@@ -167,21 +166,21 @@ export function ComposerPanel({ height }: { height: number }) {
                 updateSession(session.id, { intervalInput: e.target.value })
               }
               title="定时发送周期 (1–3600000 ms)"
-              className="w-[58px] h-[24px] px-1.5 rounded-[5px] bg-[#18181a] border border-[#2b2d30] font-mono-ide text-[11px] text-[#dfe1e5] text-right focus:border-[#3574f0] focus:outline-none disabled:opacity-55"
+              className="w-[66px] h-[28px] px-2 rounded-[6px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[12.5px] text-[#f0f2f6] text-right focus:border-[#5590ff] focus:outline-none disabled:opacity-55"
             />
-            <span className="text-[10px] text-[#6f737a] font-mono-ide">ms</span>
+            <span className="text-[11.5px] text-[#aeb4c0] font-mono-ide">ms</span>
             <button
               type="button"
               onClick={() => void toggleAutoSend(session.id)}
               disabled={!connected && !session.autoSend}
-              className={`h-[24px] px-2 rounded-[5px] flex items-center gap-1 text-[11px] border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`h-[28px] px-2.5 rounded-[6px] flex items-center gap-1.5 text-[12px] font-medium border transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                 session.autoSend
-                  ? "bg-[#243829] border-[#32523a] text-[#6aab73]"
-                  : "bg-[#25262b] border-[#32343a] text-[#bcbec4] hover:text-white"
+                  ? "bg-[#1f3d2b] border-[#34694a] text-[#66e098]"
+                  : "bg-[#2c2f37] border-[#464b58] text-[#e2e5ec] hover:bg-[#353944] hover:text-white"
               }`}
             >
               <Repeat
-                className={`w-3 h-3 ${session.autoSend ? "animate-spin" : ""}`}
+                className={`w-3.5 h-3.5 ${session.autoSend ? "animate-spin" : ""}`}
                 style={session.autoSend ? { animationDuration: "2.5s" } : undefined}
               />
               <span>{session.autoSend ? "停止定时" : "定时"}</span>
@@ -190,12 +189,12 @@ export function ComposerPanel({ height }: { height: number }) {
         </div>
 
         {/* Right: Quick file utilities */}
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => void loadTextIntoComposer(session.id)}
             title="载入 UTF-8 文本文件到输入框"
-            className="h-[24px] px-2 rounded-[5px] flex items-center gap-1 text-[11px] text-[#9da0a8] hover:bg-[#2b2d30] hover:text-[#dfe1e5] cursor-pointer"
+            className="h-[28px] px-2.5 rounded-[5px] flex items-center gap-1.5 text-[12px] text-[#c5cad4] hover:bg-[#313540] hover:text-white cursor-pointer"
           >
             <FileCode2 className="w-3.5 h-3.5" />
             <span>载入文本</span>
@@ -204,7 +203,7 @@ export function ComposerPanel({ height }: { height: number }) {
             <button
               type="button"
               onClick={() => void cancelFileSend(session.id)}
-              className="h-[24px] px-2 rounded-[5px] flex items-center gap-1 text-[11px] bg-[#3c2427] text-[#f75464] hover:bg-[#4e2a2f] cursor-pointer"
+              className="h-[28px] px-2.5 rounded-[5px] flex items-center gap-1.5 text-[12px] bg-[#4a262c] border border-[#783d46] text-[#ff8a95] hover:bg-[#5c2f36] cursor-pointer"
             >
               <Square className="w-3 h-3 fill-current" />
               <span>
@@ -220,7 +219,7 @@ export function ComposerPanel({ height }: { height: number }) {
               disabled={!connected}
               onClick={() => void startFileSend(session.id)}
               title="按 4096 字节分块直接发送任意文件"
-              className="h-[24px] px-2 rounded-[5px] flex items-center gap-1 text-[11px] text-[#9da0a8] hover:bg-[#2b2d30] hover:text-[#dfe1e5] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              className="h-[28px] px-2.5 rounded-[5px] flex items-center gap-1.5 text-[12px] text-[#c5cad4] hover:bg-[#313540] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <FileUp className="w-3.5 h-3.5" />
               <span>发文件</span>
@@ -230,7 +229,7 @@ export function ComposerPanel({ height }: { height: number }) {
       </div>
 
       {/* Input Area + Send Button */}
-      <div className="flex-1 min-h-0 p-2.5 flex gap-2.5">
+      <div className="flex-1 min-h-0 p-3 flex gap-3">
         <div className="flex-1 min-w-0 flex flex-col">
           <textarea
             value={session.input}
@@ -251,26 +250,26 @@ export function ComposerPanel({ height }: { height: number }) {
                   : "输入 UTF-8 文本并按 Enter 发送（Shift+Enter 换行）"
             }
             spellCheck={false}
-            className="flex-1 w-full resize-none rounded-[6px] px-2.5 py-2 bg-[#18181a] border border-[#2b2d30] focus:border-[#3574f0] focus:outline-none font-mono-ide text-[12.5px] text-[#dfe1e5] placeholder:text-[#5a5d64] select-text"
+            className="flex-1 w-full resize-none rounded-[6px] px-3 py-2 bg-[#1b1d22] border border-[#464b58] focus:border-[#5590ff] focus:outline-none font-mono-ide text-[14px] text-[#f2f4f8] placeholder:text-[#7f8694] select-text"
           />
 
-          {/* Micro footer inside composer showing wire preview / validation */}
-          <div className="mt-1 flex items-center justify-between text-[10.5px] min-h-[16px]">
+          {/* Micro footer showing wire preview / validation */}
+          <div className="mt-1.5 flex items-center justify-between text-[11.5px] min-h-[18px]">
             {wirePreview?.error ? (
-              <span className="text-[#f78a94] truncate">{wirePreview.error}</span>
+              <span className="text-[#ff9aa4] truncate">{wirePreview.error}</span>
             ) : wirePreview ? (
-              <span className="text-[#868a91] font-mono-ide truncate">
+              <span className="text-[#b4bac6] font-mono-ide truncate">
                 实际帧长 {wirePreview.len} B
                 {session.checksum !== "N" || session.ending !== 0
                   ? ` · 尾部 HEX: ${wirePreview.tailHex}`
                   : ""}
               </span>
             ) : (
-              <span className="text-[#6f737a]">
+              <span className="text-[#9aa1ae]">
                 校验位于负载与行结束符之间 · CRC-16 低字节在前
               </span>
             )}
-            <span className="text-[#6f737a] shrink-0">Enter 发送</span>
+            <span className="text-[#9aa1ae] shrink-0">Enter 发送 · Shift+Enter 换行</span>
           </div>
         </div>
 
@@ -278,7 +277,7 @@ export function ComposerPanel({ height }: { height: number }) {
           type="button"
           disabled={!connected || session.fileSending}
           onClick={() => void send(session.id)}
-          className="w-[82px] self-stretch mb-[20px] rounded-[6px] bg-[#3574f0] hover:bg-[#4682f5] disabled:bg-[#25262b] disabled:text-[#6f737a] text-white font-medium text-[12px] flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
+          className="w-[88px] self-stretch mb-[24px] rounded-[6px] bg-[#4582f7] hover:bg-[#5991ff] disabled:bg-[#2c2f37] disabled:text-[#7f8694] text-white font-medium text-[13px] flex flex-col items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
         >
           <SendHorizontal className="w-4 h-4" />
           <span>发送</span>

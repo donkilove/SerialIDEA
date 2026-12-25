@@ -17,42 +17,42 @@ export function StatusBar() {
   const opening = session.status === "opening";
 
   return (
-    <footer className="h-[24px] shrink-0 bg-[#18181a] px-3 flex items-center justify-between text-[11px] text-[#868a91] select-none">
+    <footer className="h-[28px] shrink-0 bg-[#1d1f23] border-t border-[#2d3038] px-3 flex items-center justify-between text-[12px] text-[#b4bac6] select-none">
       {/* Left: Connection state & port summary */}
       <div className="flex items-center gap-2.5 min-w-0">
         <div className="flex items-center gap-1.5 shrink-0">
           <span
             className={`w-2 h-2 rounded-full ${
               connected
-                ? "bg-[#6aab73]"
+                ? "bg-[#5cd68d]"
                 : opening
-                  ? "bg-[#cf8e6d] animate-pulse"
-                  : "bg-[#5a5d64]"
+                  ? "bg-[#f5b971] animate-pulse"
+                  : "bg-[#7f8694]"
             }`}
           />
-          <span className={connected ? "text-[#dfe1e5]" : "text-[#868a91]"}>
+          <span className={connected ? "text-[#f0f2f6] font-medium" : "text-[#b4bac6]"}>
             {connected ? "已连接" : opening ? "连接中" : "未连接"}
           </span>
         </div>
 
-        <span className="text-[#393b40]">|</span>
+        <span className="text-[#4b505d]">|</span>
 
-        <span className="font-mono-ide text-[11px] truncate">
+        <span className="font-mono-ide text-[12px] text-[#c5cad4] truncate">
           {session.port
             ? `${session.port} · ${session.baud} ${session.bits}${session.parity}${session.stop} · ${FLOW_LABEL[session.flow]}`
             : "等待硬件串口"}
         </span>
 
         {session.captureActive && (
-          <span className="flex items-center gap-1 text-[#cf8e6d] shrink-0">
-            <Radio className="w-3 h-3 animate-pulse" />
+          <span className="flex items-center gap-1 text-[#f5b971] shrink-0">
+            <Radio className="w-3.5 h-3.5 animate-pulse" />
             <span>写盘中</span>
           </span>
         )}
 
         {(session.lost > 0 || session.expired > 0) && (
-          <span className="flex items-center gap-1 text-[#cf8e6d] shrink-0">
-            <AlertTriangle className="w-3 h-3" />
+          <span className="flex items-center gap-1 text-[#f5b971] shrink-0">
+            <AlertTriangle className="w-3.5 h-3.5" />
             <span>
               丢弃 {formatBytes(session.lost)} · 截断 {session.expired}
             </span>
@@ -61,12 +61,12 @@ export function StatusBar() {
 
         {toast && (
           <span
-            className={`truncate ${
+            className={`truncate font-medium ${
               toast.tone === "error"
-                ? "text-[#f75464]"
+                ? "text-[#ff828e]"
                 : toast.tone === "success"
-                  ? "text-[#6aab73]"
-                  : "text-[#6b9bfa]"
+                  ? "text-[#66e098]"
+                  : "text-[#7cc0ff]"
             }`}
           >
             · {toast.text}
@@ -75,33 +75,33 @@ export function StatusBar() {
       </div>
 
       {/* Right: Metrics & quick IDE status indicators */}
-      <div className="flex items-center gap-3 shrink-0 font-mono-ide text-[11px]">
-        <span className="text-[#6b9bfa]" title="已接收字节与实时速率">
+      <div className="flex items-center gap-3 shrink-0 font-mono-ide text-[12px]">
+        <span className="text-[#7cc0ff]" title="已接收字节与实时速率">
           ↓ {formatBytes(session.rx)}
           {connected && session.rxRate > 0 ? ` (${formatRate(session.rxRate)})` : ""}
         </span>
-        <span className="text-[#cf8e6d]" title="已发送字节与实时速率">
+        <span className="text-[#f5b971]" title="已发送字节与实时速率">
           ↑ {formatBytes(session.tx)}
           {connected && session.txRate > 0 ? ` (${formatRate(session.txRate)})` : ""}
         </span>
 
-        <span className="text-[#393b40]">|</span>
+        <span className="text-[#4b505d]">|</span>
 
         <button
           type="button"
           onClick={() =>
             updateSession(session.id, { follow: !session.follow }, true)
           }
-          className={`px-1 rounded hover:bg-[#2b2d30] cursor-pointer ${
-            session.follow ? "text-[#dfe1e5]" : "text-[#6f737a]"
+          className={`px-1.5 py-0.5 rounded hover:bg-[#313540] cursor-pointer ${
+            session.follow ? "text-[#f0f2f6]" : "text-[#8e95a3]"
           }`}
           title="切换自动滚动"
         >
           {session.follow ? "Follow" : "Manual"}
         </button>
 
-        <span className="text-[#9da0a8]">{VIEW_LABEL[session.viewMode]}</span>
-        <span className="text-[#9da0a8]">{ENDINGS[session.ending]}</span>
+        <span className="text-[#d4d8e1]">{VIEW_LABEL[session.viewMode]}</span>
+        <span className="text-[#d4d8e1]">{ENDINGS[session.ending]}</span>
       </div>
     </footer>
   );

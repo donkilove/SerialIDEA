@@ -21,10 +21,10 @@ function StripeButton({ active, title, onClick, children }: StripeButtonProps) {
       type="button"
       onClick={onClick}
       title={title}
-      className={`w-[30px] h-[30px] rounded-[6px] flex items-center justify-center transition-colors cursor-pointer ${
+      className={`w-[34px] h-[34px] rounded-[7px] flex items-center justify-center transition-colors cursor-pointer ${
         active
-          ? "bg-[#2e436e] text-[#dfe1e5]"
-          : "text-[#868a91] hover:bg-[#2b2d30] hover:text-[#dfe1e5]"
+          ? "bg-[#2f4b7c] text-white"
+          : "text-[#aeb4c0] hover:bg-[#2f333d] hover:text-white"
       }`}
     >
       {children}
@@ -39,13 +39,13 @@ export function LeftStripe() {
   const setComposerOpen = useWorkbenchStore((s) => s.setComposerOpen);
 
   const topItems: { id: Exclude<LeftToolPanel, null>; title: string; icon: React.ReactNode }[] = [
-    { id: "ports", title: "串口与参数 (Alt+1)", icon: <Cable className="w-4 h-4" /> },
-    { id: "commands", title: "指令库与预设 (Alt+2)", icon: <BookMarked className="w-4 h-4" /> },
-    { id: "transfer", title: "文件发送与抓包 (Alt+3)", icon: <HardDriveUpload className="w-4 h-4" /> },
+    { id: "ports", title: "串口与参数 (Alt+1)", icon: <Cable className="w-[18px] h-[18px]" /> },
+    { id: "commands", title: "指令库与预设 (Alt+2)", icon: <BookMarked className="w-[18px] h-[18px]" /> },
+    { id: "transfer", title: "文件发送与抓包 (Alt+3)", icon: <HardDriveUpload className="w-[18px] h-[18px]" /> },
   ];
 
   return (
-    <aside className="w-[40px] shrink-0 bg-[#18181a] flex flex-col items-center justify-between py-1.5 select-none">
+    <aside className="w-[44px] shrink-0 bg-[#1d1f23] flex flex-col items-center justify-between py-2 select-none">
       <div className="flex flex-col items-center gap-1.5">
         {topItems.map((item) => (
           <StripeButton
@@ -65,7 +65,7 @@ export function LeftStripe() {
           title="显示/隐藏底部发送面板 (Alt+4)"
           onClick={() => setComposerOpen(!composerOpen)}
         >
-          <PanelBottom className="w-4 h-4" />
+          <PanelBottom className="w-[18px] h-[18px]" />
         </StripeButton>
       </div>
     </aside>
@@ -77,14 +77,14 @@ export function RightStripe() {
   const toggleRightPanel = useWorkbenchStore((s) => s.toggleRightPanel);
 
   return (
-    <aside className="w-[40px] shrink-0 bg-[#18181a] flex flex-col items-center justify-between py-1.5 select-none">
+    <aside className="w-[44px] shrink-0 bg-[#1d1f23] flex flex-col items-center justify-between py-2 select-none">
       <div className="flex flex-col items-center gap-1.5">
         <StripeButton
           active={rightPanel === "inspector"}
           title="帧字节检查器 (Alt+5)"
           onClick={() => toggleRightPanel("inspector")}
         >
-          <Binary className="w-4 h-4" />
+          <Binary className="w-[18px] h-[18px]" />
         </StripeButton>
       </div>
       <div />

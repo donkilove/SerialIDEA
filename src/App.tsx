@@ -118,7 +118,7 @@ export default function App() {
   }, [setLeftWidth, setRightWidth, setComposerHeight]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#18181a] text-[#dfe1e5] overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#1d1f23] text-[#f0f2f6] overflow-hidden">
       <TitleBar />
 
       {/* OpenIDEA Islands Body */}
@@ -142,14 +142,14 @@ export default function App() {
                 };
                 document.body.style.cursor = "col-resize";
               }}
-              className="w-[5px] shrink-0 cursor-col-resize hover:bg-[#3574f0]/40 transition-colors rounded"
+              className="w-[6px] shrink-0 cursor-col-resize hover:bg-[#4582f7]/45 transition-colors rounded"
             />
           </>
         )}
 
         {/* Center Main Serial Workspace Island */}
         <main className="flex-1 min-w-0 h-full pb-1 flex flex-col">
-          <div className="flex-1 min-h-0 flex flex-col bg-[#1e1f22] rounded-[8px] border border-[#2b2d30] overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col bg-[#24262c] rounded-[8px] border border-[#383c46] overflow-hidden">
             <SessionTabs />
             <TerminalView />
 
@@ -164,7 +164,7 @@ export default function App() {
                     };
                     document.body.style.cursor = "row-resize";
                   }}
-                  className="h-[4px] shrink-0 cursor-row-resize bg-transparent hover:bg-[#3574f0]/50 transition-colors"
+                  className="h-[5px] shrink-0 cursor-row-resize bg-transparent hover:bg-[#4582f7]/55 transition-colors"
                 />
                 <ComposerPanel height={composerHeight} />
               </>
@@ -184,7 +184,7 @@ export default function App() {
                 };
                 document.body.style.cursor = "col-resize";
               }}
-              className="w-[5px] shrink-0 cursor-col-resize hover:bg-[#3574f0]/40 transition-colors rounded"
+              className="w-[6px] shrink-0 cursor-col-resize hover:bg-[#4582f7]/45 transition-colors rounded"
             />
             <div style={{ width: rightWidth }} className="shrink-0 h-full pb-1">
               <InspectorPanel />

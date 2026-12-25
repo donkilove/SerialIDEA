@@ -137,15 +137,15 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/45 flex items-start justify-center pt-[12vh]"
+      className="fixed inset-0 z-50 bg-black/50 flex items-start justify-center pt-[12vh]"
       onClick={() => setOpen(false)}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[540px] max-w-[92vw] rounded-[10px] bg-[#25262b] border border-[#393b40] shadow-2xl overflow-hidden"
+        className="w-[580px] max-w-[92vw] rounded-[10px] bg-[#2a2d34] border border-[#4b505d] shadow-2xl overflow-hidden"
       >
-        <div className="h-[42px] px-3 flex items-center gap-2 border-b border-[#32343a]">
-          <Search className="w-4 h-4 text-[#868a91]" />
+        <div className="h-[46px] px-3.5 flex items-center gap-2.5 border-b border-[#3c414d]">
+          <Search className="w-4 h-4 text-[#aeb4c0]" />
           <input
             type="text"
             autoFocus
@@ -167,16 +167,16 @@ export function CommandPalette() {
               }
             }}
             placeholder="随处搜索操作、面板或已保存指令..."
-            className="flex-1 bg-transparent text-[13px] text-[#dfe1e5] focus:outline-none placeholder:text-[#6f737a]"
+            className="flex-1 bg-transparent text-[14px] text-[#f0f2f6] focus:outline-none placeholder:text-[#8e95a3]"
           />
-          <span className="px-1.5 py-0.5 rounded bg-[#18181a] border border-[#32343a] text-[10px] font-mono-ide text-[#868a91]">
+          <span className="px-2 py-0.5 rounded bg-[#1d1f23] border border-[#434856] text-[11px] font-mono-ide text-[#aeb4c0]">
             ESC
           </span>
         </div>
 
-        <div className="max-h-[340px] overflow-y-auto py-1">
+        <div className="max-h-[360px] overflow-y-auto py-1.5">
           {items.length === 0 ? (
-            <div className="py-8 text-center text-[12px] text-[#868a91]">
+            <div className="py-8 text-center text-[13px] text-[#aeb4c0]">
               没有匹配的操作或指令
             </div>
           ) : (
@@ -191,29 +191,37 @@ export function CommandPalette() {
                     item.run();
                     setOpen(false);
                   }}
-                  className={`w-full px-3 py-2 flex items-center justify-between gap-3 text-left text-[12px] cursor-pointer ${
-                    active ? "bg-[#2e436e] text-white" : "text-[#dfe1e5]"
+                  className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left text-[13px] cursor-pointer ${
+                    active ? "bg-[#2f4b7c] text-white" : "text-[#f0f2f6]"
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     {item.id.startsWith("preset-") ? (
-                      <Terminal className="w-3.5 h-3.5 text-[#6aab73] shrink-0" />
+                      <Terminal className="w-4 h-4 text-[#66e098] shrink-0" />
                     ) : item.id === "act-connect" ? (
-                      <Play className="w-3.5 h-3.5 text-[#6aab73] shrink-0" />
+                      <Play className="w-4 h-4 text-[#66e098] shrink-0" />
                     ) : item.id === "act-new-tab" ? (
-                      <Plus className="w-3.5 h-3.5 text-[#6b9bfa] shrink-0" />
+                      <Plus className="w-4 h-4 text-[#7cc0ff] shrink-0" />
                     ) : item.id === "act-clear" ? (
-                      <Trash2 className="w-3.5 h-3.5 text-[#cf8e6d] shrink-0" />
+                      <Trash2 className="w-4 h-4 text-[#f5b971] shrink-0" />
                     ) : (
-                      <Command className="w-3.5 h-3.5 text-[#868a91] shrink-0" />
+                      <Command className="w-4 h-4 text-[#aeb4c0] shrink-0" />
                     )}
                     <span className="truncate">{item.label}</span>
-                    <span className="text-[10px] text-[#868a91] shrink-0">
+                    <span
+                      className={`text-[11.5px] shrink-0 ${
+                        active ? "text-[#cfe0ff]" : "text-[#9aa1ae]"
+                      }`}
+                    >
                       {item.group}
                     </span>
                   </div>
                   {item.detail && (
-                    <span className="font-mono-ide text-[11px] text-[#9da0a8] truncate max-w-[180px] shrink-0">
+                    <span
+                      className={`font-mono-ide text-[12px] truncate max-w-[200px] shrink-0 ${
+                        active ? "text-[#e5eeff]" : "text-[#aeb4c0]"
+                      }`}
+                    >
                       {item.detail}
                     </span>
                   )}

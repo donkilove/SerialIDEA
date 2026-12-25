@@ -208,11 +208,11 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     activeSessionId: initialSession.id,
 
     leftPanel: "ports",
-    leftWidth: 268,
+    leftWidth: 292,
     rightPanel: null,
-    rightWidth: 280,
+    rightWidth: 308,
     composerOpen: true,
-    composerHeight: 168,
+    composerHeight: 186,
     commandPaletteOpen: false,
     toast: null,
 
