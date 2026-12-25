@@ -6,6 +6,7 @@ import type {
   DataMode,
   FlowMode,
   FrameMode,
+  HighlightRule,
   ParityMode,
   PortInfo,
   SessionBatch,
@@ -31,6 +32,14 @@ export async function loadCommands(): Promise<CommandPreset[]> {
 
 export async function saveCommands(commands: CommandPreset[]): Promise<void> {
   return invoke<void>("save_commands", { commands });
+}
+
+export async function loadHighlights(): Promise<HighlightRule[]> {
+  return invoke<HighlightRule[]>("load_highlights");
+}
+
+export async function saveHighlights(rules: HighlightRule[]): Promise<void> {
+  return invoke<void>("save_highlights", { rules });
 }
 
 export async function connectSession(

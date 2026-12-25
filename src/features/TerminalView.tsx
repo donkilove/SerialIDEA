@@ -5,15 +5,24 @@ import {
   Clock,
   Copy,
   Download,
+  Highlighter,
+  Plus,
   Radio,
+  RotateCcw,
   Search,
   Snowflake,
   Trash2,
   X,
 } from "lucide-react";
 import { formatAsciiPreview, formatPacketText } from "../lib/format";
+import {
+  compileHighlightRules,
+  HIGHLIGHT_STYLES,
+  splitHighlightedText,
+  validateHighlightPattern,
+} from "../lib/highlight";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
-import type { ViewMode } from "../types/serial";
+import type { HighlightColor, ViewMode } from "../types/serial";
 
 export function TerminalView() {
   const sessions = useWorkbenchStore((s) => s.sessions);
@@ -27,9 +36,26 @@ export function TerminalView() {
   const toggleRightPanel = useWorkbenchStore((s) => s.toggleRightPanel);
   const setFraming = useWorkbenchStore((s) => s.setFraming);
   const rightPanel = useWorkbenchStore((s) => s.rightPanel);
+  const highlightRules = useWorkbenchStore((s) => s.highlightRules);
+  const highlightEnabled = useWorkbenchStore((s) => s.highlightEnabled);
+  const setHighlightEnabled = useWorkbenchStore((s) => s.setHighlightEnabled);
+  const addHighlightRule = useWorkbenchStore((s) => s.addHighlightRule);
+  const toggleHighlightRule = useWorkbenchStore((s) => s.toggleHighlightRule);
+  const deleteHighlightRule = useWorkbenchStore((s) => s.deleteHighlightRule);
+  const resetHighlightRules = useWorkbenchStore((s) => s.resetHighlightRules);
 
   const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const [exportOpen, setExportOpen] = useState(false);
+  const [highlightOpen, setHighlightOpen] = useState(false);
+  const [newPattern, setNewPattern] = useState("");
+  const [newIsRegex, setNewIsRegex] = useState(false);
+  const [newColor, setNewColor] = useState<HighlightColor>("blue");
+  const [ruleError, setRuleError] = useState<string | null>(null);
+
+  const compiledHighlights = useMemo(
+    () => (highlightEnabled ? compileHighlightRules(highlightRules) : []),
+    [highlightEnabled, highlightRules]
+  );
 
   const rawRows = session.frozenPackets ?? session.packets;
   const query = session.searchQuery.trim().toLowerCase();
@@ -161,6 +187,170 @@ export function TerminalView() {
             <Search className="w-3.5 h-3.5" />
             <span>过滤</span>
           </ToolbarToggle>
+
+          {/* Highlight rules popover */}
+          <div className="relative">
+            <ToolbarToggle
+              active={highlightEnabled && compiledHighlights.length > 0}
+              title="管理终端关键字/正则高亮规则"
+              onClick={() => setHighlightOpen((v) => !v)}
+            >
+              <Highlighter className="w-3.5 h-3.5" />
+              <span>高亮</span>
+            </ToolbarToggle>
+
+            {highlightOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => setHighlightOpen(false)}
+                />
+                <div className="absolute left-0 top-[30px] z-50 w-[340px] rounded-[8px] bg-[#2a2d34] border border-[#4b505d] shadow-2xl p-3 space-y-2.5 text-[12px]">
+                  <div className="flex items-center justify-between pb-2 border-b border-[#383c46]">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-[#f0f2f6]">关键字高亮规则</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={highlightEnabled}
+                        onClick={() => setHighlightEnabled(!highlightEnabled)}
+                        className={`w-[32px] h-[17px] rounded-full p-0.5 transition-colors cursor-pointer ${
+                          highlightEnabled ? "bg-[#4582f7]" : "bg-[#434856]"
+                        }`}
+                      >
+                        <span
+                          className={`block w-[13px] h-[13px] rounded-full bg-white transition-transform ${
+                            highlightEnabled ? "translate-x-[15px]" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void resetHighlightRules()}
+                      title="恢复默认规则 (ERROR / WARN / OK)"
+                      className="px-1.5 py-0.5 rounded flex items-center gap-1 text-[11.5px] text-[#aeb4c0] hover:bg-[#363a45] hover:text-white cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>重置</span>
+                    </button>
+                  </div>
+
+                  {/* Rule list */}
+                  <div className="max-h-[180px] overflow-y-auto space-y-1">
+                    {highlightRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className="px-2 py-1.5 rounded-[5px] bg-[#202228] border border-[#383c46] flex items-center gap-2"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled}
+                          onChange={() => void toggleHighlightRule(rule.id)}
+                          className="accent-[#4582f7] cursor-pointer"
+                        />
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${HIGHLIGHT_STYLES[rule.color].dot}`}
+                        />
+                        <span className="flex-1 font-mono-ide text-[12px] text-[#f0f2f6] truncate">
+                          {rule.pattern}
+                        </span>
+                        {rule.isRegex && (
+                          <span className="px-1 rounded bg-[#313540] text-[10px] font-mono-ide text-[#aeb4c0]">
+                            .*
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void deleteHighlightRule(rule.id)}
+                          title="删除规则"
+                          className="p-0.5 rounded text-[#9aa1ae] hover:text-[#ff8a95] hover:bg-[#4a262c] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Add rule form */}
+                  <div className="pt-2 border-t border-[#383c46] space-y-1.5">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={newPattern}
+                        onChange={(e) => {
+                          setNewPattern(e.target.value);
+                          setRuleError(null);
+                        }}
+                        placeholder="输入关键字或正则，如 AA 55"
+                        className="flex-1 min-w-0 h-[28px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[12px] text-[#f0f2f6] focus:border-[#5590ff] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setNewIsRegex((v) => !v)}
+                        title="切换正则模式"
+                        className={`px-2 h-[28px] rounded-[5px] font-mono-ide text-[11.5px] border cursor-pointer ${
+                          newIsRegex
+                            ? "bg-[#35568f] border-[#4f78bf] text-white"
+                            : "bg-[#1b1d22] border-[#464b58] text-[#aeb4c0]"
+                        }`}
+                      >
+                        .*
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {(["red", "amber", "green", "blue", "purple"] as HighlightColor[]).map(
+                          (c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setNewColor(c)}
+                              title={`配色：${HIGHLIGHT_STYLES[c].label}`}
+                              className={`w-5 h-5 rounded-full flex items-center justify-center cursor-pointer border ${
+                                newColor === c
+                                  ? "border-white scale-110"
+                                  : "border-transparent opacity-70 hover:opacity-100"
+                              }`}
+                            >
+                              <span
+                                className={`w-3.5 h-3.5 rounded-full ${HIGHLIGHT_STYLES[c].dot}`}
+                              />
+                            </button>
+                          )
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const err = validateHighlightPattern(newPattern, newIsRegex);
+                          if (err) {
+                            setRuleError(err);
+                            return;
+                          }
+                          void addHighlightRule({
+                            pattern: newPattern.trim(),
+                            isRegex: newIsRegex,
+                            color: newColor,
+                            enabled: true,
+                          });
+                          setNewPattern("");
+                          setRuleError(null);
+                        }}
+                        className="h-[26px] px-2.5 rounded-[5px] bg-[#4582f7] hover:bg-[#5991ff] text-white text-[12px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>添加</span>
+                      </button>
+                    </div>
+                    {ruleError && (
+                      <div className="text-[11px] text-[#ff9aa4]">{ruleError}</div>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
 
           <div className="h-[16px] w-[1px] bg-[#383c46]" />
 
@@ -385,6 +575,13 @@ export function TerminalView() {
                     session.textEncoding
                   );
               const ascii = isSplit ? formatAsciiPreview(pkt.bytes) : null;
+              const bodyHighlight = splitHighlightedText(body, compiledHighlights);
+              const asciiHighlight =
+                ascii !== null
+                  ? splitHighlightedText(ascii, compiledHighlights)
+                  : null;
+              const rowHighlightColor =
+                bodyHighlight.primaryColor ?? asciiHighlight?.primaryColor ?? null;
               return (
                 <div
                   key={pkt.id}
@@ -403,6 +600,8 @@ export function TerminalView() {
                     transform: `translateY(${vRow.start}px)`,
                   }}
                   className={`px-2.5 rounded-[5px] flex items-center gap-3 font-mono-ide text-[14px] whitespace-nowrap cursor-pointer transition-colors ${
+                    rowHighlightColor ? HIGHLIGHT_STYLES[rowHighlightColor].rowBorder : ""
+                  } ${
                     selected
                       ? "bg-[#2f4b7c]/75"
                       : "hover:bg-[#2b2e37]"
@@ -425,16 +624,32 @@ export function TerminalView() {
                       isSplit ? "flex-1" : ""
                     } ${pkt.tx ? "text-[#f7dfc0]" : "text-[#f2f4f8]"}`}
                   >
-                    {body}
+                    {bodyHighlight.segments.map((seg, i) =>
+                      seg.color ? (
+                        <span key={i} className={HIGHLIGHT_STYLES[seg.color].badge}>
+                          {seg.text}
+                        </span>
+                      ) : (
+                        <span key={i}>{seg.text}</span>
+                      )
+                    )}
                   </span>
-                  {isSplit && ascii !== null && (
+                  {isSplit && ascii !== null && asciiHighlight && (
                     <span
                       className={`w-[210px] shrink-0 pl-3 border-l border-[#383c46] truncate select-text text-[13px] ${
                         pkt.tx ? "text-[#e5c294]" : "text-[#9fd0ff]"
                       }`}
                       title={ascii}
                     >
-                      {ascii}
+                      {asciiHighlight.segments.map((seg, i) =>
+                        seg.color ? (
+                          <span key={i} className={HIGHLIGHT_STYLES[seg.color].badge}>
+                            {seg.text}
+                          </span>
+                        ) : (
+                          <span key={i}>{seg.text}</span>
+                        )
+                      )}
                     </span>
                   )}
                   <span className="ml-auto text-[11.5px] text-[#8e95a3] shrink-0">

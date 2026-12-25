@@ -1,11 +1,13 @@
 import { create } from "zustand";
 import * as ipc from "../lib/ipc";
 import { buildTimestampFilename, formatPacketText } from "../lib/format";
+import { DEFAULT_HIGHLIGHT_RULES } from "../lib/highlight";
 import type {
   ChecksumMode,
   CommandPreset,
   DataMode,
   FrameMode,
+  HighlightRule,
   LeftToolPanel,
   PortInfo,
   RightToolPanel,
@@ -119,6 +121,8 @@ export interface WorkbenchStore {
   ports: PortInfo[];
   settings: Settings;
   commands: CommandPreset[];
+  highlightRules: HighlightRule[];
+  highlightEnabled: boolean;
   sessions: SessionState[];
   activeSessionId: string;
 
@@ -186,6 +190,13 @@ export interface WorkbenchStore {
   deleteCommandPreset: (id: string) => Promise<void>;
   applyCommandPreset: (sessionId: string, preset: CommandPreset, sendNow: boolean) => Promise<void>;
 
+  // Terminal keyword highlight rules
+  setHighlightEnabled: (enabled: boolean) => void;
+  addHighlightRule: (rule: Omit<HighlightRule, "id">) => Promise<void>;
+  toggleHighlightRule: (id: string) => Promise<void>;
+  deleteHighlightRule: (id: string) => Promise<void>;
+  resetHighlightRules: () => Promise<void>;
+
   // Internal batch handler
   handleBatch: (batch: SessionBatch) => void;
 }
@@ -228,6 +239,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     ports: [],
     settings: DEFAULT_SETTINGS,
     commands: [],
+    highlightRules: DEFAULT_HIGHLIGHT_RULES,
+    highlightEnabled: true,
     sessions: [initialSession],
     activeSessionId: initialSession.id,
 
@@ -252,10 +265,11 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     init: async () => {
       if (get().initialized) return;
       try {
-        const [ports, settings, commands] = await Promise.all([
+        const [ports, settings, commands, highlightRules] = await Promise.all([
           ipc.listPorts(),
           ipc.loadSettings(),
           ipc.loadCommands(),
+          ipc.loadHighlights(),
         ]);
         const first = createSession(settings, ports);
         set({
@@ -263,6 +277,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           ports,
           settings,
           commands,
+          highlightRules,
           sessions: [first],
           activeSessionId: first.id,
         });
@@ -922,6 +937,46 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           ending: preset.ending,
         });
       }
+    },
+
+    setHighlightEnabled: (enabled) => set({ highlightEnabled: enabled }),
+
+    addHighlightRule: async (rule) => {
+      const next: HighlightRule = {
+        ...rule,
+        id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      const highlightRules = [...get().highlightRules, next];
+      set({ highlightRules });
+      await ipc.saveHighlights(highlightRules).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+    },
+
+    toggleHighlightRule: async (id) => {
+      const highlightRules = get().highlightRules.map((r) =>
+        r.id === id ? { ...r, enabled: !r.enabled } : r
+      );
+      set({ highlightRules });
+      await ipc.saveHighlights(highlightRules).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+    },
+
+    deleteHighlightRule: async (id) => {
+      const highlightRules = get().highlightRules.filter((r) => r.id !== id);
+      set({ highlightRules });
+      await ipc.saveHighlights(highlightRules).catch((err) => {
+        get().showToast(String(err), "error");
+      });
+    },
+
+    resetHighlightRules: async () => {
+      const highlightRules = DEFAULT_HIGHLIGHT_RULES.map((r) => ({ ...r }));
+      set({ highlightRules, highlightEnabled: true });
+      await ipc.saveHighlights(highlightRules).catch((err) => {
+        get().showToast(String(err), "error");
+      });
     },
 
     handleBatch: (batch) => {

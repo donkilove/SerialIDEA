@@ -1,7 +1,7 @@
 use crate::core::codec;
 use crate::core::link::{self, Config, PortInfo};
 use crate::core::session::{SessionBatch, SessionManager};
-use crate::core::settings::{self, CommandPreset, Settings};
+use crate::core::settings::{self, CommandPreset, HighlightRule, Settings};
 use serde::Deserialize;
 use std::path::PathBuf;
 use tauri::State;
@@ -56,6 +56,16 @@ pub fn load_commands() -> Vec<CommandPreset> {
 #[tauri::command]
 pub fn save_commands(commands: Vec<CommandPreset>) -> Result<(), String> {
     settings::save_commands(&commands).map_err(|err| format!("保存指令库失败：{err}"))
+}
+
+#[tauri::command]
+pub fn load_highlights() -> Vec<HighlightRule> {
+    settings::load_highlights()
+}
+
+#[tauri::command]
+pub fn save_highlights(rules: Vec<HighlightRule>) -> Result<(), String> {
+    settings::save_highlights(&rules).map_err(|err| format!("保存高亮规则失败：{err}"))
 }
 
 #[tauri::command]

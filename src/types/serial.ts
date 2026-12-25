@@ -128,5 +128,15 @@ export interface SessionState {
   error: string | null;
 }
 
+export type HighlightColor = "red" | "amber" | "green" | "blue" | "purple";
+
+export interface HighlightRule {
+  id: string;
+  pattern: string;
+  isRegex: boolean;
+  color: HighlightColor;
+  enabled: boolean;
+}
+
 export type LeftToolPanel = "ports" | "commands" | "transfer" | null;
 export type RightToolPanel = "inspector" | null;

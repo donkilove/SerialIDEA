@@ -59,6 +59,16 @@ pub struct CommandPreset {
     pub ending: usize,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightRule {
+    pub id: String,
+    pub pattern: String,
+    pub is_regex: bool,
+    pub color: String,
+    pub enabled: bool,
+}
+
 impl Settings {
     pub fn load() -> Self {
         let mut settings = Self::default();
@@ -182,6 +192,51 @@ pub fn save_commands(commands: &[CommandPreset]) -> io::Result<()> {
     fs::write(path, data)
 }
 
+pub fn load_highlights() -> Vec<HighlightRule> {
+    let Some(path) = highlights_path() else {
+        return default_highlights();
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return default_highlights();
+    };
+    serde_json::from_str(&contents).unwrap_or_else(|_| default_highlights())
+}
+
+pub fn save_highlights(rules: &[HighlightRule]) -> io::Result<()> {
+    let path = highlights_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
+    let parent = path.parent().expect("highlights path has a parent");
+    fs::create_dir_all(parent)?;
+    let data = serde_json::to_string_pretty(rules).map_err(io::Error::other)?;
+    fs::write(path, data)
+}
+
+pub fn default_highlights() -> Vec<HighlightRule> {
+    vec![
+        HighlightRule {
+            id: "hl-error".into(),
+            pattern: r"\b(ERROR|FAIL|FAILED|FATAL|ERR)\b".into(),
+            is_regex: true,
+            color: "red".into(),
+            enabled: true,
+        },
+        HighlightRule {
+            id: "hl-warn".into(),
+            pattern: r"\b(WARN|WARNING|TIMEOUT)\b".into(),
+            is_regex: true,
+            color: "amber".into(),
+            enabled: true,
+        },
+        HighlightRule {
+            id: "hl-ok".into(),
+            pattern: r"\b(OK|PASS|SUCCESS|READY)\b".into(),
+            is_regex: true,
+            color: "green".into(),
+            enabled: true,
+        },
+    ]
+}
+
 fn default_commands() -> Vec<CommandPreset> {
     vec![
         CommandPreset {
@@ -253,6 +308,10 @@ fn settings_path() -> Option<PathBuf> {
 
 fn commands_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("commands.json"))
+}
+
+fn highlights_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("highlights.json"))
 }
 
 #[cfg(test)]
