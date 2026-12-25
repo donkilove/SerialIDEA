@@ -72,6 +72,13 @@ export function StatusBar() {
           </span>
         )}
 
+        {session.sequenceRunning && (
+          <span className="flex items-center gap-1 text-[#7cc0ff] shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#7cc0ff] animate-pulse" />
+            <span>序列运行中</span>
+          </span>
+        )}
+
         {(session.lost > 0 || session.expired > 0) && (
           <span className="flex items-center gap-1 text-[#f5b971] shrink-0">
             <AlertTriangle className="w-3.5 h-3.5" />

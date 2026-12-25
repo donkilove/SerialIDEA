@@ -127,7 +127,43 @@ export interface SessionState {
   capturePath: string | null;
   autoReplyEnabled: boolean;
   autoReplyHits: Record<string, number>;
+  sequenceRunning: boolean;
+  sequenceState: SequenceRunState | null;
   error: string | null;
+}
+
+export type StepRunStatus = "idle" | "running" | "pass" | "fail";
+
+export interface SequenceStep {
+  id: string;
+  name: string;
+  enabled: boolean;
+  payload: string;
+  mode: DataMode;
+  checksum: ChecksumMode;
+  ending: number;
+  delayMs: number;
+  expectMode: MatchMode;
+  expectPattern: string;
+  timeoutMs: number;
+}
+
+export interface CommandSequence {
+  id: string;
+  name: string;
+  loops: number;
+  stopOnFail: boolean;
+  steps: SequenceStep[];
+}
+
+export interface SequenceRunState {
+  sequenceId: string;
+  currentLoop: number;
+  totalLoops: number;
+  passCount: number;
+  failCount: number;
+  stepStatuses: Record<string, { status: StepRunStatus; detail?: string }>;
+  summary: string;
 }
 
 export type MatchMode = "text" | "hex" | "regex";
@@ -155,5 +191,11 @@ export interface HighlightRule {
   enabled: boolean;
 }
 
-export type LeftToolPanel = "ports" | "commands" | "transfer" | "autoreply" | null;
+export type LeftToolPanel =
+  | "ports"
+  | "commands"
+  | "transfer"
+  | "autoreply"
+  | "sequence"
+  | null;
 export type RightToolPanel = "inspector" | null;

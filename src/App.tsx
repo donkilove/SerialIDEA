@@ -6,6 +6,7 @@ import { PortsPanel } from "./features/PortsPanel";
 import { CommandsPanel } from "./features/CommandsPanel";
 import { TransferPanel } from "./features/TransferPanel";
 import { AutoReplyPanel } from "./features/AutoReplyPanel";
+import { SequencePanel } from "./features/SequencePanel";
 import { InspectorPanel } from "./features/InspectorPanel";
 import { SessionTabs } from "./features/SessionTabs";
 import { TerminalView } from "./features/TerminalView";
@@ -106,6 +107,9 @@ export default function App() {
       } else if (e.altKey && e.key === "7") {
         e.preventDefault();
         store.toggleLeftPanel("autoreply");
+      } else if (e.altKey && e.key === "8") {
+        e.preventDefault();
+        store.toggleLeftPanel("sequence");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -155,6 +159,7 @@ export default function App() {
               {leftPanel === "commands" && <CommandsPanel />}
               {leftPanel === "transfer" && <TransferPanel />}
               {leftPanel === "autoreply" && <AutoReplyPanel />}
+              {leftPanel === "sequence" && <SequencePanel />}
             </div>
             <div
               onMouseDown={(e) => {

@@ -18,6 +18,8 @@ pub fn run() {
             commands::save_highlights,
             commands::load_auto_replies,
             commands::save_auto_replies,
+            commands::load_sequences,
+            commands::save_sequences,
             commands::connect_session,
             commands::disconnect_session,
             commands::close_session,

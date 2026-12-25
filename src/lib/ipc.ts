@@ -4,6 +4,7 @@ import type {
   AutoReplyRule,
   ChecksumMode,
   CommandPreset,
+  CommandSequence,
   DataMode,
   FlowMode,
   FrameMode,
@@ -49,6 +50,14 @@ export async function loadAutoReplies(): Promise<AutoReplyRule[]> {
 
 export async function saveAutoReplies(rules: AutoReplyRule[]): Promise<void> {
   return invoke<void>("save_auto_replies", { rules });
+}
+
+export async function loadSequences(): Promise<CommandSequence[]> {
+  return invoke<CommandSequence[]>("load_sequences");
+}
+
+export async function saveSequences(sequences: CommandSequence[]): Promise<void> {
+  return invoke<void>("save_sequences", { sequences });
 }
 
 export async function connectSession(

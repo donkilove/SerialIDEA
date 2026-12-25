@@ -5,6 +5,7 @@ import {
   Bot,
   Cable,
   HardDriveUpload,
+  ListOrdered,
   PanelBottom,
 } from "lucide-react";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
@@ -47,6 +48,7 @@ export function LeftStripe() {
     { id: "commands", title: "指令库与预设 (Alt+2)", icon: <BookMarked className="w-[18px] h-[18px]" /> },
     { id: "transfer", title: "文件发送与抓包 (Alt+3)", icon: <HardDriveUpload className="w-[18px] h-[18px]" /> },
     { id: "autoreply", title: "自动应答规则 (Alt+7)", icon: <Bot className="w-[18px] h-[18px]" /> },
+    { id: "sequence", title: "指令序列 / 产测流 (Alt+8)", icon: <ListOrdered className="w-[18px] h-[18px]" /> },
   ];
 
   return (

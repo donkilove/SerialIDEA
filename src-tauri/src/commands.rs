@@ -1,7 +1,9 @@
 use crate::core::codec;
 use crate::core::link::{self, Config, PortInfo};
 use crate::core::session::{SessionBatch, SessionManager};
-use crate::core::settings::{self, AutoReplyRule, CommandPreset, HighlightRule, Settings};
+use crate::core::settings::{
+    self, AutoReplyRule, CommandPreset, CommandSequence, HighlightRule, Settings,
+};
 use serde::Deserialize;
 use std::path::PathBuf;
 use tauri::State;
@@ -76,6 +78,16 @@ pub fn load_auto_replies() -> Vec<AutoReplyRule> {
 #[tauri::command]
 pub fn save_auto_replies(rules: Vec<AutoReplyRule>) -> Result<(), String> {
     settings::save_auto_replies(&rules).map_err(|err| format!("保存自动应答规则失败：{err}"))
+}
+
+#[tauri::command]
+pub fn load_sequences() -> Vec<CommandSequence> {
+    settings::load_sequences()
+}
+
+#[tauri::command]
+pub fn save_sequences(sequences: Vec<CommandSequence>) -> Result<(), String> {
+    settings::save_sequences(&sequences).map_err(|err| format!("保存指令序列失败：{err}"))
 }
 
 #[tauri::command]

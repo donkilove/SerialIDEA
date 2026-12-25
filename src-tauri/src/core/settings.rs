@@ -84,6 +84,32 @@ pub struct AutoReplyRule {
     pub delay_ms: u64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SequenceStep {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub payload: String,
+    pub mode: char,
+    pub checksum: char,
+    pub ending: usize,
+    pub delay_ms: u64,
+    pub expect_mode: String,
+    pub expect_pattern: String,
+    pub timeout_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandSequence {
+    pub id: String,
+    pub name: String,
+    pub loops: u32,
+    pub stop_on_fail: bool,
+    pub steps: Vec<SequenceStep>,
+}
+
 impl Settings {
     pub fn load() -> Self {
         let mut settings = Self::default();
@@ -245,6 +271,62 @@ pub fn save_auto_replies(rules: &[AutoReplyRule]) -> io::Result<()> {
     fs::write(path, data)
 }
 
+pub fn load_sequences() -> Vec<CommandSequence> {
+    let Some(path) = sequences_path() else {
+        return default_sequences();
+    };
+    let Ok(contents) = fs::read_to_string(path) else {
+        return default_sequences();
+    };
+    serde_json::from_str(&contents).unwrap_or_else(|_| default_sequences())
+}
+
+pub fn save_sequences(sequences: &[CommandSequence]) -> io::Result<()> {
+    let path = sequences_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
+    let parent = path.parent().expect("sequences path has a parent");
+    fs::create_dir_all(parent)?;
+    let data = serde_json::to_string_pretty(sequences).map_err(io::Error::other)?;
+    fs::write(path, data)
+}
+
+pub fn default_sequences() -> Vec<CommandSequence> {
+    vec![CommandSequence {
+        id: "seq-loopback-selfcheck".into(),
+        name: "串口回环自检流".into(),
+        loops: 3,
+        stop_on_fail: true,
+        steps: vec![
+            SequenceStep {
+                id: "step-1".into(),
+                name: "文本握手校验".into(),
+                enabled: true,
+                payload: "AT+CHECK".into(),
+                mode: 'T',
+                checksum: 'N',
+                ending: 1,
+                delay_ms: 150,
+                expect_mode: "text".into(),
+                expect_pattern: "AT+CHECK".into(),
+                timeout_ms: 1000,
+            },
+            SequenceStep {
+                id: "step-2".into(),
+                name: "Modbus 帧回环校验".into(),
+                enabled: true,
+                payload: "01 03 00 00 00 0A".into(),
+                mode: 'H',
+                checksum: 'C',
+                ending: 0,
+                delay_ms: 150,
+                expect_mode: "hex".into(),
+                expect_pattern: "01 03 00 00 00 0A C5 CD".into(),
+                timeout_ms: 1000,
+            },
+        ],
+    }]
+}
+
 pub fn default_auto_replies() -> Vec<AutoReplyRule> {
     vec![
         AutoReplyRule {
@@ -379,6 +461,10 @@ fn highlights_path() -> Option<PathBuf> {
 
 fn auto_replies_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("autoreply.json"))
+}
+
+fn sequences_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("sequences.json"))
 }
 
 #[cfg(test)]
