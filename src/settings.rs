@@ -1,0 +1,104 @@
+use std::{env, fs, io, path::PathBuf};
+
+#[derive(Clone)]
+pub struct Settings {
+    pub port: String,
+    pub baud: String,
+    pub bits: String,
+    pub stop: String,
+    pub parity: char,
+    pub flow: char,
+    pub hex_send: bool,
+    pub hex_view: bool,
+    pub ending: usize,
+    pub follow: bool,
+    pub interval_ms: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            port: "模拟回环".into(),
+            baud: "115200".into(),
+            bits: "8".into(),
+            stop: "1".into(),
+            parity: 'N',
+            flow: 'N',
+            hex_send: false,
+            hex_view: false,
+            ending: 1,
+            follow: true,
+            interval_ms: 500,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let mut settings = Self::default();
+        let Some(path) = path() else {
+            return settings;
+        };
+        let Ok(contents) = fs::read_to_string(path) else {
+            return settings;
+        };
+        for line in contents.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key {
+                "port" if !value.is_empty() => settings.port = value.into(),
+                "baud" if value.parse::<u32>().is_ok_and(|n| n > 0) => settings.baud = value.into(),
+                "bits" if matches!(value, "5" | "6" | "7" | "8") => settings.bits = value.into(),
+                "stop" if matches!(value, "1" | "2") => settings.stop = value.into(),
+                "parity" if matches!(value, "N" | "O" | "E") => {
+                    settings.parity = value.chars().next().unwrap()
+                }
+                "flow" if matches!(value, "N" | "H" | "S") => {
+                    settings.flow = value.chars().next().unwrap()
+                }
+                "hex_send" => settings.hex_send = value == "true",
+                "hex_view" => settings.hex_view = value == "true",
+                "ending" if value.parse::<usize>().is_ok_and(|n| n < 4) => {
+                    settings.ending = value.parse().unwrap()
+                }
+                "follow" => settings.follow = value == "true",
+                "interval_ms" if matches!(value, "100" | "500" | "1000") => {
+                    settings.interval_ms = value.parse().unwrap()
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let path = path()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
+        let parent = path.parent().expect("settings path has a parent");
+        fs::create_dir_all(parent)?;
+        fs::write(
+            path,
+            format!(
+                "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nhex_send={}\nhex_view={}\nending={}\nfollow={}\ninterval_ms={}\n",
+                self.port,
+                self.baud,
+                self.bits,
+                self.stop,
+                self.parity,
+                self.flow,
+                self.hex_send,
+                self.hex_view,
+                self.ending,
+                self.follow,
+                self.interval_ms,
+            ),
+        )
+    }
+}
+
+fn path() -> Option<PathBuf> {
+    env::var_os("APPDATA")
+        .or_else(|| env::var_os("LOCALAPPDATA"))
+        .map(|root| PathBuf::from(root).join("ComTester").join("settings.ini"))
+}

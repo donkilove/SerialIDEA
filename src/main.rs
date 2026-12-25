@@ -1,5 +1,6 @@
 mod data;
 mod link;
+mod settings;
 
 use gpui::{prelude::*, *};
 use gpui_component::input::InputEvent as EditorEvent;
@@ -79,6 +80,25 @@ struct AppState {
 }
 
 impl AppState {
+    fn persist_settings(&mut self, cx: &App) {
+        let settings = settings::Settings {
+            port: self.selected.clone(),
+            baud: self.baud_input.read(cx).value().to_string(),
+            bits: self.bits.clone(),
+            stop: self.stop.clone(),
+            parity: self.parity,
+            flow: self.flow,
+            hex_send: self.hex_send,
+            hex_view: self.hex_view,
+            ending: self.ending,
+            follow: self.follow,
+            interval_ms: self.interval_ms,
+        };
+        if let Err(error) = settings.save() {
+            self.error = Some(format!("保存设置失败：{error}"));
+        }
+    }
+
     fn refresh_ports(&mut self, mut new: Vec<String>, cx: &mut Context<Self>) {
         new.push("模拟回环".into());
         if self.link.is_some() || self.ports == new {
@@ -161,6 +181,7 @@ impl AppState {
         self.baud = baud.to_string();
         self.opening = true;
         self.error = None;
+        self.persist_settings(cx);
         cx.notify();
     }
 
@@ -391,6 +412,7 @@ impl AppState {
                                     }
                                     this.selected = for_click.clone();
                                     this.error = None;
+                                    this.persist_settings(cx);
                                     cx.notify();
                                 }),
                             )
@@ -630,6 +652,7 @@ impl AppState {
                                 2 => this.parity = val.chars().next().unwrap(),
                                 _ => this.flow = val.chars().next().unwrap(),
                             };
+                            this.persist_settings(cx);
                             cx.notify();
                         }),
                     )
@@ -868,6 +891,9 @@ impl AppState {
                         }
                         _ => {}
                     }
+                    if matches!(label, "UTF-8" | "HEX 输入" | "HEX" | "自动滚动") {
+                        this.persist_settings(cx);
+                    }
                     this.follow_latest();
                     cx.notify();
                 }),
@@ -935,6 +961,7 @@ impl AppState {
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
                                     this.ending = i;
+                                    this.persist_settings(cx);
                                     cx.notify();
                                 }),
                             )
@@ -956,6 +983,7 @@ impl AppState {
                                 cx.listener(move |this, _, _, cx| {
                                     this.interval_ms = interval;
                                     this.last_auto_send = std::time::Instant::now();
+                                    this.persist_settings(cx);
                                     cx.notify();
                                 }),
                             )
@@ -1116,7 +1144,12 @@ fn main() {
         Theme::change(ThemeMode::Dark, None, cx);
         let mut ports = link::ports();
         ports.push("模拟回环".into());
-        let selected = "模拟回环".to_string();
+        let prefs = settings::Settings::load();
+        let selected = if ports.contains(&prefs.port) {
+            prefs.port.clone()
+        } else {
+            "模拟回环".into()
+        };
         let bounds = Bounds::centered(None, size(px(1120.), px(730.)), cx);
         cx.spawn(async move |cx| {
             cx.open_window(
@@ -1134,16 +1167,16 @@ fn main() {
                     let baud_input = cx.new(|cx| {
                         InputState::new(window, cx)
                             .placeholder("波特率")
-                            .default_value("115200")
+                            .default_value(prefs.baud.clone())
                     });
                     let app = cx.new(|_| AppState {
                         ports,
                         selected,
-                        baud: "115200".into(),
-                        bits: "8".into(),
-                        stop: "1".into(),
-                        parity: 'N',
-                        flow: 'N',
+                        baud: prefs.baud.clone(),
+                        bits: prefs.bits.clone(),
+                        stop: prefs.stop.clone(),
+                        parity: prefs.parity,
+                        flow: prefs.flow,
                         dtr: false,
                         rts: false,
                         lines: link::LineStates::default(),
@@ -1153,12 +1186,12 @@ fn main() {
                         log: data::Log::default(),
                         input,
                         baud_input,
-                        hex_send: false,
-                        hex_view: false,
-                        ending: 1,
-                        follow: true,
+                        hex_send: prefs.hex_send,
+                        hex_view: prefs.hex_view,
+                        ending: prefs.ending,
+                        follow: prefs.follow,
                         auto_send: false,
-                        interval_ms: 500,
+                        interval_ms: prefs.interval_ms,
                         last_auto_send: std::time::Instant::now(),
                         error: None,
                         opened_at: None,
