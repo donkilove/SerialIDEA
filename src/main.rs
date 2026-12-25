@@ -63,6 +63,9 @@ struct AppState {
     hex_view: bool,
     ending: usize,
     follow: bool,
+    auto_send: bool,
+    interval_ms: u64,
+    last_auto_send: std::time::Instant,
     error: Option<String>,
     opened_at: Option<std::time::Instant>,
     byte_time: std::time::Instant,
@@ -109,6 +112,7 @@ impl AppState {
             self.link = None;
             self.connected = false;
             self.opening = false;
+            self.auto_send = false;
             self.opened_at = None;
             self.error = None;
             cx.notify();
@@ -175,6 +179,28 @@ impl AppState {
             self.dtr = enabled;
         } else {
             self.rts = enabled;
+        }
+        cx.notify();
+    }
+
+    fn toggle_auto_send(&mut self, cx: &mut Context<Self>) {
+        if self.auto_send {
+            self.auto_send = false;
+        } else if self.connected {
+            match data::encode(
+                &self.input.read(cx).value().to_string(),
+                self.hex_send,
+                self.ending,
+            ) {
+                Ok(_) => {
+                    self.auto_send = true;
+                    self.last_auto_send = std::time::Instant::now();
+                    self.error = None;
+                }
+                Err(error) => self.error = Some(error),
+            }
+        } else {
+            self.error = Some("请先连接串口或打开模拟回环".into());
         }
         cx.notify();
     }
@@ -914,6 +940,47 @@ impl AppState {
                             )
                             .child(*label)
                     }))
+                    .children([100, 500, 1000].into_iter().map(|interval| {
+                        let active = self.interval_ms == interval;
+                        div()
+                            .id(SharedString::from(format!("interval-{interval}")))
+                            .px(px(5.))
+                            .py(px(3.))
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .text_size(px(9.))
+                            .text_color(color(if active { BLUE } else { MUTED }))
+                            .bg(color(if active { SURFACE } else { PANEL }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.interval_ms = interval;
+                                    this.last_auto_send = std::time::Instant::now();
+                                    cx.notify();
+                                }),
+                            )
+                            .child(format!("{interval}ms"))
+                    }))
+                    .child(
+                        div()
+                            .id("auto-send")
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(3.))
+                            .cursor_pointer()
+                            .text_size(px(9.))
+                            .text_color(color(if self.auto_send { GREEN } else { MUTED }))
+                            .bg(color(if self.auto_send { SURFACE } else { PANEL }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.toggle_auto_send(cx)),
+                            )
+                            .child(if self.auto_send {
+                                "停止定时"
+                            } else {
+                                "定时发送"
+                            }),
+                    )
                     .child(div().flex_1())
                     .child(
                         Button::new("send")
@@ -1090,6 +1157,9 @@ fn main() {
                         hex_view: false,
                         ending: 1,
                         follow: true,
+                        auto_send: false,
+                        interval_ms: 500,
+                        last_auto_send: std::time::Instant::now(),
                         error: None,
                         opened_at: None,
                         byte_time: std::time::Instant::now(),
@@ -1143,6 +1213,7 @@ fn main() {
                                                     this.link = None;
                                                     this.connected = false;
                                                     this.opening = false;
+                                                    this.auto_send = false;
                                                     this.opened_at = None;
                                                     this.error = Some(e);
                                                     should_notify = true;
@@ -1169,6 +1240,18 @@ fn main() {
                                             this.last_rx = this.log.rx;
                                             this.last_tx = this.log.tx;
                                             this.byte_time = std::time::Instant::now();
+                                        }
+                                        let send_due = this.auto_send
+                                            && this.connected
+                                            && this.last_auto_send.elapsed()
+                                                >= Duration::from_millis(this.interval_ms);
+                                        if send_due {
+                                            this.last_auto_send = std::time::Instant::now();
+                                            this.send(cx);
+                                            if this.error.is_some() {
+                                                this.auto_send = false;
+                                            }
+                                            should_notify = true;
                                         }
                                         if should_notify {
                                             cx.notify();
