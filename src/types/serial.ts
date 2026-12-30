@@ -1,5 +1,6 @@
 export type DataMode = "T" | "H" | "D";
 export type ViewMode = "T" | "H" | "S" | "D";
+export type DirectionFilter = "all" | "rx" | "tx";
 export type TextEncoding = "utf-8" | "gb18030";
 export type ParityMode = "N" | "O" | "E";
 export type FlowMode = "N" | "H" | "S";
@@ -116,6 +117,7 @@ export interface SessionState {
   rxRate: number;
   txRate: number;
   viewMode: ViewMode;
+  directionFilter: DirectionFilter;
   textEncoding: TextEncoding;
   sendMode: DataMode;
   checksum: ChecksumMode;

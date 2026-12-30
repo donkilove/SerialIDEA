@@ -1,4 +1,4 @@
-import type { TextEncoding, ViewMode } from "../types/serial";
+import type { DirectionFilter, Packet, TextEncoding, ViewMode } from "../types/serial";
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 let gb18030Decoder: TextDecoder | null = null;
@@ -52,6 +52,24 @@ export function formatPacketText(
     return bytes.join(" ");
   }
   return decodeBytes(bytes, encoding);
+}
+
+export function filterPackets(
+  packets: Packet[],
+  direction: DirectionFilter,
+  searchQuery: string,
+  viewMode: ViewMode,
+  textEncoding: TextEncoding
+): Packet[] {
+  const query = searchQuery.trim().toLowerCase();
+  if (direction === "all" && !query) return packets;
+  return packets.filter((pkt) => {
+    if (direction === "rx" && pkt.tx) return false;
+    if (direction === "tx" && !pkt.tx) return false;
+    if (!query) return true;
+    const text = formatPacketText(pkt.bytes, viewMode, textEncoding).toLowerCase();
+    return text.includes(query) || pkt.time.toLowerCase().includes(query);
+  });
 }
 
 export function formatBytes(n: number): string {

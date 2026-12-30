@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { formatAsciiPreview, formatPacketText } from "../lib/format";
+import { filterPackets, formatAsciiPreview, formatPacketText } from "../lib/format";
 import {
   compileHighlightRules,
   HIGHLIGHT_STYLES,
@@ -22,7 +22,7 @@ import {
   validateHighlightPattern,
 } from "../lib/highlight";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
-import type { HighlightColor, ViewMode } from "../types/serial";
+import type { DirectionFilter, HighlightColor, ViewMode } from "../types/serial";
 
 export function TerminalView() {
   const sessions = useWorkbenchStore((s) => s.sessions);
@@ -59,18 +59,25 @@ export function TerminalView() {
 
   const rawRows = session.frozenPackets ?? session.packets;
   const query = session.searchQuery.trim().toLowerCase();
+  const isFiltered = session.directionFilter !== "all" || query.length > 0;
 
-  const rows = useMemo(() => {
-    if (!query) return rawRows;
-    return rawRows.filter((pkt) => {
-      const text = formatPacketText(
-        pkt.bytes,
+  const rows = useMemo(
+    () =>
+      filterPackets(
+        rawRows,
+        session.directionFilter,
+        session.searchQuery,
         session.viewMode,
         session.textEncoding
-      ).toLowerCase();
-      return text.includes(query) || pkt.time.toLowerCase().includes(query);
-    });
-  }, [rawRows, query, session.viewMode, session.textEncoding]);
+      ),
+    [
+      rawRows,
+      session.directionFilter,
+      session.searchQuery,
+      session.viewMode,
+      session.textEncoding,
+    ]
+  );
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
 
@@ -139,6 +146,45 @@ export function TerminalView() {
               {session.textEncoding === "gb18030" ? "GBK" : "UTF-8"}
             </button>
           )}
+
+          <div className="h-[16px] w-[1px] bg-[#383c46]" />
+
+          <div
+            role="group"
+            aria-label="收发方向筛选"
+            className="flex items-center p-0.5 rounded-[6px] bg-[#1b1d22] border border-[#383c46] shrink-0"
+          >
+            {(
+              [
+                ["全部", "all", "显示全部 TX 和 RX 记录"],
+                ["RX", "rx", "只看接收 (RX) 记录"],
+                ["TX", "tx", "只看发送 (TX) 记录"],
+              ] as [string, DirectionFilter, string][]
+            ).map(([label, dir, tip]) => {
+              const active = session.directionFilter === dir;
+              const activeClass =
+                dir === "rx"
+                  ? "bg-[#213a58] text-[#7cc0ff]"
+                  : dir === "tx"
+                    ? "bg-[#463421] text-[#f5b971]"
+                    : "bg-[#35568f] text-white";
+              return (
+                <button
+                  key={dir}
+                  type="button"
+                  title={tip}
+                  onClick={() =>
+                    updateSession(session.id, { directionFilter: dir })
+                  }
+                  className={`h-[24px] px-2 rounded-[4px] text-[12px] font-mono-ide font-medium transition-colors cursor-pointer ${
+                    active ? activeClass : "text-[#aeb4c0] hover:text-white"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
 
           <div className="h-[16px] w-[1px] bg-[#383c46]" />
 
@@ -406,8 +452,17 @@ export function TerminalView() {
 
         {/* Right: Count + Capture + Copy + Export + Clear */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[12px] font-mono-ide text-[#aeb4c0] mr-1">
-            {rows.length} 帧
+          <span
+            className={`text-[12px] font-mono-ide mr-1 ${
+              isFiltered ? "text-[#7cc0ff]" : "text-[#aeb4c0]"
+            }`}
+            title={
+              isFiltered
+                ? `已筛选显示 ${rows.length} 帧（总计 ${rawRows.length} 帧）`
+                : `共 ${rows.length} 帧`
+            }
+          >
+            {isFiltered ? `${rows.length} / ${rawRows.length} 帧` : `${rows.length} 帧`}
           </span>
 
           <button
@@ -534,27 +589,51 @@ export function TerminalView() {
         className="flex-1 min-h-0 overflow-auto bg-[#202227] px-2.5 py-2"
       >
         {rows.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center select-none">
-            <div className="space-y-3 text-[13px]">
-              <div className="text-center text-[15px] text-[#f0f2f6] mb-4 font-medium">
-                {frozen
-                  ? "终端视图已冻结"
-                  : session.status === "reconnecting"
-                    ? `等待 ${session.port} 重新接入并自动重连...`
-                    : connected
-                      ? `${session.port} 已就绪，等待串口数据`
-                      : session.port
-                        ? `已选择 ${session.port}，点击右上角「连接」或按 F5 开始`
-                        : "未检测到硬件串口，请接入 USB 转串口设备"}
+          rawRows.length > 0 && isFiltered ? (
+            <div className="h-full flex flex-col items-center justify-center gap-3 select-none">
+              <div className="text-[14px] text-[#cfd5e0]">
+                当前筛选条件下无匹配帧（已隐藏 {rawRows.length} 帧
+                {session.directionFilter !== "all"
+                  ? `，仅看 ${session.directionFilter.toUpperCase()}`
+                  : ""}
+                ）
               </div>
-              <HintRow label="连接 / 断开当前串口" shortcut="F5" />
-              <HintRow label="打开快捷命令面板" shortcut="Ctrl+K" />
-              <HintRow label="终端日志过滤" shortcut="Ctrl+F" />
-              <HintRow label="新建串口会话标签" shortcut="Ctrl+T" />
-              <HintRow label="载入 / 直发槽位 1–8" shortcut="Ctrl+(Shift)+1..8" />
-              <HintRow label="切换串口 / 指令 / 传输面板" shortcut="Alt+1 / 2 / 3" />
+              <button
+                type="button"
+                onClick={() =>
+                  updateSession(session.id, {
+                    directionFilter: "all",
+                    searchQuery: "",
+                  })
+                }
+                className="h-[28px] px-3 rounded-[5px] bg-[#313644] hover:bg-[#3d4456] border border-[#4b505d] text-[12.5px] text-[#f0f2f6] cursor-pointer"
+              >
+                恢复显示全部
+              </button>
             </div>
-          </div>
+          ) : (
+            <div className="h-full flex flex-col items-center justify-center select-none">
+              <div className="space-y-3 text-[13px]">
+                <div className="text-center text-[15px] text-[#f0f2f6] mb-4 font-medium">
+                  {frozen
+                    ? "终端视图已冻结"
+                    : session.status === "reconnecting"
+                      ? `等待 ${session.port} 重新接入并自动重连...`
+                      : connected
+                        ? `${session.port} 已就绪，等待串口数据`
+                        : session.port
+                          ? `已选择 ${session.port}，点击右上角「连接」或按 F5 开始`
+                          : "未检测到硬件串口，请接入 USB 转串口设备"}
+                </div>
+                <HintRow label="连接 / 断开当前串口" shortcut="F5" />
+                <HintRow label="打开快捷命令面板" shortcut="Ctrl+K" />
+                <HintRow label="终端日志过滤" shortcut="Ctrl+F" />
+                <HintRow label="新建串口会话标签" shortcut="Ctrl+T" />
+                <HintRow label="载入 / 直发槽位 1–8" shortcut="Ctrl+(Shift)+1..8" />
+                <HintRow label="切换串口 / 指令 / 传输面板" shortcut="Alt+1 / 2 / 3" />
+              </div>
+            </div>
+          )
         ) : (
           <div
             style={{

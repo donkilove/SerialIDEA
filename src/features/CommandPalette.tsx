@@ -23,6 +23,7 @@ export function CommandPalette() {
   const toggleRightPanel = useWorkbenchStore((s) => s.toggleRightPanel);
   const plotterOpen = useWorkbenchStore((s) => s.plotterOpen);
   const setPlotterOpen = useWorkbenchStore((s) => s.setPlotterOpen);
+  const updateSession = useWorkbenchStore((s) => s.updateSession);
   const applyCommandPreset = useWorkbenchStore((s) => s.applyCommandPreset);
   const exportSessionLog = useWorkbenchStore((s) => s.exportSessionLog);
 
@@ -70,6 +71,24 @@ export function CommandPalette() {
         group: "操作",
         label: "导出 RX 原始二进制 (.bin)",
         run: () => void exportSessionLog(session.id, "rx-raw"),
+      },
+      {
+        id: "act-dir-all",
+        group: "视图",
+        label: "终端显示全部方向 (TX + RX)",
+        run: () => updateSession(session.id, { directionFilter: "all" }),
+      },
+      {
+        id: "act-dir-rx",
+        group: "视图",
+        label: "终端只看接收 (仅 RX)",
+        run: () => updateSession(session.id, { directionFilter: "rx" }),
+      },
+      {
+        id: "act-dir-tx",
+        group: "视图",
+        label: "终端只看发送 (仅 TX)",
+        run: () => updateSession(session.id, { directionFilter: "tx" }),
       },
       {
         id: "act-panel-ports",
@@ -137,6 +156,7 @@ export function CommandPalette() {
     toggleRightPanel,
     plotterOpen,
     setPlotterOpen,
+    updateSession,
     applyCommandPreset,
   ]);
 

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import * as ipc from "../lib/ipc";
-import { buildTimestampFilename, formatPacketText } from "../lib/format";
+import { buildTimestampFilename, filterPackets, formatPacketText } from "../lib/format";
 import { DEFAULT_HIGHLIGHT_RULES } from "../lib/highlight";
 import {
   DEFAULT_AUTO_REPLY_RULES,
@@ -89,6 +89,7 @@ function createSession(
     rxRate: 0,
     txRate: 0,
     viewMode: settings.view_mode || "T",
+    directionFilter: "all",
     textEncoding: settings.text_encoding === "gb18030" ? "gb18030" : "utf-8",
     sendMode: settings.send_mode || "T",
     checksum: settings.checksum || "N",
@@ -912,7 +913,14 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       const session = get().sessions.find((s) => s.id === sessionId);
       if (!session) return;
       try {
-        const rows = session.frozenPackets ?? session.packets;
+        const source = session.frozenPackets ?? session.packets;
+        const rows = filterPackets(
+          source,
+          session.directionFilter,
+          session.searchQuery,
+          session.viewMode,
+          session.textEncoding
+        );
         const text = rows
           .map((pkt) => {
             const dir = pkt.tx ? "TX" : "RX";
