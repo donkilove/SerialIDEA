@@ -41,7 +41,7 @@ SerialIDEA/
             ├── codec.rs         # UTF-8/HEX/DEC 编解码、XOR/SUM/CRC16、4096 帧日志缓冲
             ├── link.rs          # 独立串口 I/O 线程、有界队列、文件发送与写盘抓包
             ├── session.rs       # 多会话 SessionManager 与 20 ms 批合并事件泵
-            └── settings.rs      # settings.ini 与 commands.json 持久化
+            └── settings.rs      # 配置运行时校验、备份恢复与原子持久化
 ```
 
 ## 2. 线程模型与高吞吐背压
@@ -66,10 +66,12 @@ flowchart LR
 5. **日志清理屏障**：`Log::clear` 会推进 clear epoch；事件泵 flush 时丢弃旧 epoch 中尚未发送的帧，避免清空后旧数据重新出现。
 6. **跨包分析流**：自动应答与序列通过每会话 `RxAnalysisStream` 共享有界原始字节和流式文本缓冲，每条规则持有独立游标，可在 UTF-8/GB18030 多字节字符和 HEX/正则模式跨 `Packet` 边界时保持匹配状态。
 7. **波形流解析**：`PlotStreamDecoder` 为文本遥测保留未完成行，为 VOFA+ JustFloat 保留未完成二进制帧，避免每次 IPC 批次重新解释半包。
+8. **配置加载与恢复**：`settings.rs` 对 INI、指令、高亮、自动应答、序列和窗口布局执行统一的运行时校验，包括数量、长度、枚举、ID 唯一性、HEX 与 ECMAScript 正则合法性。读取顺序为新版主文件、新版备份、旧版主文件、旧版备份；单个 JSON 或 INI 损坏时自动尝试下一候选，超过 4 MiB 的文件不会被载入。
+9. **原子持久化**：所有配置文件先写入同目录临时文件并执行 `flush` + `sync_all`，Windows 使用带 `REPLACE_EXISTING | WRITE_THROUGH` 的 `MoveFileExW` 替换主文件；覆盖前保留上一份 `.bak`，主文件已删除时同步清理陈旧备份，避免旧配置被意外复活。
 
 ## 3. 体积控制策略
 
-- **Rust 端**：`[profile.release]` 启用 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`；不引入多余重型 crate。
+- **Rust 端**：`[profile.release]` 启用 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`；只引入 `regress` 用于按 ECMAScript 语义校验用户正则，避免前后端语法偏差。
 - **前端端**：使用 Vite + React 19 + Tailwind CSS v4 按需编译，图标用 Tree-shake 友好的 `lucide-react`，系统字体栈优先，不打包重型 UI 组件库或大型字体文件。
 - **运行时**：Windows 10/11 直接使用系统自带 Evergreen WebView2 Runtime。
 

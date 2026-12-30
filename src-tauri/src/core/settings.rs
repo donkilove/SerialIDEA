@@ -1,5 +1,31 @@
-use serde::{Deserialize, Serialize};
-use std::{env, fs, io, path::PathBuf};
+use crate::core::codec;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    collections::HashSet,
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_CONFIG_ITEMS: usize = 512;
+const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+const MAX_PATTERN_CHARS: usize = 4096;
+const MAX_ID_BYTES: usize = 128;
+const MAX_NAME_CHARS: usize = 256;
+const MAX_PRESET_BYTES: usize = 64 * 1024;
+const MAX_SEQUENCE_STEPS: usize = 256;
+const MAX_SEQUENCE_LOOPS: u32 = 9999;
+const MAX_AUTO_REPLY_DELAY_MS: u64 = 10_000;
+const MAX_SEQUENCE_DELAY_MS: u64 = 3_600_000;
+const MAX_SEQUENCE_TIMEOUT_MS: u64 = 3_600_000;
+
+static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
@@ -160,6 +186,8 @@ impl WorkbenchLayout {
         self.right_width = self.right_width.clamp(220, 460);
         self.composer_height = self.composer_height.clamp(116, 360);
         self.plotter_height = self.plotter_height.clamp(150, 480);
+        self.window_width = self.window_width.map(|width| width.clamp(960, 16_384));
+        self.window_height = self.window_height.map(|height| height.clamp(620, 16_384));
         if let Some(ref p) = self.left_panel
             && !matches!(
                 p.as_str(),
@@ -179,10 +207,18 @@ impl WorkbenchLayout {
 
 impl Settings {
     pub fn load() -> Self {
+        for contents in read_config_contents("settings.ini") {
+            let (settings, recognized) = Self::parse_ini(&contents);
+            if recognized > 0 {
+                return settings.normalized();
+            }
+        }
+        Self::default()
+    }
+
+    fn parse_ini(contents: &str) -> (Self, usize) {
         let mut settings = Self::default();
-        let Some(contents) = read_config_file("settings.ini") else {
-            return settings;
-        };
+        let mut recognized = 0usize;
         for line in contents.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -194,197 +230,481 @@ impl Settings {
             {
                 if let Some(preset) = decode_preset(value) {
                     settings.presets[slot] = preset;
+                    recognized += 1;
                 }
                 continue;
             }
             match key {
                 "port" if !value.is_empty() && value != "模拟回环" => {
-                    settings.port = value.into()
+                    settings.port = single_line(value);
+                    recognized += 1;
                 }
-                "baud" if value.parse::<u32>().is_ok_and(|n| n > 0) => settings.baud = value.into(),
-                "bits" if matches!(value, "5" | "6" | "7" | "8") => settings.bits = value.into(),
-                "stop" if matches!(value, "1" | "2") => settings.stop = value.into(),
+                "baud" if value.parse::<u32>().is_ok_and(|n| n > 0) => {
+                    settings.baud = value.into();
+                    recognized += 1;
+                }
+                "bits" if matches!(value, "5" | "6" | "7" | "8") => {
+                    settings.bits = value.into();
+                    recognized += 1;
+                }
+                "stop" if matches!(value, "1" | "2") => {
+                    settings.stop = value.into();
+                    recognized += 1;
+                }
                 "parity" if matches!(value, "N" | "O" | "E") => {
-                    settings.parity = value.chars().next().unwrap()
+                    settings.parity = value.chars().next().unwrap();
+                    recognized += 1;
                 }
                 "flow" if matches!(value, "N" | "H" | "S") => {
-                    settings.flow = value.chars().next().unwrap()
+                    settings.flow = value.chars().next().unwrap();
+                    recognized += 1;
                 }
                 "send_mode" if matches!(value, "T" | "H" | "D") => {
-                    settings.send_mode = value.chars().next().unwrap()
+                    settings.send_mode = value.chars().next().unwrap();
+                    recognized += 1;
                 }
-                "hex_send" => settings.send_mode = if value == "true" { 'H' } else { 'T' },
+                "hex_send" if parse_bool(value).is_some() => {
+                    settings.send_mode = if parse_bool(value) == Some(true) {
+                        'H'
+                    } else {
+                        'T'
+                    };
+                    recognized += 1;
+                }
                 "checksum"
                     if matches!(
                         value,
                         "N" | "X" | "S" | "L" | "8" | "C" | "M" | "K" | "k" | "3" | "4"
                     ) =>
                 {
-                    settings.checksum = value.chars().next().unwrap()
+                    settings.checksum = value.chars().next().unwrap();
+                    recognized += 1;
                 }
                 "view_mode" if matches!(value, "T" | "H" | "S" | "D") => {
-                    settings.view_mode = value.chars().next().unwrap()
+                    settings.view_mode = value.chars().next().unwrap();
+                    recognized += 1;
                 }
                 "text_encoding" if matches!(value, "utf-8" | "gb18030") => {
-                    settings.text_encoding = value.into()
+                    settings.text_encoding = value.into();
+                    recognized += 1;
                 }
-                "hex_view" => settings.view_mode = if value == "true" { 'H' } else { 'T' },
+                "hex_view" if parse_bool(value).is_some() => {
+                    settings.view_mode = if parse_bool(value) == Some(true) {
+                        'H'
+                    } else {
+                        'T'
+                    };
+                    recognized += 1;
+                }
                 "ending" if value.parse::<usize>().is_ok_and(|n| n < 4) => {
-                    settings.ending = value.parse().unwrap()
+                    settings.ending = value.parse().unwrap();
+                    recognized += 1;
                 }
-                "follow" => settings.follow = value == "true",
-                "show_time" => settings.show_time = value == "true",
-                "auto_reconnect" => settings.auto_reconnect = value == "true",
+                "follow" if parse_bool(value).is_some() => {
+                    settings.follow = parse_bool(value).unwrap();
+                    recognized += 1;
+                }
+                "show_time" if parse_bool(value).is_some() => {
+                    settings.show_time = parse_bool(value).unwrap();
+                    recognized += 1;
+                }
+                "auto_reconnect" if parse_bool(value).is_some() => {
+                    settings.auto_reconnect = parse_bool(value).unwrap();
+                    recognized += 1;
+                }
                 "interval_ms" if parse_interval(value).is_some() => {
-                    settings.interval_ms = value.parse().unwrap()
+                    settings.interval_ms = value.parse().unwrap();
+                    recognized += 1;
                 }
                 "frame_mode" if matches!(value, "I" | "N" | "R") => {
-                    settings.frame_mode = value.chars().next().unwrap()
+                    settings.frame_mode = value.chars().next().unwrap();
+                    recognized += 1;
                 }
                 "frame_timeout_ms" if value.parse::<u64>().is_ok_and(|n| n <= 5000) => {
-                    settings.frame_timeout_ms = value.parse().unwrap()
+                    settings.frame_timeout_ms = value.parse().unwrap();
+                    recognized += 1;
                 }
-                "frame_header" => settings.frame_header = value.into(),
-                "frame_footer" => settings.frame_footer = value.into(),
-                "escape_text" => settings.escape_text = value == "true",
+                "frame_header" if is_valid_hex_field(value) => {
+                    settings.frame_header = normalize_hex_field(value);
+                    recognized += 1;
+                }
+                "frame_footer" if is_valid_hex_field(value) => {
+                    settings.frame_footer = normalize_hex_field(value);
+                    recognized += 1;
+                }
+                "escape_text" if parse_bool(value).is_some() => {
+                    settings.escape_text = parse_bool(value).unwrap();
+                    recognized += 1;
+                }
                 _ => {}
             }
         }
-        settings
+        (settings, recognized)
+    }
+
+    pub fn normalized(mut self) -> Self {
+        let defaults = Self::default();
+        self.port = truncate_string(single_line(&self.port), MAX_NAME_CHARS);
+        if !self.baud.parse::<u32>().is_ok_and(|baud| baud > 0) {
+            self.baud = defaults.baud;
+        }
+        if !matches!(self.bits.as_str(), "5" | "6" | "7" | "8") {
+            self.bits = defaults.bits;
+        }
+        if !matches!(self.stop.as_str(), "1" | "2") {
+            self.stop = defaults.stop;
+        }
+        if !matches!(self.parity, 'N' | 'O' | 'E') {
+            self.parity = defaults.parity;
+        }
+        if !matches!(self.flow, 'N' | 'H' | 'S') {
+            self.flow = defaults.flow;
+        }
+        if !valid_data_mode(self.send_mode) {
+            self.send_mode = defaults.send_mode;
+        }
+        if !valid_checksum(self.checksum) {
+            self.checksum = defaults.checksum;
+        }
+        if !valid_view_mode(self.view_mode) {
+            self.view_mode = defaults.view_mode;
+        }
+        if !matches!(self.text_encoding.as_str(), "utf-8" | "gb18030") {
+            self.text_encoding = defaults.text_encoding;
+        }
+        if self.ending >= 4 {
+            self.ending = defaults.ending;
+        }
+        if !(1..=3_600_000).contains(&self.interval_ms) {
+            self.interval_ms = defaults.interval_ms;
+        }
+        if !matches!(self.frame_mode, 'I' | 'N' | 'R') {
+            self.frame_mode = defaults.frame_mode;
+        }
+        self.frame_timeout_ms = self.frame_timeout_ms.min(5000);
+        self.frame_header = normalize_hex_field(&self.frame_header);
+        self.frame_footer = normalize_hex_field(&self.frame_footer);
+
+        self.presets.truncate(8);
+        while self.presets.len() < 8 {
+            self.presets.push(String::new());
+        }
+        for preset in &mut self.presets {
+            truncate_utf8(preset, MAX_PRESET_BYTES);
+        }
+        self
     }
 
     pub fn save(&self) -> io::Result<()> {
+        let settings = self.clone().normalized();
         let path = settings_path()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-        let parent = path.parent().expect("settings path has a parent");
-        fs::create_dir_all(parent)?;
         let mut contents = format!(
             "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\ntext_encoding={}\nending={}\nfollow={}\nshow_time={}\nauto_reconnect={}\ninterval_ms={}\nframe_mode={}\nframe_timeout_ms={}\nframe_header={}\nframe_footer={}\nescape_text={}\n",
-            self.port,
-            self.baud,
-            self.bits,
-            self.stop,
-            self.parity,
-            self.flow,
-            self.send_mode,
-            self.checksum,
-            self.view_mode,
-            self.text_encoding,
-            self.ending,
-            self.follow,
-            self.show_time,
-            self.auto_reconnect,
-            self.interval_ms,
-            self.frame_mode,
-            self.frame_timeout_ms,
-            self.frame_header,
-            self.frame_footer,
-            self.escape_text,
+            settings.port,
+            settings.baud,
+            settings.bits,
+            settings.stop,
+            settings.parity,
+            settings.flow,
+            settings.send_mode,
+            settings.checksum,
+            settings.view_mode,
+            settings.text_encoding,
+            settings.ending,
+            settings.follow,
+            settings.show_time,
+            settings.auto_reconnect,
+            settings.interval_ms,
+            settings.frame_mode,
+            settings.frame_timeout_ms,
+            settings.frame_header,
+            settings.frame_footer,
+            settings.escape_text,
         );
-        for (slot, preset) in self.presets.iter().take(8).enumerate() {
+        for (slot, preset) in settings.presets.iter().enumerate() {
             contents.push_str(&format!("preset_{slot}={}", encode_preset(preset)));
             contents.push('\n');
         }
-        fs::write(path, contents)
+        atomic_write_config(&path, contents.as_bytes(), |existing| {
+            std::str::from_utf8(existing).is_ok_and(|contents| Self::parse_ini(contents).1 > 0)
+        })
     }
 }
 
 pub fn load_commands() -> Vec<CommandPreset> {
-    let Some(contents) = read_config_file("commands.json") else {
-        return default_commands();
-    };
-    serde_json::from_str(&contents).unwrap_or_else(|_| default_commands())
+    load_json_vec("commands.json", sanitize_commands, default_commands)
+}
+
+fn sanitize_commands(commands: Vec<CommandPreset>) -> Vec<CommandPreset> {
+    let mut ids = HashSet::new();
+    commands
+        .into_iter()
+        .take(MAX_CONFIG_ITEMS)
+        .filter_map(|mut command| {
+            command.id = single_line(command.id.trim());
+            if command.id.is_empty()
+                || command.id.len() > MAX_ID_BYTES
+                || !ids.insert(command.id.clone())
+            {
+                return None;
+            }
+            command.group = truncate_string(single_line(command.group.trim()), MAX_NAME_CHARS);
+            if command.group.is_empty() {
+                command.group = "未分组".into();
+            }
+            command.name = truncate_string(single_line(command.name.trim()), MAX_NAME_CHARS);
+            if command.name.is_empty()
+                || command.payload.trim().is_empty()
+                || command.payload.len() > MAX_PAYLOAD_BYTES
+            {
+                return None;
+            }
+            if !valid_data_mode(command.mode) {
+                command.mode = 'T';
+            }
+            if !valid_checksum(command.checksum) {
+                command.checksum = 'N';
+            }
+            if command.ending >= 4 {
+                command.ending = 0;
+            }
+            Some(command)
+        })
+        .collect()
 }
 
 pub fn save_commands(commands: &[CommandPreset]) -> io::Result<()> {
-    let path = commands_path()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-    let parent = path.parent().expect("commands path has a parent");
-    fs::create_dir_all(parent)?;
-    let data = serde_json::to_string_pretty(commands).map_err(io::Error::other)?;
-    fs::write(path, data)
+    save_json_config(commands_path(), &sanitize_commands(commands.to_vec()))
 }
 
 pub fn load_highlights() -> Vec<HighlightRule> {
-    let Some(contents) = read_config_file("highlights.json") else {
-        return default_highlights();
-    };
-    serde_json::from_str(&contents)
-        .map(sanitize_highlights)
-        .unwrap_or_else(|_| default_highlights())
+    load_json_vec("highlights.json", sanitize_highlights, default_highlights)
 }
 
 fn sanitize_highlights(rules: Vec<HighlightRule>) -> Vec<HighlightRule> {
+    let mut ids = HashSet::new();
     rules
         .into_iter()
-        .filter(|rule| {
-            !rule.id.trim().is_empty()
-                && !rule.pattern.trim().is_empty()
-                && matches!(
+        .take(MAX_CONFIG_ITEMS)
+        .filter_map(|mut rule| {
+            rule.id = single_line(rule.id.trim());
+            rule.pattern = truncate_string(rule.pattern.trim().to_string(), MAX_PATTERN_CHARS);
+            if rule.id.is_empty()
+                || rule.id.len() > MAX_ID_BYTES
+                || rule.pattern.is_empty()
+                || !ids.insert(rule.id.clone())
+                || !matches!(
                     rule.color.as_str(),
                     "red" | "amber" | "green" | "blue" | "purple"
                 )
+            {
+                return None;
+            }
+            if rule.is_regex && !valid_regex(&rule.pattern) {
+                rule.enabled = false;
+            }
+            Some(rule)
         })
         .collect()
 }
 
 pub fn save_highlights(rules: &[HighlightRule]) -> io::Result<()> {
-    let path = highlights_path()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-    let parent = path.parent().expect("highlights path has a parent");
-    fs::create_dir_all(parent)?;
-    let data = serde_json::to_string_pretty(rules).map_err(io::Error::other)?;
-    fs::write(path, data)
+    save_json_config(highlights_path(), &sanitize_highlights(rules.to_vec()))
 }
 
 pub fn load_auto_replies() -> Vec<AutoReplyRule> {
-    let Some(contents) = read_config_file("autoreply.json") else {
-        return default_auto_replies();
-    };
-    serde_json::from_str(&contents).unwrap_or_else(|_| default_auto_replies())
+    load_json_vec(
+        "autoreply.json",
+        sanitize_auto_replies,
+        default_auto_replies,
+    )
+}
+
+fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Vec<AutoReplyRule> {
+    let mut ids = HashSet::new();
+    rules
+        .into_iter()
+        .take(MAX_CONFIG_ITEMS)
+        .filter_map(|mut rule| {
+            rule.id = single_line(rule.id.trim());
+            if rule.id.is_empty() || rule.id.len() > MAX_ID_BYTES || !ids.insert(rule.id.clone()) {
+                return None;
+            }
+            rule.name = truncate_string(single_line(rule.name.trim()), MAX_NAME_CHARS);
+            if rule.name.is_empty() {
+                rule.name = "自动应答".into();
+            }
+            if !valid_match_mode(&rule.match_mode) {
+                rule.match_mode = "text".into();
+            }
+            rule.match_pattern =
+                truncate_string(rule.match_pattern.trim().to_string(), MAX_PATTERN_CHARS);
+            if rule.match_pattern.is_empty()
+                || (rule.match_mode == "hex"
+                    && codec::parse_hex_bytes(&rule.match_pattern, "invalid").is_err())
+                || rule.reply_payload.trim().is_empty()
+                || rule.reply_payload.len() > MAX_PAYLOAD_BYTES
+            {
+                return None;
+            }
+            if rule.match_mode == "regex" && !valid_regex(&rule.match_pattern) {
+                rule.enabled = false;
+            }
+            if !valid_data_mode(rule.reply_mode) {
+                rule.reply_mode = 'T';
+            }
+            if !valid_checksum(rule.reply_checksum) {
+                rule.reply_checksum = 'N';
+            }
+            if rule.reply_ending >= 4 {
+                rule.reply_ending = 0;
+            }
+            rule.delay_ms = rule.delay_ms.min(MAX_AUTO_REPLY_DELAY_MS);
+            Some(rule)
+        })
+        .collect()
 }
 
 pub fn save_auto_replies(rules: &[AutoReplyRule]) -> io::Result<()> {
-    let path = auto_replies_path()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-    let parent = path.parent().expect("auto_replies path has a parent");
-    fs::create_dir_all(parent)?;
-    let data = serde_json::to_string_pretty(rules).map_err(io::Error::other)?;
-    fs::write(path, data)
+    save_json_config(auto_replies_path(), &sanitize_auto_replies(rules.to_vec()))
 }
 
 pub fn load_sequences() -> Vec<CommandSequence> {
-    let Some(contents) = read_config_file("sequences.json") else {
-        return default_sequences();
-    };
-    serde_json::from_str(&contents).unwrap_or_else(|_| default_sequences())
+    load_json_vec("sequences.json", sanitize_sequences, default_sequences)
+}
+
+fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Vec<CommandSequence> {
+    let mut sequence_ids = HashSet::new();
+    sequences
+        .into_iter()
+        .take(MAX_CONFIG_ITEMS)
+        .filter_map(|mut sequence| {
+            sequence.id = single_line(sequence.id.trim());
+            if sequence.id.is_empty()
+                || sequence.id.len() > MAX_ID_BYTES
+                || !sequence_ids.insert(sequence.id.clone())
+            {
+                return None;
+            }
+            sequence.name = truncate_string(single_line(sequence.name.trim()), MAX_NAME_CHARS);
+            if sequence.name.is_empty() {
+                sequence.name = "测试序列".into();
+            }
+            sequence.loops = sequence.loops.min(MAX_SEQUENCE_LOOPS);
+            sequence.steps.truncate(MAX_SEQUENCE_STEPS);
+
+            let mut step_ids = HashSet::new();
+            sequence.steps = sequence
+                .steps
+                .into_iter()
+                .filter_map(|mut step| {
+                    step.id = single_line(step.id.trim());
+                    if step.id.is_empty()
+                        || step.id.len() > MAX_ID_BYTES
+                        || !step_ids.insert(step.id.clone())
+                    {
+                        return None;
+                    }
+                    step.name = truncate_string(single_line(step.name.trim()), MAX_NAME_CHARS);
+                    if step.name.is_empty() {
+                        step.name = "步骤".into();
+                    }
+                    if step.payload.trim().is_empty() || step.payload.len() > MAX_PAYLOAD_BYTES {
+                        return None;
+                    }
+                    if !valid_data_mode(step.mode) {
+                        step.mode = 'T';
+                    }
+                    if !valid_checksum(step.checksum) {
+                        step.checksum = 'N';
+                    }
+                    if step.ending >= 4 {
+                        step.ending = 0;
+                    }
+                    step.delay_ms = step.delay_ms.min(MAX_SEQUENCE_DELAY_MS);
+                    if !valid_match_mode(&step.expect_mode) {
+                        step.expect_mode = "text".into();
+                    }
+                    step.expect_pattern =
+                        truncate_string(step.expect_pattern.trim().to_string(), MAX_PATTERN_CHARS);
+                    if step.expect_mode == "hex"
+                        && !step.expect_pattern.is_empty()
+                        && codec::parse_hex_bytes(&step.expect_pattern, "invalid").is_err()
+                    {
+                        step.enabled = false;
+                    }
+                    if step.expect_mode == "regex" && !valid_regex(&step.expect_pattern) {
+                        step.enabled = false;
+                    }
+                    step.timeout_ms = step.timeout_ms.clamp(50, MAX_SEQUENCE_TIMEOUT_MS);
+                    Some(step)
+                })
+                .collect();
+            Some(sequence)
+        })
+        .collect()
 }
 
 pub fn save_sequences(sequences: &[CommandSequence]) -> io::Result<()> {
-    let path = sequences_path()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-    let parent = path.parent().expect("sequences path has a parent");
-    fs::create_dir_all(parent)?;
-    let data = serde_json::to_string_pretty(sequences).map_err(io::Error::other)?;
-    fs::write(path, data)
+    save_json_config(sequences_path(), &sanitize_sequences(sequences.to_vec()))
+}
+
+fn load_json_vec<T>(
+    filename: &str,
+    sanitize: fn(Vec<T>) -> Vec<T>,
+    defaults: fn() -> Vec<T>,
+) -> Vec<T>
+where
+    T: DeserializeOwned,
+{
+    parse_json_vec_contents(read_config_contents(filename), sanitize, defaults)
+}
+
+fn parse_json_vec_contents<T>(
+    contents: Vec<String>,
+    sanitize: fn(Vec<T>) -> Vec<T>,
+    defaults: fn() -> Vec<T>,
+) -> Vec<T>
+where
+    T: DeserializeOwned,
+{
+    for text in contents {
+        if let Ok(items) = serde_json::from_str::<Vec<T>>(&text) {
+            return sanitize(items);
+        }
+    }
+    defaults()
+}
+
+fn save_json_config<T: Serialize + DeserializeOwned>(
+    path: Option<PathBuf>,
+    value: &[T],
+) -> io::Result<()> {
+    let path =
+        path.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
+    let data = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    atomic_write_config(&path, &data, |existing| {
+        serde_json::from_slice::<Vec<T>>(existing).is_ok()
+    })
 }
 
 pub fn load_layout() -> WorkbenchLayout {
-    let Some(contents) = read_config_file("layout.json") else {
-        return WorkbenchLayout::default();
-    };
-    serde_json::from_str::<WorkbenchLayout>(&contents)
-        .map(WorkbenchLayout::clamped)
-        .unwrap_or_default()
+    for contents in read_config_contents("layout.json") {
+        if let Ok(layout) = serde_json::from_str::<WorkbenchLayout>(&contents) {
+            return layout.clamped();
+        }
+    }
+    WorkbenchLayout::default()
 }
 
 pub fn save_layout(layout: &WorkbenchLayout) -> io::Result<()> {
     let path = layout_path()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-    let parent = path.parent().expect("layout path has a parent");
-    fs::create_dir_all(parent)?;
-    let data = serde_json::to_string_pretty(layout).map_err(io::Error::other)?;
-    fs::write(path, data)
+    let data = serde_json::to_vec_pretty(&layout.clone().clamped()).map_err(io::Error::other)?;
+    atomic_write_config(&path, &data, |existing| {
+        serde_json::from_slice::<WorkbenchLayout>(existing).is_ok()
+    })
 }
 
 pub fn default_sequences() -> Vec<CommandSequence> {
@@ -511,6 +831,86 @@ fn default_commands() -> Vec<CommandPreset> {
     ]
 }
 
+fn valid_data_mode(mode: char) -> bool {
+    matches!(mode, 'T' | 'H' | 'D')
+}
+
+fn valid_view_mode(mode: char) -> bool {
+    matches!(mode, 'T' | 'H' | 'S' | 'D')
+}
+
+fn valid_checksum(checksum: char) -> bool {
+    matches!(
+        checksum,
+        'N' | 'X' | 'S' | 'L' | '8' | 'C' | 'M' | 'K' | 'k' | '3' | '4'
+    )
+}
+
+fn valid_match_mode(mode: &str) -> bool {
+    matches!(mode, "text" | "hex" | "regex")
+}
+
+fn valid_regex(pattern: &str) -> bool {
+    regress::Regex::with_flags(pattern, "i").is_ok()
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn single_line(value: &str) -> String {
+    value
+        .chars()
+        .filter(|ch| !matches!(ch, '\r' | '\n'))
+        .collect()
+}
+
+fn truncate_utf8(value: &mut String, max_bytes: usize) {
+    if value.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value.truncate(end);
+}
+
+fn truncate_string(mut value: String, max_bytes: usize) -> String {
+    truncate_utf8(&mut value, max_bytes);
+    value
+}
+
+fn normalize_hex_field(value: &str) -> String {
+    let digits: String = value
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>()
+        .to_uppercase();
+    if digits.is_empty() {
+        return String::new();
+    }
+    if codec::parse_hex_bytes(&digits, "invalid").is_err() {
+        return String::new();
+    }
+    digits
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| std::str::from_utf8(pair).unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_valid_hex_field(value: &str) -> bool {
+    let digits: String = value.chars().filter(|ch| !ch.is_whitespace()).collect();
+    digits.is_empty()
+        || (digits.len().is_multiple_of(2) && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 pub fn parse_interval(value: &str) -> Option<u64> {
     value
         .parse::<u64>()
@@ -550,13 +950,109 @@ fn legacy_config_dir() -> Option<PathBuf> {
         .map(|root| PathBuf::from(root).join("ComTester"))
 }
 
-fn read_config_file(filename: &str) -> Option<String> {
-    if let Some(dir) = config_dir()
-        && let Ok(contents) = fs::read_to_string(dir.join(filename))
-    {
-        return Some(contents);
+fn config_dirs() -> Vec<PathBuf> {
+    [config_dir(), legacy_config_dir()]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn read_config_contents(filename: &str) -> Vec<String> {
+    let backup_name = format!("{filename}.bak");
+    let mut contents = Vec::new();
+    for dir in config_dirs() {
+        for name in [filename, backup_name.as_str()] {
+            let path = dir.join(name);
+            if fs::metadata(&path).is_ok_and(|metadata| metadata.len() <= MAX_CONFIG_FILE_BYTES)
+                && let Ok(text) = fs::read_to_string(path)
+            {
+                contents.push(text);
+            }
+        }
     }
-    legacy_config_dir().and_then(|dir| fs::read_to_string(dir.join(filename)).ok())
+    contents
+}
+
+fn atomic_write_config(
+    path: &Path,
+    data: &[u8],
+    current_is_valid: impl FnOnce(&[u8]) -> bool,
+) -> io::Result<()> {
+    let _guard = CONFIG_WRITE_LOCK
+        .lock()
+        .map_err(|_| io::Error::other("配置写入锁异常"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let backup = path.with_file_name(format!(
+        "{}.bak",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    if path.exists() {
+        let existing = fs::read(path)?;
+        if current_is_valid(&existing) {
+            atomic_replace_bytes(&backup, &existing)?;
+        }
+    } else if backup.exists() {
+        fs::remove_file(backup)?;
+    }
+
+    atomic_replace_bytes(path, data)
+}
+
+fn atomic_replace_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
+    let temp = unique_temp_path(path);
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp)?;
+        file.write_all(data)?;
+        file.flush()?;
+        file.sync_all()?;
+        drop(file);
+        replace_file(&temp, path)
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn unique_temp_path(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let sequence = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), sequence))
+}
+
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    let result = unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
 }
 
 fn settings_path() -> Option<PathBuf> {
@@ -597,6 +1093,194 @@ mod tests {
     }
 
     #[test]
+    fn invalid_primary_json_falls_back_to_next_candidate() {
+        let valid = r#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":1}]"#;
+        let parsed = parse_json_vec_contents(
+            vec!["{broken".into(), valid.into()],
+            sanitize_commands,
+            default_commands,
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "ok");
+    }
+
+    #[test]
+    fn settings_normalization_bounds_and_repairs_values() {
+        let mut settings = Settings {
+            baud: "0".into(),
+            bits: "9".into(),
+            frame_timeout_ms: 99_999,
+            frame_header: "aa?55".into(),
+            frame_footer: "0d 0a".into(),
+            presets: (0..10).map(|index| index.to_string()).collect(),
+            ..Settings::default()
+        };
+        settings = settings.normalized();
+
+        assert_eq!(settings.baud, "115200");
+        assert_eq!(settings.bits, "8");
+        assert_eq!(settings.frame_timeout_ms, 5000);
+        assert_eq!(settings.frame_header, "");
+        assert_eq!(settings.frame_footer, "0D 0A");
+        assert_eq!(settings.presets.len(), 8);
+    }
+
+    #[test]
+    fn settings_parser_rejects_loose_enums_and_invalid_boolean_values() {
+        let (settings, recognized) = Settings::parse_ini(
+            "send_mode=HELLO\nchecksum=XX\nview_mode=text\nfollow=yes\nframe_footer=0\n",
+        );
+        assert_eq!(recognized, 0);
+        assert_eq!(settings.send_mode, Settings::default().send_mode);
+        assert_eq!(settings.checksum, Settings::default().checksum);
+        assert_eq!(settings.view_mode, Settings::default().view_mode);
+        assert_eq!(settings.follow, Settings::default().follow);
+        assert_eq!(settings.frame_footer, "");
+
+        let (settings, recognized) = Settings::parse_ini(
+            "send_mode=H\nchecksum=C\nview_mode=S\nfollow=false\nframe_footer=0d 0a\n",
+        );
+        assert_eq!(recognized, 5);
+        assert_eq!(settings.send_mode, 'H');
+        assert_eq!(settings.checksum, 'C');
+        assert_eq!(settings.view_mode, 'S');
+        assert!(!settings.follow);
+        assert_eq!(settings.frame_footer, "0D 0A");
+    }
+
+    #[test]
+    fn command_validation_drops_duplicates_and_repairs_enums() {
+        let command = |id: &str, payload: &str, mode: char| CommandPreset {
+            id: id.into(),
+            group: " group ".into(),
+            name: " command ".into(),
+            payload: payload.into(),
+            mode,
+            checksum: '?',
+            ending: 9,
+        };
+        let commands = sanitize_commands(vec![
+            command("one", "AT", '?'),
+            command("one", "DUP", 'T'),
+            command("two", "", 'H'),
+            command("three", "01 03", 'H'),
+        ]);
+
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].id, "one");
+        assert_eq!(commands[0].group, "group");
+        assert_eq!(commands[0].mode, 'T');
+        assert_eq!(commands[0].checksum, 'N');
+        assert_eq!(commands[0].ending, 0);
+        assert_eq!(commands[1].id, "three");
+    }
+
+    #[test]
+    fn auto_reply_validation_rejects_bad_hex_and_clamps_delay() {
+        let rule = |id: &str, pattern: &str| AutoReplyRule {
+            id: id.into(),
+            name: " rule ".into(),
+            enabled: true,
+            match_mode: "hex".into(),
+            match_pattern: pattern.into(),
+            reply_payload: "OK".into(),
+            reply_mode: '?',
+            reply_checksum: '?',
+            reply_ending: 8,
+            delay_ms: 99_999,
+        };
+        let rules = sanitize_auto_replies(vec![rule("valid", "01 03"), rule("invalid", "01 0")]);
+
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "rule");
+        assert_eq!(rules[0].reply_mode, 'T');
+        assert_eq!(rules[0].reply_checksum, 'N');
+        assert_eq!(rules[0].reply_ending, 0);
+        assert_eq!(rules[0].delay_ms, MAX_AUTO_REPLY_DELAY_MS);
+    }
+
+    #[test]
+    fn sequence_validation_bounds_steps_and_disables_invalid_expectation() {
+        let sequences = sanitize_sequences(vec![CommandSequence {
+            id: " seq ".into(),
+            name: " sequence ".into(),
+            loops: 99_999,
+            stop_on_fail: true,
+            steps: vec![
+                SequenceStep {
+                    id: "step".into(),
+                    name: " step ".into(),
+                    enabled: true,
+                    payload: "01".into(),
+                    mode: '?',
+                    checksum: '?',
+                    ending: 8,
+                    delay_ms: u64::MAX,
+                    expect_mode: "hex".into(),
+                    expect_pattern: "0".into(),
+                    timeout_ms: 1,
+                },
+                SequenceStep {
+                    id: "step".into(),
+                    name: "duplicate".into(),
+                    enabled: true,
+                    payload: "02".into(),
+                    mode: 'H',
+                    checksum: 'N',
+                    ending: 0,
+                    delay_ms: 0,
+                    expect_mode: "text".into(),
+                    expect_pattern: String::new(),
+                    timeout_ms: 1000,
+                },
+            ],
+        }]);
+
+        assert_eq!(sequences.len(), 1);
+        assert_eq!(sequences[0].id, "seq");
+        assert_eq!(sequences[0].loops, MAX_SEQUENCE_LOOPS);
+        assert_eq!(sequences[0].steps.len(), 1);
+        let step = &sequences[0].steps[0];
+        assert_eq!(step.mode, 'T');
+        assert_eq!(step.checksum, 'N');
+        assert_eq!(step.ending, 0);
+        assert_eq!(step.delay_ms, MAX_SEQUENCE_DELAY_MS);
+        assert_eq!(step.expect_pattern, "0");
+        assert_eq!(step.timeout_ms, 50);
+        assert!(!step.enabled);
+    }
+
+    #[test]
+    fn atomic_config_write_replaces_file_and_keeps_last_good_backup() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("serialidea-config-test-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        atomic_write_config(&path, b"first", |_| true).unwrap();
+        atomic_write_config(&path, b"second", |_| true).unwrap();
+        atomic_write_config(&path, b"third", |_| true).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "third");
+        assert_eq!(
+            fs::read_to_string(dir.join("config.json.bak")).unwrap(),
+            "second"
+        );
+
+        fs::write(&path, b"corrupted").unwrap();
+        atomic_write_config(&path, b"fourth", |existing| existing == b"third").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "fourth");
+        assert_eq!(
+            fs::read_to_string(dir.join("config.json.bak")).unwrap(),
+            "second"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn invalid_highlight_entries_are_ignored() {
         let rules = sanitize_highlights(vec![
             HighlightRule {
@@ -624,6 +1308,83 @@ mod tests {
 
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].id, "valid");
+    }
+
+    #[test]
+    fn malformed_regex_rules_are_preserved_but_disabled() {
+        assert!(valid_regex(r"(?<=TEMP=)\d+"));
+        assert!(valid_regex(r"\a"));
+        assert!(valid_regex(r"[\q]"));
+        assert!(!valid_regex("("));
+
+        let highlights = sanitize_highlights(vec![HighlightRule {
+            id: "bad-regex".into(),
+            pattern: "(".into(),
+            is_regex: true,
+            color: "red".into(),
+            enabled: true,
+        }]);
+        assert_eq!(highlights.len(), 1);
+        assert!(!highlights[0].enabled);
+
+        let replies = sanitize_auto_replies(vec![AutoReplyRule {
+            id: "bad-regex".into(),
+            name: "bad".into(),
+            enabled: true,
+            match_mode: "regex".into(),
+            match_pattern: "(".into(),
+            reply_payload: "OK".into(),
+            reply_mode: 'T',
+            reply_checksum: 'N',
+            reply_ending: 0,
+            delay_ms: 0,
+        }]);
+        assert_eq!(replies.len(), 1);
+        assert!(!replies[0].enabled);
+
+        let sequences = sanitize_sequences(vec![CommandSequence {
+            id: "seq".into(),
+            name: "seq".into(),
+            loops: 1,
+            stop_on_fail: true,
+            steps: vec![SequenceStep {
+                id: "step".into(),
+                name: "step".into(),
+                enabled: true,
+                payload: "AT".into(),
+                mode: 'T',
+                checksum: 'N',
+                ending: 1,
+                delay_ms: 0,
+                expect_mode: "regex".into(),
+                expect_pattern: "(".into(),
+                timeout_ms: 1000,
+            }],
+        }]);
+        assert_eq!(sequences.len(), 1);
+        assert!(!sequences[0].steps[0].enabled);
+    }
+
+    #[test]
+    fn successful_write_removes_stale_backup_when_primary_was_deleted() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("serialidea-stale-backup-test-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        atomic_write_config(&path, b"first", |_| true).unwrap();
+        atomic_write_config(&path, b"second", |_| true).unwrap();
+        assert!(dir.join("config.json.bak").exists());
+
+        fs::remove_file(&path).unwrap();
+        atomic_write_config(&path, b"third", |_| true).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "third");
+        assert!(!dir.join("config.json.bak").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
