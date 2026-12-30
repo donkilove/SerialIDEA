@@ -18,6 +18,7 @@ describe("auto-reply matching", () => {
     expect(validateMatchPattern("hex", "01 03")).toBeNull();
     expect(validateMatchPattern("hex", "013")).toContain("成对");
     expect(validateMatchPattern("regex", "(")).toContain("正则无效");
+    expect(validateMatchPattern("regex", "(?=OK)")).toContain("不受支持");
   });
 
   it("matches text, HEX and case-insensitive regex", () => {

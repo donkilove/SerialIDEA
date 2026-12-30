@@ -1,4 +1,5 @@
 import { decodeBytes, formatPacketText } from "./format";
+import { compileSafeRegex, testSafeRegex, validateSafeRegex } from "./safeRegex";
 import type { AutoReplyRule, MatchMode, Packet, TextEncoding } from "../types/serial";
 
 export const DEFAULT_AUTO_REPLY_RULES: AutoReplyRule[] = [
@@ -42,11 +43,8 @@ export function validateMatchPattern(mode: MatchMode, pattern: string): string |
     return "HEX 匹配需成对十六进制字符，例如 01 03";
   }
   if (mode === "regex") {
-    try {
-      new RegExp(pattern, "i");
-    } catch (err) {
-      return `正则无效：${err instanceof Error ? err.message : String(err)}`;
-    }
+    const regexError = validateSafeRegex(pattern);
+    if (regexError) return regexError.replace("正则表达式", "正则");
   }
   return null;
 }
@@ -66,11 +64,8 @@ export function packetMatchesPattern(
   }
   const decoded = decodeBytes(packet.bytes, encoding);
   if (mode === "regex") {
-    try {
-      return new RegExp(pattern, "i").test(decoded);
-    } catch {
-      return false;
-    }
+    const regex = compileSafeRegex(pattern);
+    return regex ? testSafeRegex(regex, decoded) : false;
   }
   return decoded.includes(pattern);
 }

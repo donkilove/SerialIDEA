@@ -43,6 +43,7 @@ export type SessionEvent =
   | {
       kind: "packets";
       packets: Packet[];
+      analysis_packets: Packet[];
       rx: number;
       tx: number;
       lost: number;
@@ -58,6 +59,7 @@ export type SessionEvent =
 export interface SessionBatch {
   session_id: string;
   generation: number;
+  clear_epoch: number;
   events: SessionEvent[];
 }
 

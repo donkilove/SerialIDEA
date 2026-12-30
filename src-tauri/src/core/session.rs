@@ -18,6 +18,7 @@ pub enum SessionEvent {
     Opened,
     Packets {
         packets: Vec<Packet>,
+        analysis_packets: Vec<Packet>,
         rx: u64,
         tx: u64,
         lost: u64,
@@ -48,6 +49,7 @@ pub enum SessionEvent {
 pub struct SessionBatch {
     pub session_id: String,
     pub generation: u64,
+    pub clear_epoch: u64,
     pub events: Vec<SessionEvent>,
 }
 
@@ -200,14 +202,14 @@ impl SessionManager {
         Ok(())
     }
 
-    pub fn clear_log(&self, session_id: &str) -> Result<(), String> {
+    pub fn clear_log(&self, session_id: &str) -> Result<u64, String> {
         let sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
-        if let Some(record) = sessions.get(session_id)
-            && let Ok(mut log) = record.log.lock()
-        {
-            log.clear();
-        }
-        Ok(())
+        let Some(record) = sessions.get(session_id) else {
+            return Ok(0);
+        };
+        let mut log = record.log.lock().map_err(|_| "日志锁异常")?;
+        log.clear();
+        Ok(log.clear_epoch())
     }
 
     pub fn with_log<F, R>(&self, session_id: &str, f: F) -> Result<R, String>
@@ -243,22 +245,31 @@ fn pump_events(
                  events: &mut Vec<SessionEvent>,
                  log: &Arc<Mutex<Log>>,
                  force_stats: bool| {
-        if (!packets.is_empty() || force_stats)
-            && let Ok(guard) = log.lock()
-        {
-            let current_clear_epoch = guard.clear_epoch();
-            events.push(SessionEvent::Packets {
-                packets: packets_for_clear_epoch(packets, current_clear_epoch),
-                rx: guard.rx,
-                tx: guard.tx,
-                lost: guard.lost,
-                expired: guard.expired,
-            });
+        let mut clear_epoch = 0;
+        let mut batch_event = None;
+        if let Ok(guard) = log.lock() {
+            clear_epoch = guard.clear_epoch();
+            if !packets.is_empty() || force_stats {
+                let (display_packets, analysis_packets) =
+                    packets_for_clear_epoch(packets, clear_epoch);
+                batch_event = Some(SessionEvent::Packets {
+                    packets: display_packets,
+                    analysis_packets,
+                    rx: guard.rx,
+                    tx: guard.tx,
+                    lost: guard.lost,
+                    expired: guard.expired,
+                });
+            }
+        }
+        if let Some(event) = batch_event {
+            events.push(event);
         }
         if !events.is_empty() {
             let batch = SessionBatch {
                 session_id: session_id.clone(),
                 generation,
+                clear_epoch,
                 events: std::mem::take(events),
             };
             let _ = channel.send(batch);
@@ -376,6 +387,7 @@ fn pump_events(
                 let _ = channel.send(SessionBatch {
                     session_id: session_id.clone(),
                     generation,
+                    clear_epoch: log.lock().map(|guard| guard.clear_epoch()).unwrap_or(0),
                     events: vec![SessionEvent::Closed],
                 });
                 return;
@@ -406,13 +418,30 @@ fn push_for_generation(
     Some((clear_epoch, (*packet).clone()))
 }
 
-fn packets_for_clear_epoch(packets: &mut Vec<PendingPacket>, clear_epoch: u64) -> Vec<Packet> {
-    std::mem::take(packets)
+fn packets_for_clear_epoch(
+    packets: &mut Vec<PendingPacket>,
+    clear_epoch: u64,
+) -> (Vec<Packet>, Vec<Packet>) {
+    let pending = std::mem::take(packets);
+    let has_stale_packets = pending
+        .iter()
+        .any(|(packet_clear_epoch, _)| *packet_clear_epoch != clear_epoch);
+    let analysis = if has_stale_packets {
+        pending
+            .iter()
+            .filter(|(_, packet)| !packet.tx)
+            .map(|(_, packet)| packet.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let display = pending
         .into_iter()
         .filter_map(|(packet_clear_epoch, packet)| {
             (packet_clear_epoch == clear_epoch).then_some(packet)
         })
-        .collect()
+        .collect();
+    (display, analysis)
 }
 
 #[cfg(test)]
@@ -454,10 +483,40 @@ mod tests {
         log.push("new".into(), false, vec![2]);
 
         let mut pending = vec![(old_clear_epoch, packet(1)), (new_clear_epoch, packet(2))];
-        let kept = packets_for_clear_epoch(&mut pending, new_clear_epoch);
+        let (display, analysis) = packets_for_clear_epoch(&mut pending, new_clear_epoch);
 
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].bytes, [2]);
+        assert_eq!(display.len(), 1);
+        assert_eq!(display[0].bytes, [2]);
+        assert_eq!(analysis.len(), 2);
+        assert_eq!(analysis[0].bytes, [1]);
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn analysis_is_empty_when_display_packets_are_current() {
+        let log = Log::default();
+        let epoch = log.clear_epoch();
+        let mut pending = vec![(epoch, packet(1)), (epoch, packet(2))];
+        pending[1].1.tx = true;
+
+        let (display, analysis) = packets_for_clear_epoch(&mut pending, epoch);
+
+        assert_eq!(display.len(), 2);
+        assert!(analysis.is_empty());
+    }
+
+    #[test]
+    fn analysis_replays_only_rx_packets_when_clear_crosses_pending_batch() {
+        let log = Log::default();
+        let epoch = log.clear_epoch();
+        let stale_epoch = epoch.wrapping_sub(1);
+        let mut pending = vec![(stale_epoch, packet(1)), (stale_epoch, packet(2))];
+        pending[1].1.tx = true;
+
+        let (display, analysis) = packets_for_clear_epoch(&mut pending, epoch);
+
+        assert!(display.is_empty());
+        assert_eq!(analysis.len(), 1);
+        assert!(!analysis[0].tx);
     }
 }

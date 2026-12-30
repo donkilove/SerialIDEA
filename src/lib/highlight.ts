@@ -1,4 +1,11 @@
 import type { HighlightColor, HighlightRule } from "../types/serial";
+import {
+  compileSafeRegex,
+  findRegexSpans,
+  quoteSafeRegex,
+  validateSafeRegex,
+  type SafeRegex,
+} from "./safeRegex";
 
 export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
   {
@@ -63,11 +70,7 @@ export const HIGHLIGHT_STYLES: Record<
 export interface CompiledHighlightRule {
   id: string;
   color: HighlightColor;
-  regex: RegExp;
-}
-
-function escapeRegex(literal: string): string {
-  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  regex: SafeRegex;
 }
 
 export function compileHighlightRules(
@@ -76,13 +79,10 @@ export function compileHighlightRules(
   const out: CompiledHighlightRule[] = [];
   for (const rule of rules) {
     if (!rule.enabled || !rule.pattern.trim()) continue;
-    try {
-      const source = rule.isRegex ? rule.pattern : escapeRegex(rule.pattern);
-      const regex = new RegExp(source, "gi");
-      out.push({ id: rule.id, color: rule.color, regex });
-    } catch {
-      // Ignore malformed user regex gracefully
-    }
+    const source = rule.isRegex ? rule.pattern : quoteSafeRegex(rule.pattern);
+    const regex = compileSafeRegex(source);
+    // Ignore malformed or unsupported user regex gracefully.
+    if (regex) out.push({ id: rule.id, color: rule.color, regex });
   }
   return out;
 }
@@ -93,12 +93,7 @@ export function validateHighlightPattern(
 ): string | null {
   if (!pattern.trim()) return "请输入关键字或正则表达式";
   if (!isRegex) return null;
-  try {
-    new RegExp(pattern, "gi");
-    return null;
-  } catch (err) {
-    return `正则表达式无效：${err instanceof Error ? err.message : String(err)}`;
-  }
+  return validateSafeRegex(pattern);
 }
 
 export interface HighlightSegment {
@@ -126,20 +121,12 @@ export function splitHighlightedText(
 
   for (let p = 0; p < compiled.length; p++) {
     const rule = compiled[p];
-    rule.regex.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    let guard = 0;
-    while ((m = rule.regex.exec(text)) !== null && guard < 64) {
-      guard++;
-      const matched = m[0];
-      if (matched.length === 0) {
-        rule.regex.lastIndex++;
-        continue;
-      }
+    for (const span of findRegexSpans(rule.regex, text, 0, 64)) {
+      if (span.end <= span.start) continue;
       if (primaryColor === null) primaryColor = rule.color;
       spans.push({
-        start: m.index,
-        end: m.index + matched.length,
+        start: span.start,
+        end: span.end,
         color: rule.color,
         priority: p,
       });

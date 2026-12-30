@@ -5,6 +5,11 @@ import { buildTimestampFilename, filterPackets, formatPacketText } from "../lib/
 import { DEFAULT_HIGHLIGHT_RULES } from "../lib/highlight";
 import { DEFAULT_AUTO_REPLY_RULES, validateMatchPattern } from "../lib/autoReply";
 import {
+  analysisPacketsForEvent,
+  batchTerminatesConnection,
+  canDispatchAutoReply,
+} from "../lib/batchGuards";
+import {
   RxAnalysisStream,
   createStreamPatternState,
   findNewStreamMatch,
@@ -57,6 +62,9 @@ const DEFAULT_SETTINGS: Settings = {
 };
 
 let sessionSeq = 1;
+const sessionClearEpochs = new Map<string, number>();
+const clearingSessions = new Set<string>();
+const queuedBatches = new Map<string, SessionBatch[]>();
 let connectionGenerationSeq = Date.now();
 
 function nextConnectionGeneration(): number {
@@ -978,19 +986,30 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     clearLog: async (sessionId) => {
-      await ipc.clearSessionLog(sessionId).catch(() => {});
-      rateSnapshots.delete(sessionId);
-      get().updateSession(sessionId, {
-        packets: [],
-        frozenPackets: null,
-        selectedPacketId: null,
-        rx: 0,
-        tx: 0,
-        lost: 0,
-        expired: 0,
-        rxRate: 0,
-        txRate: 0,
+      clearingSessions.add(sessionId);
+      const epoch = await ipc.clearSessionLog(sessionId).catch((err) => {
+        get().showToast(`清空日志失败：${String(err)}`, "error");
+        return null;
       });
+      if (epoch !== null) {
+        sessionClearEpochs.set(sessionId, epoch);
+        rateSnapshots.delete(sessionId);
+        get().updateSession(sessionId, {
+          packets: [],
+          frozenPackets: null,
+          selectedPacketId: null,
+          rx: 0,
+          tx: 0,
+          lost: 0,
+          expired: 0,
+          rxRate: 0,
+          txRate: 0,
+        });
+      }
+      clearingSessions.delete(sessionId);
+      const queued = queuedBatches.get(sessionId) ?? [];
+      queuedBatches.delete(sessionId);
+      for (const batch of queued) get().handleBatch(batch);
     },
 
     toggleFreeze: (sessionId) => {
@@ -1546,11 +1565,19 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     handleBatch: (batch) => {
+      if (clearingSessions.has(batch.session_id)) {
+        const queued = queuedBatches.get(batch.session_id) ?? [];
+        queued.push(batch);
+        queuedBatches.set(batch.session_id, queued);
+        return;
+      }
       const current = get().sessions.find((s) => s.id === batch.session_id);
       if (!current || current.connectionGeneration !== batch.generation) return;
+      const acceptsDisplay = batch.clear_epoch >= (sessionClearEpochs.get(batch.session_id) ?? 0);
 
       let reconnectedPort: string | null = null;
       let resetRxStream = false;
+      const terminatesConnection = batchTerminatesConnection(batch.events);
       const listeners = rxListeners.get(batch.session_id);
       const shouldInspectRx =
         (listeners?.size ?? 0) > 0 ||
@@ -1599,28 +1626,30 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                 break;
               }
               case "packets": {
-                if (ev.packets.length > 0) {
+                if (acceptsDisplay && ev.packets.length > 0) {
                   const combined =
                     next.packets.length + ev.packets.length > MAX_LOG_ROWS
                       ? [...next.packets, ...ev.packets].slice(-MAX_LOG_ROWS)
                       : [...next.packets, ...ev.packets];
                   next.packets = combined;
-                  if (shouldInspectRx) {
-                    for (const pkt of ev.packets) {
-                      if (!pkt.tx) {
-                        rxReceived.push({
-                          pkt,
-                          encoding: next.textEncoding,
-                          autoReply: next.autoReplyEnabled && !next.fileSending,
-                        });
-                      }
+                }
+                if (shouldInspectRx) {
+                  for (const pkt of analysisPacketsForEvent(ev)) {
+                    if (!pkt.tx) {
+                      rxReceived.push({
+                        pkt,
+                        encoding: next.textEncoding,
+                        autoReply: next.autoReplyEnabled && !next.fileSending,
+                      });
                     }
                   }
                 }
-                next.rx = ev.rx;
-                next.tx = ev.tx;
-                next.lost = ev.lost;
-                next.expired = ev.expired;
+                if (acceptsDisplay) {
+                  next.rx = ev.rx;
+                  next.tx = ev.tx;
+                  next.lost = ev.lost;
+                  next.expired = ev.expired;
+                }
                 break;
               }
               case "lines":
@@ -1715,7 +1744,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
         resetSessionRxState(batch.session_id);
       }
 
-      if (rxReceived.length > 0) {
+      if (rxReceived.length > 0 && !terminatesConnection) {
         const rules = get().autoReplyRules.filter((rule) => rule.enabled);
         const now = performance.now();
 
@@ -1748,9 +1777,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
             const dispatch = () => {
               const cur = get().sessions.find((x) => x.id === batch.session_id);
-              if (!cur || !cur.autoReplyEnabled || cur.status !== "connected" || cur.fileSending) {
-                return;
-              }
+              if (!canDispatchAutoReply(cur, batch.generation)) return;
               void get()
                 .send(
                   batch.session_id,

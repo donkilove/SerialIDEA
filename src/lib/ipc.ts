@@ -173,8 +173,8 @@ export async function stopCapture(sessionId: string): Promise<void> {
   return invoke<void>("stop_capture", { sessionId });
 }
 
-export async function clearSessionLog(sessionId: string): Promise<void> {
-  return invoke<void>("clear_session_log", { sessionId });
+export async function clearSessionLog(sessionId: string): Promise<number> {
+  return invoke<number>("clear_session_log", { sessionId });
 }
 
 export async function loadTextFile(path: string): Promise<string> {

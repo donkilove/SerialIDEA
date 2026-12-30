@@ -39,6 +39,7 @@ describe("highlight helpers", () => {
       { text: " AXB", color: null },
     ]);
     expect(validateHighlightPattern("(", true)).toContain("正则表达式无效");
+    expect(validateHighlightPattern("(?=OK)", true)).toContain("不受支持");
     expect(validateHighlightPattern("abc", false)).toBeNull();
   });
 });

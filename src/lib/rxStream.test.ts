@@ -57,6 +57,29 @@ describe("RX cross-packet stream", () => {
     expect(findNewStreamMatch(stream, state)).toBe(true);
   });
 
+  it("consumes every match in a snapshot instead of replaying old history", () => {
+    for (const mode of ["text", "hex", "regex"] as const) {
+      const stream = new RxAnalysisStream(1, "utf-8");
+      const pattern = mode === "hex" ? "4F 4B" : "OK";
+      const state = createStreamPatternState(stream, mode, pattern);
+      stream.append(mode === "hex" ? [0x4f, 0x4b, 0x4f, 0x4b] : bytes("OK OK"));
+
+      expect(findNewStreamMatch(stream, state)).toBe(true);
+      stream.append(bytes("X"));
+      expect(findNewStreamMatch(stream, state)).toBe(false);
+    }
+  });
+
+  it("rejects lookaround regexes and handles safe zero-width anchors once", () => {
+    const stream = new RxAnalysisStream(1, "utf-8");
+    expect(() => createStreamPatternState(stream, "regex", "(?=OK)")).toThrow();
+    const state = createStreamPatternState(stream, "regex", "^OK$");
+    stream.append(bytes("OK"));
+    expect(findNewStreamMatch(stream, state)).toBe(true);
+    stream.append(bytes("X"));
+    expect(findNewStreamMatch(stream, state)).toBe(false);
+  });
+
   it("decodes a UTF-8 character split across byte boundaries", () => {
     const encoded = bytes("温度");
     const stream = new RxAnalysisStream(1, "utf-8");
@@ -93,6 +116,15 @@ describe("RX cross-packet stream", () => {
     stream.append(bytes("payload END"));
     expect(findNewStreamMatch(stream, state)).toBe(true);
     stream.append(bytes("BEGIN more END"));
+    expect(findNewStreamMatch(stream, state)).toBe(true);
+  });
+
+  it("keeps regex matches that begin before the retry overlap window", () => {
+    const stream = new RxAnalysisStream(1, "utf-8");
+    const state = createStreamPatternState(stream, "regex", "^A.*B$");
+    stream.append(bytes("A".repeat(5000)));
+    expect(findNewStreamMatch(stream, state)).toBe(false);
+    stream.append(bytes("B"));
     expect(findNewStreamMatch(stream, state)).toBe(true);
   });
 });

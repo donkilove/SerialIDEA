@@ -31,8 +31,11 @@ export const PLOT_COLORS = [
 ];
 
 const MAX_PLOT_SAMPLES = 2000;
+const MAX_AUTO_BUFFER = 64 * 1024;
+const MAX_TEXT_LINE = 64 * 1024;
 const JUSTFLOAT_TAIL = [0x00, 0x00, 0x80, 0x7f];
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
+const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
 function isJustFloatTail(bytes: number[], offset: number): boolean {
   return (
@@ -46,8 +49,15 @@ function isJustFloatTail(bytes: number[], offset: number): boolean {
 /**
  * Parse VOFA+ JustFloat binary frames: [f32_0, f32_1, ..., 0x00, 0x00, 0x80, 0x7F].
  */
-function parseJustFloat(bytes: number[]): { channels: string[]; values: number[] }[] {
-  const frames: { channels: string[]; values: number[] }[] = [];
+interface ParsedJustFloatFrame {
+  channels: string[];
+  values: number[];
+  start: number;
+  end: number;
+}
+
+function parseJustFloatFrames(bytes: number[]): ParsedJustFloatFrame[] {
+  const frames: ParsedJustFloatFrame[] = [];
   let frameStart = 0;
 
   for (let i = 0; i <= bytes.length - 4; i++) {
@@ -71,6 +81,8 @@ function parseJustFloat(bytes: number[]): { channels: string[]; values: number[]
           frames.push({
             channels: values.map((_, idx) => `CH${idx + 1}`),
             values,
+            start: frameStart,
+            end: i + 4,
           });
         }
       }
@@ -79,6 +91,10 @@ function parseJustFloat(bytes: number[]): { channels: string[]; values: number[]
     }
   }
   return frames;
+}
+
+function parseJustFloat(bytes: number[]): { channels: string[]; values: number[] }[] {
+  return parseJustFloatFrames(bytes).map(({ channels, values }) => ({ channels, values }));
 }
 
 const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -217,7 +233,7 @@ export class PlotStreamDecoder {
   private binaryBuffer: number[] = [];
   private binaryTime = "";
   private autoBuffer: number[] = [];
-  private autoTime = "";
+  private autoSegments: { bytes: number[]; time: string }[] = [];
 
   constructor(protocol: PlotProtocol) {
     this.protocol = protocol;
@@ -234,49 +250,132 @@ export class PlotStreamDecoder {
     if (this.mode === "text") return this.appendText(packet.time, packet.bytes);
     if (this.mode === "justfloat") return this.appendBinary(packet.time, packet.bytes);
 
-    if (!this.autoTime) this.autoTime = packet.time;
     this.autoBuffer.push(...packet.bytes);
-    const decoded = new TextDecoder("utf-8", { fatal: false }).decode(
-      new Uint8Array(this.autoBuffer)
-    );
-    const printable = Array.from(decoded).every(
-      (char) => char === "\r" || char === "\n" || char === "\t" || char >= " "
-    );
-    const hasTail = parseJustFloat(this.autoBuffer).length > 0;
-    if (!printable && !hasTail && this.autoBuffer.length < 64) return [];
+    this.autoSegments.push({ bytes: [...packet.bytes], time: packet.time });
 
-    const useBinary = hasTail || !printable;
-    const buffered = this.autoBuffer;
-    const bufferedTime = this.autoTime;
-    this.autoBuffer = [];
-    this.autoTime = "";
-    if (useBinary) {
-      this.mode = "justfloat";
-      return this.appendBinary(bufferedTime, buffered);
+    while (this.autoBuffer.length > 0) {
+      if (parseJustFloatFrames(this.autoBuffer).length > 0) {
+        this.mode = "justfloat";
+        return this.takeAutoBuffer((time, buffered) => this.appendBinary(time, buffered));
+      }
+
+      const lastNewline = this.autoBuffer.lastIndexOf(0x0a);
+      if (lastNewline >= 0) {
+        const completeBytes = this.autoBuffer.slice(0, lastNewline + 1);
+        let completeText: string;
+        try {
+          completeText = strictUtf8Decoder.decode(new Uint8Array(completeBytes));
+        } catch {
+          this.mode = "justfloat";
+          return this.takeAutoBuffer((time, buffered) => this.appendBinary(time, buffered));
+        }
+
+        if (isPrintableText(completeText)) {
+          if (completeText.split("\n").some((line) => parseTextLine(line) !== null)) {
+            this.mode = "text";
+            return this.takeAutoBuffer((time, buffered) => this.appendText(time, buffered));
+          }
+
+          // A banner or log line is not valid telemetry. Drop complete
+          // non-numeric lines and keep probing the remaining bytes.
+          this.dropAutoPrefix(completeBytes.length);
+          continue;
+        }
+      }
+
+      let decoded = "";
+      let printable = true;
+      try {
+        decoded = strictUtf8Decoder.decode(new Uint8Array(this.autoBuffer));
+        printable = isPrintableText(decoded);
+      } catch {
+        printable = false;
+      }
+
+      if (!printable) {
+        if (this.autoBuffer.length < 64) return [];
+        this.mode = "justfloat";
+        return this.takeAutoBuffer((time, buffered) => this.appendBinary(time, buffered));
+      }
+
+      if (this.autoBuffer.length < MAX_AUTO_BUFFER) return [];
+
+      // An endless printable banner without a valid numeric line must not grow
+      // without bound. Discard it and continue in unknown-protocol mode.
+      this.autoBuffer = [];
+      this.autoSegments = [];
+      return [];
     }
-    this.mode = "text";
-    return this.appendText(bufferedTime, buffered);
+
+    return [];
+  }
+
+  private takeAutoBuffer(consume: (time: string, bytes: number[]) => PlotFrame[]): PlotFrame[] {
+    const buffered = this.autoBuffer;
+    const bufferedTime = this.autoSegments[0]?.time ?? "";
+    this.autoBuffer = [];
+    this.autoSegments = [];
+    return consume(bufferedTime, buffered);
+  }
+
+  private dropAutoPrefix(count: number): void {
+    this.autoBuffer.splice(0, count);
+    let remaining = count;
+    while (remaining > 0 && this.autoSegments.length > 0) {
+      const segment = this.autoSegments[0];
+      if (segment.bytes.length <= remaining) {
+        remaining -= segment.bytes.length;
+        this.autoSegments.shift();
+      } else {
+        segment.bytes.splice(0, remaining);
+        remaining = 0;
+      }
+    }
   }
 
   private appendText(time: string, bytes: number[]): PlotFrame[] {
     if (bytes.length === 0) return [];
     const hadPartialLine = this.textLine.length > 0;
     const lineStartTime = this.textLineTime || time;
-    this.textLine += this.textDecoder.decode(new Uint8Array(bytes), { stream: true });
-    const lines = this.textLine.split("\n");
+    const decoded = this.textDecoder.decode(new Uint8Array(bytes), { stream: true });
+    const combined = this.textLine + decoded;
+    const lines = combined.split("\n");
     const tail = lines.pop() ?? "";
-    this.textLine = tail;
 
     const frames: PlotFrame[] = [];
-    for (const line of lines) {
+    let completeLength = 0;
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index];
+      completeLength += line.length + 1;
       const parsed = parseTextLine(line);
-      if (parsed) frames.push({ ...parsed, time: lineStartTime });
+      if (parsed) {
+        const frameTime = index === 0 && hadPartialLine ? lineStartTime : time;
+        frames.push({ ...parsed, time: frameTime });
+      }
     }
 
+    this.textLine = tail;
     if (tail.length > 0) {
-      this.textLineTime = lines.length > 0 || !hadPartialLine ? time : lineStartTime;
+      const remainingText = combined.slice(completeLength);
+      if (!hadPartialLine && completeLength === 0) {
+        this.textLineTime = time;
+      } else if (remainingText.length === decoded.length) {
+        // All decoded text belongs to a partial line that started in this packet.
+        this.textLineTime = time;
+      } else if (lines.length > 0) {
+        // A new partial line starts after completed lines in this packet.
+        this.textLineTime = time;
+      }
     } else {
       this.textLineTime = "";
+    }
+
+    if (this.textLine.length > MAX_TEXT_LINE) {
+      let start = this.textLine.length - MAX_TEXT_LINE;
+      const code = this.textLine.charCodeAt(start - 1);
+      if (code >= 0xd800 && code <= 0xdbff) start += 1;
+      this.textLine = this.textLine.slice(start);
+      this.textLineTime = time;
     }
     return frames;
   }
@@ -284,34 +383,33 @@ export class PlotStreamDecoder {
   private appendBinary(time: string, bytes: number[]): PlotFrame[] {
     if (bytes.length === 0) return [];
     if (!this.binaryTime) this.binaryTime = time;
+    let previousLength = this.binaryBuffer.length;
     this.binaryBuffer.push(...bytes);
     if (this.binaryBuffer.length > 64 * 1024) {
       this.binaryBuffer.splice(0, this.binaryBuffer.length - 64 * 1024);
       this.binaryTime = time;
+      previousLength = 0;
     }
 
-    const frames = parseJustFloat(this.binaryBuffer).map((frame) => ({
-      ...frame,
-      time: this.binaryTime,
+    const parsed = parseJustFloatFrames(this.binaryBuffer);
+    const frames = parsed.map((frame) => ({
+      channels: frame.channels,
+      values: frame.values,
+      time: frame.start < previousLength ? this.binaryTime : time,
     }));
-    const consumed = lastJustFloatFrameEnd(this.binaryBuffer);
+    const consumed = parsed.length > 0 ? parsed[parsed.length - 1].end : 0;
     if (consumed > 0) {
       this.binaryBuffer.splice(0, consumed);
-      this.binaryTime = time;
+      this.binaryTime = this.binaryBuffer.length > 0 ? time : "";
     }
     return frames;
   }
 }
 
-function lastJustFloatFrameEnd(bytes: number[]): number {
-  let end = 0;
-  for (let i = 0; i <= bytes.length - 4; i++) {
-    if (isJustFloatTail(bytes, i)) {
-      end = i + 4;
-      i += 3;
-    }
-  }
-  return end;
+function isPrintableText(text: string): boolean {
+  return Array.from(text).every(
+    (char) => char === "\r" || char === "\n" || char === "\t" || char >= " "
+  );
 }
 
 export function appendNewPacketSamples(

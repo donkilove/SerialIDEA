@@ -276,7 +276,7 @@ pub fn stop_capture(session_id: String, manager: State<'_, SessionManager>) -> R
 pub fn clear_session_log(
     session_id: String,
     manager: State<'_, SessionManager>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     manager.clear_log(&session_id)
 }
 

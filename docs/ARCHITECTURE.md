@@ -63,16 +63,16 @@ flowchart LR
 2. **有界通道 + 20 ms 合并**：`serial-io` 向 `serial-pump` 写事件采用非阻塞 `try_send`，满队时准确累计丢失字节；`serial-pump` 每 20 ms（或累计 128 帧 / 状态切换事件）向前端发一次 `SessionBatch`，将高频刷屏压到最多 ~50 次 IPC/秒。
 3. **重 IO 留在 Rust**：4096 B 分块文件发送、长时间 `.bin` 抓包写盘与大日志导出全部在 Rust 侧完成，不经过 JS 字符串拼接或堆内存。
 4. **连接代际隔离**：每次连接携带唯一 generation，`SessionBatch` 原样返回该值。前端忽略旧 generation 的事件，Rust 日志也拒绝已失效的事件泵继续写入。
-5. **日志清理屏障**：`Log::clear` 会推进 clear epoch；事件泵 flush 时丢弃旧 epoch 中尚未发送的帧，避免清空后旧数据重新出现。
+5. **日志清理屏障**：`Log::clear` 会推进 clear epoch；`SessionBatch` 携带当前 epoch，`Packets` 同时给出终端显示帧与不受清空影响的 RX 分析帧。前端按 epoch 丢弃旧显示批次，清空只影响终端显示，不打断跨包协议分析。
 6. **跨包分析流**：自动应答与序列通过每会话 `RxAnalysisStream` 共享有界原始字节和流式文本缓冲，每条规则持有独立游标，可在 UTF-8/GB18030 多字节字符和 HEX/正则模式跨 `Packet` 边界时保持匹配状态。
 7. **波形流解析**：`PlotStreamDecoder` 为文本遥测保留未完成行，为 VOFA+ JustFloat 保留未完成二进制帧，避免每次 IPC 批次重新解释半包。
-8. **配置加载与恢复**：`settings.rs` 对 INI、指令、高亮、自动应答、序列和窗口布局执行统一的运行时校验，包括数量、长度、枚举、ID 唯一性、HEX 与 ECMAScript 正则合法性。读取顺序为新版主文件、新版备份、旧版主文件、旧版备份；单个 JSON 或 INI 损坏时自动尝试下一候选，超过 4 MiB 的文件不会被载入。
+8. **配置加载与恢复**：`settings.rs` 对 INI、指令、高亮、自动应答、序列和窗口布局执行统一的运行时校验，包括数量、长度、枚举、ID 唯一性、HEX、线格式可编码性与正则合法性。读取顺序为新版主文件、新版备份、旧版主文件、旧版备份；单个 JSON 或 INI 损坏、经过归一化会改变语义或超过 4 MiB 时自动尝试下一候选。
 9. **原子持久化**：所有配置文件先写入同目录临时文件并执行 `flush` + `sync_all`，Windows 使用带 `REPLACE_EXISTING | WRITE_THROUGH` 的 `MoveFileExW` 替换主文件；覆盖前保留上一份 `.bak`，主文件已删除时同步清理陈旧备份，避免旧配置被意外复活。
 
 ## 3. 体积控制策略
 
-- **Rust 端**：`[profile.release]` 启用 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`；只引入 `regress` 用于按 ECMAScript 语义校验用户正则，避免前后端语法偏差。
-- **前端端**：使用 Vite + React 19 + Tailwind CSS v4 按需编译，图标用 Tree-shake 友好的 `lucide-react`，系统字体栈优先，不打包重型 UI 组件库或大型字体文件。
+- **Rust 端**：`[profile.release]` 启用 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`；引入受限大小/DFA 上限的 `regex` 校验配置规则。
+- **前端端**：使用 Vite + React 19 + Tailwind CSS v4 按需编译，图标用 Tree-shake 友好的 `lucide-react`，系统字体栈优先；用户正则通过线性时间 `re2js` 执行，避免回溯型正则在串口输入上冻结界面。
 - **运行时**：Windows 10/11 直接使用系统自带 Evergreen WebView2 Runtime。
 
 ## 4. 后续扩展预留位

@@ -1,4 +1,9 @@
 import type { MatchMode, TextEncoding } from "../types/serial";
+import {
+  compileSafeRegex,
+  findRegexSpans,
+  type SafeRegex,
+} from "./safeRegex";
 
 const MAX_STREAM_BYTES = 64 * 1024;
 const MAX_STREAM_TEXT = 64 * 1024;
@@ -30,7 +35,7 @@ export interface StreamPatternState {
   byteCursor: number;
   textCursor: number;
   lastMatchStart: number;
-  regex: RegExp | null;
+  regex: SafeRegex | null;
   hexNeedle: number[] | null;
 }
 
@@ -131,6 +136,13 @@ export function createStreamPatternState(
   pattern: string
 ): StreamPatternState {
   const cursor = stream.cursor();
+  let regex: SafeRegex | null = null;
+  if (mode === "regex") {
+    regex = compileSafeRegex(pattern);
+    if (!regex) {
+      throw new Error("正则表达式无效或不受支持");
+    }
+  }
   return {
     token: stream.token,
     mode,
@@ -138,7 +150,7 @@ export function createStreamPatternState(
     byteCursor: cursor.byte,
     textCursor: cursor.text,
     lastMatchStart: -1,
-    regex: mode === "regex" ? new RegExp(pattern, "gi") : null,
+    regex,
     hexNeedle: mode === "hex" ? normalizeHexPattern(pattern) : null,
   };
 }
@@ -177,7 +189,10 @@ function matchHex(
     const absoluteStart = snapshot.byteStart + i;
     const absoluteEnd = absoluteStart + needle.length;
     if (absoluteEnd <= state.byteCursor) continue;
-    state.byteCursor = absoluteEnd;
+    // A packet is one notification boundary. Consume the whole snapshot after
+    // a hit so that a second historical match cannot fire on an unrelated
+    // packet later.
+    state.byteCursor = snapshot.byteEnd;
     state.lastMatchStart = absoluteStart;
     return true;
   }
@@ -200,7 +215,7 @@ function matchTextLiteral(
     const absoluteStart = snapshot.textStart + found;
     const absoluteEnd = absoluteStart + state.pattern.length;
     if (absoluteEnd > state.textCursor) {
-      state.textCursor = absoluteEnd;
+      state.textCursor = snapshot.textEnd;
       state.lastMatchStart = absoluteStart;
       return true;
     }
@@ -218,17 +233,18 @@ function matchRegex(
   const regex = state.regex;
   if (!regex || !state.pattern) return false;
 
-  regex.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(snapshot.text)) !== null) {
-    if (match[0].length === 0) {
-      regex.lastIndex += 1;
-      continue;
-    }
-    const absoluteStart = snapshot.textStart + match.index;
-    const absoluteEnd = absoluteStart + match[0].length;
-    if (absoluteEnd > state.textCursor && absoluteStart > state.lastMatchStart) {
-      state.textCursor = absoluteEnd;
+  const relativeFloor = Math.max(
+    0,
+    state.textCursor - REGEX_OVERLAP_CHARS - snapshot.textStart
+  );
+  for (const span of findRegexSpans(regex, snapshot.text, relativeFloor)) {
+    const absoluteStart = snapshot.textStart + span.start;
+    const absoluteEnd = snapshot.textStart + span.end;
+    const isNew = span.end === span.start
+      ? absoluteStart >= state.textCursor
+      : absoluteEnd > state.textCursor;
+    if (isNew && absoluteStart > state.lastMatchStart) {
+      state.textCursor = snapshot.textEnd;
       state.lastMatchStart = absoluteStart;
       return true;
     }
@@ -255,6 +271,12 @@ export function findNewStreamMatch(
   }
 
   if (state.mode === "hex") return matchHex(state, snapshot);
-  if (state.mode === "regex") return matchRegex(state, snapshot);
+  if (state.mode === "regex") {
+    if (!state.regex) {
+      state.regex = compileSafeRegex(state.pattern);
+      if (!state.regex) return false;
+    }
+    return matchRegex(state, snapshot);
+  }
   return matchTextLiteral(state, snapshot);
 }

@@ -23,6 +23,7 @@ const MAX_SEQUENCE_LOOPS: u32 = 9999;
 const MAX_AUTO_REPLY_DELAY_MS: u64 = 10_000;
 const MAX_SEQUENCE_DELAY_MS: u64 = 3_600_000;
 const MAX_SEQUENCE_TIMEOUT_MS: u64 = 3_600_000;
+const SETTINGS_FORMAT_VERSION: u64 = 1;
 
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -142,7 +143,7 @@ pub struct CommandSequence {
     pub steps: Vec<SequenceStep>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbenchLayout {
     pub left_panel: Option<String>,
@@ -207,8 +208,15 @@ impl WorkbenchLayout {
 
 impl Settings {
     pub fn load() -> Self {
-        for contents in read_config_contents("settings.ini") {
-            let (settings, recognized) = Self::parse_ini(&contents);
+        let candidates = read_config_contents("settings.ini");
+        for contents in &candidates {
+            if settings_ini_is_complete(contents) {
+                let (settings, _) = Self::parse_ini(contents);
+                return settings.normalized();
+            }
+        }
+        for contents in &candidates {
+            let (settings, recognized) = Self::parse_ini(contents);
             if recognized > 0 {
                 return settings.normalized();
             }
@@ -336,6 +344,13 @@ impl Settings {
                     settings.escape_text = parse_bool(value).unwrap();
                     recognized += 1;
                 }
+                "schema_version"
+                    if value
+                        .parse::<u64>()
+                        .is_ok_and(|version| version == SETTINGS_FORMAT_VERSION) =>
+                {
+                    recognized += 1;
+                }
                 _ => {}
             }
         }
@@ -397,37 +412,23 @@ impl Settings {
 
     pub fn save(&self) -> io::Result<()> {
         let settings = self.clone().normalized();
+        let mut original = self.clone();
+        if is_valid_hex_field(&original.frame_header) {
+            original.frame_header = normalize_hex_field(&original.frame_header);
+        }
+        if is_valid_hex_field(&original.frame_footer) {
+            original.frame_footer = normalize_hex_field(&original.frame_footer);
+        }
+        while original.presets.len() < 8 {
+            original.presets.push(String::new());
+        }
+        ensure_unchanged("设置", &original, &settings)?;
         let path = settings_path()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-        let mut contents = format!(
-            "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\ntext_encoding={}\nending={}\nfollow={}\nshow_time={}\nauto_reconnect={}\ninterval_ms={}\nframe_mode={}\nframe_timeout_ms={}\nframe_header={}\nframe_footer={}\nescape_text={}\n",
-            settings.port,
-            settings.baud,
-            settings.bits,
-            settings.stop,
-            settings.parity,
-            settings.flow,
-            settings.send_mode,
-            settings.checksum,
-            settings.view_mode,
-            settings.text_encoding,
-            settings.ending,
-            settings.follow,
-            settings.show_time,
-            settings.auto_reconnect,
-            settings.interval_ms,
-            settings.frame_mode,
-            settings.frame_timeout_ms,
-            settings.frame_header,
-            settings.frame_footer,
-            settings.escape_text,
-        );
-        for (slot, preset) in settings.presets.iter().enumerate() {
-            contents.push_str(&format!("preset_{slot}={}", encode_preset(preset)));
-            contents.push('\n');
-        }
+        let contents = render_ini(&settings, true);
+        ensure_config_size(contents.len())?;
         atomic_write_config(&path, contents.as_bytes(), |existing| {
-            std::str::from_utf8(existing).is_ok_and(|contents| Self::parse_ini(contents).1 > 0)
+            std::str::from_utf8(existing).is_ok_and(settings_ini_is_complete)
         })
     }
 }
@@ -443,9 +444,7 @@ fn sanitize_commands(commands: Vec<CommandPreset>) -> Vec<CommandPreset> {
         .take(MAX_CONFIG_ITEMS)
         .filter_map(|mut command| {
             command.id = single_line(command.id.trim());
-            if command.id.is_empty()
-                || command.id.len() > MAX_ID_BYTES
-                || !ids.insert(command.id.clone())
+            if command.id.is_empty() || command.id.len() > MAX_ID_BYTES || ids.contains(&command.id)
             {
                 return None;
             }
@@ -457,25 +456,23 @@ fn sanitize_commands(commands: Vec<CommandPreset>) -> Vec<CommandPreset> {
             if command.name.is_empty()
                 || command.payload.trim().is_empty()
                 || command.payload.len() > MAX_PAYLOAD_BYTES
+                || !valid_wire_payload(
+                    &command.payload,
+                    command.mode,
+                    command.checksum,
+                    command.ending,
+                )
             {
                 return None;
             }
-            if !valid_data_mode(command.mode) {
-                command.mode = 'T';
-            }
-            if !valid_checksum(command.checksum) {
-                command.checksum = 'N';
-            }
-            if command.ending >= 4 {
-                command.ending = 0;
-            }
+            ids.insert(command.id.clone());
             Some(command)
         })
         .collect()
 }
 
 pub fn save_commands(commands: &[CommandPreset]) -> io::Result<()> {
-    save_json_config(commands_path(), &sanitize_commands(commands.to_vec()))
+    save_json_config(commands_path(), commands, sanitize_commands)
 }
 
 pub fn load_highlights() -> Vec<HighlightRule> {
@@ -493,7 +490,7 @@ fn sanitize_highlights(rules: Vec<HighlightRule>) -> Vec<HighlightRule> {
             if rule.id.is_empty()
                 || rule.id.len() > MAX_ID_BYTES
                 || rule.pattern.is_empty()
-                || !ids.insert(rule.id.clone())
+                || ids.contains(&rule.id)
                 || !matches!(
                     rule.color.as_str(),
                     "red" | "amber" | "green" | "blue" | "purple"
@@ -504,13 +501,14 @@ fn sanitize_highlights(rules: Vec<HighlightRule>) -> Vec<HighlightRule> {
             if rule.is_regex && !valid_regex(&rule.pattern) {
                 rule.enabled = false;
             }
+            ids.insert(rule.id.clone());
             Some(rule)
         })
         .collect()
 }
 
 pub fn save_highlights(rules: &[HighlightRule]) -> io::Result<()> {
-    save_json_config(highlights_path(), &sanitize_highlights(rules.to_vec()))
+    save_json_config(highlights_path(), rules, sanitize_highlights)
 }
 
 pub fn load_auto_replies() -> Vec<AutoReplyRule> {
@@ -528,46 +526,43 @@ fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Vec<AutoReplyRule> {
         .take(MAX_CONFIG_ITEMS)
         .filter_map(|mut rule| {
             rule.id = single_line(rule.id.trim());
-            if rule.id.is_empty() || rule.id.len() > MAX_ID_BYTES || !ids.insert(rule.id.clone()) {
+            if rule.id.is_empty() || rule.id.len() > MAX_ID_BYTES || ids.contains(&rule.id) {
                 return None;
             }
             rule.name = truncate_string(single_line(rule.name.trim()), MAX_NAME_CHARS);
             if rule.name.is_empty() {
                 rule.name = "自动应答".into();
             }
-            if !valid_match_mode(&rule.match_mode) {
-                rule.match_mode = "text".into();
-            }
             rule.match_pattern =
                 truncate_string(rule.match_pattern.trim().to_string(), MAX_PATTERN_CHARS);
             if rule.match_pattern.is_empty()
-                || (rule.match_mode == "hex"
-                    && codec::parse_hex_bytes(&rule.match_pattern, "invalid").is_err())
                 || rule.reply_payload.trim().is_empty()
                 || rule.reply_payload.len() > MAX_PAYLOAD_BYTES
             {
                 return None;
             }
-            if rule.match_mode == "regex" && !valid_regex(&rule.match_pattern) {
+            if !valid_match_mode(&rule.match_mode)
+                || (rule.match_mode == "hex"
+                    && codec::parse_hex_bytes(&rule.match_pattern, "invalid").is_err())
+                || (rule.match_mode == "regex" && !valid_regex(&rule.match_pattern))
+                || !valid_wire_payload(
+                    &rule.reply_payload,
+                    rule.reply_mode,
+                    rule.reply_checksum,
+                    rule.reply_ending,
+                )
+            {
                 rule.enabled = false;
             }
-            if !valid_data_mode(rule.reply_mode) {
-                rule.reply_mode = 'T';
-            }
-            if !valid_checksum(rule.reply_checksum) {
-                rule.reply_checksum = 'N';
-            }
-            if rule.reply_ending >= 4 {
-                rule.reply_ending = 0;
-            }
             rule.delay_ms = rule.delay_ms.min(MAX_AUTO_REPLY_DELAY_MS);
+            ids.insert(rule.id.clone());
             Some(rule)
         })
         .collect()
 }
 
 pub fn save_auto_replies(rules: &[AutoReplyRule]) -> io::Result<()> {
-    save_json_config(auto_replies_path(), &sanitize_auto_replies(rules.to_vec()))
+    save_json_config(auto_replies_path(), rules, sanitize_auto_replies)
 }
 
 pub fn load_sequences() -> Vec<CommandSequence> {
@@ -583,7 +578,7 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Vec<CommandSequence> {
             sequence.id = single_line(sequence.id.trim());
             if sequence.id.is_empty()
                 || sequence.id.len() > MAX_ID_BYTES
-                || !sequence_ids.insert(sequence.id.clone())
+                || sequence_ids.contains(&sequence.id)
             {
                 return None;
             }
@@ -602,7 +597,7 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Vec<CommandSequence> {
                     step.id = single_line(step.id.trim());
                     if step.id.is_empty()
                         || step.id.len() > MAX_ID_BYTES
-                        || !step_ids.insert(step.id.clone())
+                        || step_ids.contains(&step.id)
                     {
                         return None;
                     }
@@ -610,21 +605,15 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Vec<CommandSequence> {
                     if step.name.is_empty() {
                         step.name = "步骤".into();
                     }
-                    if step.payload.trim().is_empty() || step.payload.len() > MAX_PAYLOAD_BYTES {
-                        return None;
-                    }
-                    if !valid_data_mode(step.mode) {
-                        step.mode = 'T';
-                    }
-                    if !valid_checksum(step.checksum) {
-                        step.checksum = 'N';
-                    }
-                    if step.ending >= 4 {
-                        step.ending = 0;
+                    if step.payload.trim().is_empty()
+                        || step.payload.len() > MAX_PAYLOAD_BYTES
+                        || !valid_wire_payload(&step.payload, step.mode, step.checksum, step.ending)
+                    {
+                        step.enabled = false;
                     }
                     step.delay_ms = step.delay_ms.min(MAX_SEQUENCE_DELAY_MS);
                     if !valid_match_mode(&step.expect_mode) {
-                        step.expect_mode = "text".into();
+                        step.enabled = false;
                     }
                     step.expect_pattern =
                         truncate_string(step.expect_pattern.trim().to_string(), MAX_PATTERN_CHARS);
@@ -638,16 +627,18 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Vec<CommandSequence> {
                         step.enabled = false;
                     }
                     step.timeout_ms = step.timeout_ms.clamp(50, MAX_SEQUENCE_TIMEOUT_MS);
+                    step_ids.insert(step.id.clone());
                     Some(step)
                 })
                 .collect();
+            sequence_ids.insert(sequence.id.clone());
             Some(sequence)
         })
         .collect()
 }
 
 pub fn save_sequences(sequences: &[CommandSequence]) -> io::Result<()> {
-    save_json_config(sequences_path(), &sanitize_sequences(sequences.to_vec()))
+    save_json_config(sequences_path(), sequences, sanitize_sequences)
 }
 
 fn load_json_vec<T>(
@@ -656,7 +647,7 @@ fn load_json_vec<T>(
     defaults: fn() -> Vec<T>,
 ) -> Vec<T>
 where
-    T: DeserializeOwned,
+    T: DeserializeOwned + Serialize,
 {
     parse_json_vec_contents(read_config_contents(filename), sanitize, defaults)
 }
@@ -667,32 +658,48 @@ fn parse_json_vec_contents<T>(
     defaults: fn() -> Vec<T>,
 ) -> Vec<T>
 where
-    T: DeserializeOwned,
+    T: DeserializeOwned + Serialize,
 {
     for text in contents {
-        if let Ok(items) = serde_json::from_str::<Vec<T>>(&text) {
-            return sanitize(items);
+        if let (Ok(original), Ok(items)) = (
+            serde_json::from_str::<serde_json::Value>(&text),
+            serde_json::from_str::<Vec<T>>(&text),
+        ) {
+            let sanitized = sanitize(items);
+            if serde_json::to_value(&sanitized).is_ok_and(|value| value == original) {
+                return sanitized;
+            }
         }
     }
     defaults()
 }
 
-fn save_json_config<T: Serialize + DeserializeOwned>(
+fn save_json_config<T: Clone + Serialize + DeserializeOwned>(
     path: Option<PathBuf>,
     value: &[T],
+    sanitize: fn(Vec<T>) -> Vec<T>,
 ) -> io::Result<()> {
     let path =
         path.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-    let data = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
+    let sanitized = sanitize(value.to_vec());
+    ensure_unchanged("配置", value, &sanitized)?;
+    let data = serde_json::to_vec_pretty(&sanitized).map_err(io::Error::other)?;
+    ensure_config_size(data.len())?;
     atomic_write_config(&path, &data, |existing| {
-        serde_json::from_slice::<Vec<T>>(existing).is_ok()
+        normalized_json_matches(existing, sanitize)
     })
 }
 
 pub fn load_layout() -> WorkbenchLayout {
     for contents in read_config_contents("layout.json") {
-        if let Ok(layout) = serde_json::from_str::<WorkbenchLayout>(&contents) {
-            return layout.clamped();
+        if let (Ok(original), Ok(layout)) = (
+            serde_json::from_str::<serde_json::Value>(&contents),
+            serde_json::from_str::<WorkbenchLayout>(&contents),
+        ) {
+            let clamped = layout.clone().clamped();
+            if serde_json::to_value(&clamped).is_ok_and(|value| value == original) {
+                return clamped;
+            }
         }
     }
     WorkbenchLayout::default()
@@ -701,9 +708,13 @@ pub fn load_layout() -> WorkbenchLayout {
 pub fn save_layout(layout: &WorkbenchLayout) -> io::Result<()> {
     let path = layout_path()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-    let data = serde_json::to_vec_pretty(&layout.clone().clamped()).map_err(io::Error::other)?;
+    let clamped = layout.clone().clamped();
+    ensure_unchanged("工作区布局", layout, &clamped)?;
+    let data = serde_json::to_vec_pretty(&clamped).map_err(io::Error::other)?;
+    ensure_config_size(data.len())?;
     atomic_write_config(&path, &data, |existing| {
-        serde_json::from_slice::<WorkbenchLayout>(existing).is_ok()
+        serde_json::from_slice::<WorkbenchLayout>(existing)
+            .is_ok_and(|layout| layout.clone().clamped() == layout)
     })
 }
 
@@ -835,6 +846,13 @@ fn valid_data_mode(mode: char) -> bool {
     matches!(mode, 'T' | 'H' | 'D')
 }
 
+fn valid_wire_payload(input: &str, mode: char, checksum: char, ending: usize) -> bool {
+    valid_data_mode(mode)
+        && valid_checksum(checksum)
+        && ending < 4
+        && codec::encode(input, mode, checksum, ending).is_ok()
+}
+
 fn valid_view_mode(mode: char) -> bool {
     matches!(mode, 'T' | 'H' | 'S' | 'D')
 }
@@ -851,7 +869,12 @@ fn valid_match_mode(mode: &str) -> bool {
 }
 
 fn valid_regex(pattern: &str) -> bool {
-    regress::Regex::with_flags(pattern, "i").is_ok()
+    pattern.len() <= MAX_PATTERN_CHARS
+        && regex::RegexBuilder::new(pattern)
+            .size_limit(256 * 1024)
+            .dfa_size_limit(256 * 1024)
+            .build()
+            .is_ok()
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -860,6 +883,94 @@ fn parse_bool(value: &str) -> Option<bool> {
         "false" => Some(false),
         _ => None,
     }
+}
+
+fn ensure_config_size(actual: usize) -> io::Result<()> {
+    if actual <= MAX_CONFIG_FILE_BYTES as usize {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "配置序列化后为 {actual} 字节，超过 {} 字节上限，已拒绝保存",
+            MAX_CONFIG_FILE_BYTES
+        ),
+    ))
+}
+
+fn ensure_unchanged<T: Serialize + ?Sized, U: Serialize + ?Sized>(
+    label: &str,
+    original: &T,
+    normalized: &U,
+) -> io::Result<()> {
+    let original = serde_json::to_value(original).map_err(io::Error::other)?;
+    let normalized = serde_json::to_value(normalized).map_err(io::Error::other)?;
+    if original == normalized {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{label}包含非法、重复或超限字段，已拒绝保存"),
+    ))
+}
+
+fn normalized_json_matches<T: DeserializeOwned + Serialize>(
+    existing: &[u8],
+    sanitize: fn(Vec<T>) -> Vec<T>,
+) -> bool {
+    let Ok(original) = serde_json::from_slice::<serde_json::Value>(existing) else {
+        return false;
+    };
+    let Ok(items) = serde_json::from_slice::<Vec<T>>(existing) else {
+        return false;
+    };
+    serde_json::to_value(sanitize(items)).is_ok_and(|normalized| normalized == original)
+}
+
+fn settings_ini_is_complete(contents: &str) -> bool {
+    let (settings, recognized) = Settings::parse_ini(contents);
+    if recognized == 0 {
+        return false;
+    }
+    let normalized = settings.normalized();
+    let actual = contents.replace("\r\n", "\n");
+    let actual = actual.trim_end_matches('\n');
+    actual == render_ini(&normalized, true).trim_end_matches('\n')
+        || actual == render_ini(&normalized, false).trim_end_matches('\n')
+}
+
+fn render_ini(settings: &Settings, include_version: bool) -> String {
+    let mut contents = format!(
+        "port={}\nbaud={}\nbits={}\nstop={}\nparity={}\nflow={}\nsend_mode={}\nchecksum={}\nview_mode={}\ntext_encoding={}\nending={}\nfollow={}\nshow_time={}\nauto_reconnect={}\ninterval_ms={}\nframe_mode={}\nframe_timeout_ms={}\nframe_header={}\nframe_footer={}\nescape_text={}\n",
+        settings.port,
+        settings.baud,
+        settings.bits,
+        settings.stop,
+        settings.parity,
+        settings.flow,
+        settings.send_mode,
+        settings.checksum,
+        settings.view_mode,
+        settings.text_encoding,
+        settings.ending,
+        settings.follow,
+        settings.show_time,
+        settings.auto_reconnect,
+        settings.interval_ms,
+        settings.frame_mode,
+        settings.frame_timeout_ms,
+        settings.frame_header,
+        settings.frame_footer,
+        settings.escape_text,
+    );
+    for (slot, preset) in settings.presets.iter().enumerate() {
+        contents.push_str(&format!("preset_{slot}={}", encode_preset(preset)));
+        contents.push('\n');
+    }
+    if include_version {
+        contents.push_str(&format!("schema_version={SETTINGS_FORMAT_VERSION}\n"));
+    }
+    contents
 }
 
 fn single_line(value: &str) -> String {
@@ -989,16 +1100,21 @@ fn atomic_write_config(
         "{}.bak",
         path.file_name().unwrap_or_default().to_string_lossy()
     ));
-    if path.exists() {
+    let had_primary = path.exists();
+    if had_primary {
         let existing = fs::read(path)?;
         if current_is_valid(&existing) {
             atomic_replace_bytes(&backup, &existing)?;
         }
-    } else if backup.exists() {
-        fs::remove_file(backup)?;
     }
 
-    atomic_replace_bytes(path, data)
+    atomic_replace_bytes(path, data)?;
+    if !had_primary && backup.exists() {
+        // The new primary is durable before the stale backup is removed. A
+        // crash here leaves two valid copies rather than deleting the only one.
+        let _ = fs::remove_file(backup);
+    }
+    Ok(())
 }
 
 fn atomic_replace_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
@@ -1105,6 +1221,82 @@ mod tests {
     }
 
     #[test]
+    fn semantically_invalid_json_does_not_override_a_good_backup_candidate() {
+        let invalid = r#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"?","checksum":"N","ending":0}]"#;
+        let valid = r#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
+        let parsed = parse_json_vec_contents(
+            vec![invalid.into(), valid.into()],
+            sanitize_commands,
+            default_commands,
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].mode, 'T');
+    }
+
+    #[test]
+    fn config_save_rejects_semantic_changes_and_oversized_files() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("serialidea-config-validation-test-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("commands.json");
+
+        let changed = vec![CommandPreset {
+            id: " changed ".into(),
+            group: " group ".into(),
+            name: " name ".into(),
+            payload: "AT".into(),
+            mode: 'T',
+            checksum: 'N',
+            ending: 0,
+        }];
+        let error = save_json_config(Some(path.clone()), &changed, sanitize_commands).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!path.exists());
+
+        let oversized = (0..65)
+            .map(|index| CommandPreset {
+                id: format!("command-{index}"),
+                group: "group".into(),
+                name: "name".into(),
+                payload: "A".repeat(MAX_PAYLOAD_BYTES),
+                mode: 'T',
+                checksum: 'N',
+                ending: 0,
+            })
+            .collect::<Vec<_>>();
+        let error =
+            save_json_config(Some(path.clone()), &oversized, sanitize_commands).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("超过"));
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn config_backup_validation_requires_an_unchanged_normalized_document() {
+        let valid = br#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
+        let changed = br#"[{"id":" ok ","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
+        assert!(normalized_json_matches(valid, sanitize_commands));
+        assert!(!normalized_json_matches(changed, sanitize_commands));
+    }
+
+    #[test]
+    fn settings_backup_validation_requires_a_complete_version_marker() {
+        let settings = Settings::default();
+        assert!(settings_ini_is_complete(&render_ini(&settings, true)));
+        assert!(settings_ini_is_complete(&render_ini(&settings, false)));
+        assert!(settings_ini_is_complete(
+            &render_ini(&settings, true).replace('\n', "\r\n")
+        ));
+        assert!(!settings_ini_is_complete("baud=115200\nschema_version=1\n"));
+        assert!(!settings_ini_is_complete("baud=115200\n"));
+        assert!(!settings_ini_is_complete("schema_version=2\n"));
+    }
+
+    #[test]
     fn settings_normalization_bounds_and_repairs_values() {
         let mut settings = Settings {
             baud: "0".into(),
@@ -1149,30 +1341,30 @@ mod tests {
     }
 
     #[test]
-    fn command_validation_drops_duplicates_and_repairs_enums() {
+    fn command_validation_drops_duplicates_and_invalid_wire_fields() {
         let command = |id: &str, payload: &str, mode: char| CommandPreset {
             id: id.into(),
             group: " group ".into(),
             name: " command ".into(),
             payload: payload.into(),
             mode,
-            checksum: '?',
-            ending: 9,
+            checksum: 'N',
+            ending: 0,
         };
         let commands = sanitize_commands(vec![
             command("one", "AT", '?'),
             command("one", "DUP", 'T'),
             command("two", "", 'H'),
             command("three", "01 03", 'H'),
+            command("bad-hex", "01 0", 'H'),
         ]);
 
         assert_eq!(commands.len(), 2);
         assert_eq!(commands[0].id, "one");
-        assert_eq!(commands[0].group, "group");
         assert_eq!(commands[0].mode, 'T');
-        assert_eq!(commands[0].checksum, 'N');
-        assert_eq!(commands[0].ending, 0);
+        assert_eq!(commands[0].group, "group");
         assert_eq!(commands[1].id, "three");
+        assert_eq!(commands[1].mode, 'H');
     }
 
     #[test]
@@ -1191,12 +1383,14 @@ mod tests {
         };
         let rules = sanitize_auto_replies(vec![rule("valid", "01 03"), rule("invalid", "01 0")]);
 
-        assert_eq!(rules.len(), 1);
+        assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].name, "rule");
-        assert_eq!(rules[0].reply_mode, 'T');
-        assert_eq!(rules[0].reply_checksum, 'N');
-        assert_eq!(rules[0].reply_ending, 0);
+        assert_eq!(rules[0].reply_mode, '?');
+        assert_eq!(rules[0].reply_checksum, '?');
+        assert_eq!(rules[0].reply_ending, 8);
+        assert!(!rules[0].enabled);
         assert_eq!(rules[0].delay_ms, MAX_AUTO_REPLY_DELAY_MS);
+        assert!(!rules[1].enabled);
     }
 
     #[test]
@@ -1241,9 +1435,9 @@ mod tests {
         assert_eq!(sequences[0].loops, MAX_SEQUENCE_LOOPS);
         assert_eq!(sequences[0].steps.len(), 1);
         let step = &sequences[0].steps[0];
-        assert_eq!(step.mode, 'T');
-        assert_eq!(step.checksum, 'N');
-        assert_eq!(step.ending, 0);
+        assert_eq!(step.mode, '?');
+        assert_eq!(step.checksum, '?');
+        assert_eq!(step.ending, 8);
         assert_eq!(step.delay_ms, MAX_SEQUENCE_DELAY_MS);
         assert_eq!(step.expect_pattern, "0");
         assert_eq!(step.timeout_ms, 50);
@@ -1312,9 +1506,7 @@ mod tests {
 
     #[test]
     fn malformed_regex_rules_are_preserved_but_disabled() {
-        assert!(valid_regex(r"(?<=TEMP=)\d+"));
-        assert!(valid_regex(r"\a"));
-        assert!(valid_regex(r"[\q]"));
+        assert!(!valid_regex(r"(?<=TEMP=)\d+"));
         assert!(!valid_regex("("));
 
         let highlights = sanitize_highlights(vec![HighlightRule {

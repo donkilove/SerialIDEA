@@ -1,0 +1,22 @@
+import { describe, expect, it } from "vitest";
+import { compileSafeRegex, findRegexSpans, testSafeRegex } from "./safeRegex";
+
+describe("linear-time user regex", () => {
+  it("keeps catastrophic patterns linear", () => {
+    const regex = compileSafeRegex("(a+)+$");
+    expect(regex).not.toBeNull();
+    const started = performance.now();
+    expect(testSafeRegex(regex!, "a".repeat(28) + "!")).toBe(false);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("rejects lookaround syntax and reports safe match spans", () => {
+    expect(compileSafeRegex("(?<=TEMP=)\\d+")).toBeNull();
+    const regex = compileSafeRegex("TEMP=\\d+");
+    expect(regex).not.toBeNull();
+    expect(findRegexSpans(regex!, "TEMP=42 TEMP=7")).toEqual([
+      { start: 0, end: 7 },
+      { start: 8, end: 14 },
+    ]);
+  });
+});

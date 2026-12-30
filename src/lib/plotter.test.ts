@@ -110,6 +110,55 @@ describe("plotter parsers", () => {
     ).toEqual([{ channels: ["CH1"], values: [2], time: "t2" }]);
   });
 
+  it("assigns the packet timestamp only to lines that start in that packet", () => {
+    const decoder = new PlotStreamDecoder("text");
+    expect(decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("1\n2") })).toEqual([
+      { channels: ["CH1"], values: [1], time: "t1" },
+    ]);
+    expect(decoder.append({ id: 2, time: "t2", tx: false, bytes: textBytes("3\n4\n") })).toEqual([
+      { channels: ["CH1"], values: [23], time: "t1" },
+      { channels: ["CH1"], values: [4], time: "t2" },
+    ]);
+  });
+
+  it("assigns the split packet timestamp when the previous partial is only a number", () => {
+    const decoder = new PlotStreamDecoder("text");
+    expect(decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("1") })).toEqual([]);
+    expect(
+      decoder.append({ id: 2, time: "t2", tx: false, bytes: textBytes("2\n3\n") })
+    ).toEqual([
+      { channels: ["CH1"], values: [12], time: "t1" },
+      { channels: ["CH1"], values: [3], time: "t2" },
+    ]);
+  });
+
+  it("assigns separate timestamps to a completed old JustFloat frame and a new frame", () => {
+    const firstFrame = justFloatBytes([1]);
+    const secondFrame = justFloatBytes([2]);
+    const decoder = new PlotStreamDecoder("justfloat");
+    expect(
+      decoder.append({ id: 1, time: "t1", tx: false, bytes: firstFrame.slice(0, 3) })
+    ).toEqual([]);
+    expect(
+      decoder.append({
+        id: 2,
+        time: "t2",
+        tx: false,
+        bytes: [...firstFrame.slice(3), ...secondFrame],
+      })
+    ).toEqual([
+      { channels: ["CH1"], values: [1], time: "t1" },
+      { channels: ["CH1"], values: [2], time: "t2" },
+    ]);
+  });
+
+  it("bounds an unterminated text line", () => {
+    const decoder = new PlotStreamDecoder("text");
+    decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("A".repeat(70_000)) });
+    const internals = decoder as unknown as { textLine: string };
+    expect(internals.textLine.length).toBeLessThanOrEqual(64 * 1024);
+  });
+
   it("detects auto text and JustFloat protocols across packet boundaries", () => {
     const textDecoder = new PlotStreamDecoder("auto");
     const textPayload = textBytes("temp:25.4\n");
@@ -128,6 +177,16 @@ describe("plotter parsers", () => {
     expect(
       binaryDecoder.append({ id: 2, time: "t2", tx: false, bytes: binaryPayload.slice(3) })
     ).toEqual([{ channels: ["CH1"], values: [3.5], time: "t1" }]);
+  });
+
+  it("keeps probing after a printable startup banner and then locks JustFloat", () => {
+    const decoder = new PlotStreamDecoder("auto");
+    expect(
+      decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("READY\n") })
+    ).toEqual([]);
+    expect(
+      decoder.append({ id: 2, time: "t2", tx: false, bytes: justFloatBytes([7.5]) })
+    ).toEqual([{ channels: ["CH1"], values: [7.5], time: "t2" }]);
   });
 
   it("parses multiple text lines from one packet and retains a partial tail", () => {
