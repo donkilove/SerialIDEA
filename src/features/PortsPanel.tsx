@@ -8,7 +8,7 @@ import {
   Usb,
 } from "lucide-react";
 import { lineLabel } from "../lib/format";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { FlowMode, ParityMode } from "../types/serial";
 
 const COMMON_BAUDS = [
@@ -24,15 +24,27 @@ const COMMON_BAUDS = [
 
 export function PortsPanel() {
   const ports = useWorkbenchStore((s) => s.ports);
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    status: s.status,
+    port: s.port,
+    baud: s.baud,
+    bits: s.bits,
+    stop: s.stop,
+    parity: s.parity,
+    flow: s.flow,
+    dtr: s.dtr,
+    rts: s.rts,
+    lines: s.lines,
+    autoReconnect: s.autoReconnect,
+    error: s.error,
+  }));
   const refreshPorts = useWorkbenchStore((s) => s.refreshPorts);
   const updateSession = useWorkbenchStore((s) => s.updateSession);
   const toggleConnect = useWorkbenchStore((s) => s.toggleConnect);
   const setLine = useWorkbenchStore((s) => s.setLine);
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel);
 
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const connected = session.status === "connected";
   const opening = session.status === "opening";
   const reconnecting = session.status === "reconnecting";

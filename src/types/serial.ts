@@ -57,6 +57,7 @@ export type SessionEvent =
 
 export interface SessionBatch {
   session_id: string;
+  generation: number;
   events: SessionEvent[];
 }
 
@@ -104,6 +105,7 @@ export interface SessionState {
   parity: ParityMode;
   flow: FlowMode;
   status: ConnectionStatus;
+  connectionGeneration: number;
   dtr: boolean;
   rts: boolean;
   lines: LineStates;

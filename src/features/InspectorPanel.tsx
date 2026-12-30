@@ -1,20 +1,20 @@
 import { useMemo } from "react";
 import { Copy, Minus } from "lucide-react";
 import { inspectBytes } from "../lib/format";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 export function InspectorPanel() {
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const { packet } = useActiveSession((s) => {
+    const rows = s.frozenPackets ?? s.packets;
+    return {
+      packet:
+        rows.find((candidate) => candidate.id === s.selectedPacketId) ??
+        rows[rows.length - 1] ??
+        null,
+    };
+  });
   const toggleRightPanel = useWorkbenchStore((s) => s.toggleRightPanel);
   const showToast = useWorkbenchStore((s) => s.showToast);
-
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
-  const rows = session.frozenPackets ?? session.packets;
-  const packet = useMemo(
-    () => rows.find((p) => p.id === session.selectedPacketId) ?? rows[rows.length - 1] ?? null,
-    [rows, session.selectedPacketId]
-  );
 
   const info = useMemo(
     () => (packet ? inspectBytes(packet.bytes) : null),

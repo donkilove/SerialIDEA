@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Command, Play, Plus, Search, Terminal, Trash2 } from "lucide-react";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 interface PaletteItem {
   id: string;
@@ -13,8 +13,11 @@ interface PaletteItem {
 export function CommandPalette() {
   const open = useWorkbenchStore((s) => s.commandPaletteOpen);
   const setOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    port: s.port,
+    status: s.status,
+  }));
   const commands = useWorkbenchStore((s) => s.commands);
   const toggleConnect = useWorkbenchStore((s) => s.toggleConnect);
   const addSession = useWorkbenchStore((s) => s.addSession);
@@ -27,7 +30,6 @@ export function CommandPalette() {
   const applyCommandPreset = useWorkbenchStore((s) => s.applyCommandPreset);
   const exportSessionLog = useWorkbenchStore((s) => s.exportSessionLog);
 
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
 

@@ -12,19 +12,25 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 export function TitleBar() {
   const ports = useWorkbenchStore((s) => s.ports);
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    port: s.port,
+    baud: s.baud,
+    bits: s.bits,
+    stop: s.stop,
+    parity: s.parity,
+    status: s.status,
+  }));
   const updateSession = useWorkbenchStore((s) => s.updateSession);
   const toggleConnect = useWorkbenchStore((s) => s.toggleConnect);
   const refreshPorts = useWorkbenchStore((s) => s.refreshPorts);
   const addSession = useWorkbenchStore((s) => s.addSession);
   const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
 
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const [isMaximized, setIsMaximized] = useState(false);
   const [portMenuOpen, setPortMenuOpen] = useState(false);
 

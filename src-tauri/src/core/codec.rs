@@ -272,9 +272,23 @@ pub struct Log {
     pub lost: u64,
     pub expired: u64,
     next_id: u64,
+    clear_epoch: u64,
+    connection_generation: u64,
 }
 
 impl Log {
+    pub fn clear_epoch(&self) -> u64 {
+        self.clear_epoch
+    }
+
+    pub fn connection_generation(&self) -> u64 {
+        self.connection_generation
+    }
+
+    pub fn set_connection_generation(&mut self, generation: u64) {
+        self.connection_generation = generation;
+    }
+
     pub fn push(&mut self, time: String, tx: bool, bytes: Vec<u8>) -> Arc<Packet> {
         let count = bytes.len() as u64;
         if tx {
@@ -303,6 +317,7 @@ impl Log {
         self.tx = 0;
         self.lost = 0;
         self.expired = 0;
+        self.clear_epoch = self.clear_epoch.wrapping_add(1);
     }
 
     pub fn snapshot(&self, mode: char, show_time: bool) -> String {

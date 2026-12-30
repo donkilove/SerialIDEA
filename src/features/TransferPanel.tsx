@@ -7,11 +7,17 @@ import {
   Square,
 } from "lucide-react";
 import { formatBytes } from "../lib/format";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 export function TransferPanel() {
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    status: s.status,
+    fileSending: s.fileSending,
+    fileProgress: s.fileProgress,
+    captureActive: s.captureActive,
+    capturePath: s.capturePath,
+  }));
   const startFileSend = useWorkbenchStore((s) => s.startFileSend);
   const cancelFileSend = useWorkbenchStore((s) => s.cancelFileSend);
   const toggleCapture = useWorkbenchStore((s) => s.toggleCapture);
@@ -19,7 +25,6 @@ export function TransferPanel() {
   const exportSessionLog = useWorkbenchStore((s) => s.exportSessionLog);
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel);
 
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const connected = session.status === "connected";
 
   const pct =

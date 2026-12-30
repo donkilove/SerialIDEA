@@ -8,23 +8,26 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const MODE_TAG = { T: "UTF-8", H: "HEX", D: "DEC" } as const;
 
 export function CommandsPanel() {
   const commands = useWorkbenchStore((s) => s.commands);
   const presets = useWorkbenchStore((s) => s.settings.presets);
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    input: s.input,
+    sendMode: s.sendMode,
+    checksum: s.checksum,
+    ending: s.ending,
+  }));
   const addCommandPreset = useWorkbenchStore((s) => s.addCommandPreset);
   const deleteCommandPreset = useWorkbenchStore((s) => s.deleteCommandPreset);
   const applyCommandPreset = useWorkbenchStore((s) => s.applyCommandPreset);
   const loadQuickSlot = useWorkbenchStore((s) => s.loadQuickSlot);
   const saveQuickSlot = useWorkbenchStore((s) => s.saveQuickSlot);
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel);
-
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [adding, setAdding] = useState(false);

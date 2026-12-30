@@ -309,7 +309,23 @@ pub fn load_highlights() -> Vec<HighlightRule> {
     let Some(contents) = read_config_file("highlights.json") else {
         return default_highlights();
     };
-    serde_json::from_str(&contents).unwrap_or_else(|_| default_highlights())
+    serde_json::from_str(&contents)
+        .map(sanitize_highlights)
+        .unwrap_or_else(|_| default_highlights())
+}
+
+fn sanitize_highlights(rules: Vec<HighlightRule>) -> Vec<HighlightRule> {
+    rules
+        .into_iter()
+        .filter(|rule| {
+            !rule.id.trim().is_empty()
+                && !rule.pattern.trim().is_empty()
+                && matches!(
+                    rule.color.as_str(),
+                    "red" | "amber" | "green" | "blue" | "purple"
+                )
+        })
+        .collect()
 }
 
 pub fn save_highlights(rules: &[HighlightRule]) -> io::Result<()> {
@@ -578,6 +594,36 @@ mod tests {
         for invalid in ["0", "3600001", "-5", "1.5", "x"] {
             assert_eq!(parse_interval(invalid), None);
         }
+    }
+
+    #[test]
+    fn invalid_highlight_entries_are_ignored() {
+        let rules = sanitize_highlights(vec![
+            HighlightRule {
+                id: "valid".into(),
+                pattern: "ERROR".into(),
+                is_regex: false,
+                color: "red".into(),
+                enabled: true,
+            },
+            HighlightRule {
+                id: "bad-color".into(),
+                pattern: "WARN".into(),
+                is_regex: false,
+                color: "orange".into(),
+                enabled: true,
+            },
+            HighlightRule {
+                id: "empty-pattern".into(),
+                pattern: " ".into(),
+                is_regex: false,
+                color: "green".into(),
+                enabled: true,
+            },
+        ]);
+
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].id, "valid");
     }
 
     #[test]

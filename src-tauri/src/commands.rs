@@ -136,12 +136,14 @@ pub fn save_panel_layout(
 #[tauri::command]
 pub fn connect_session(
     session_id: String,
+    generation: u64,
     config: ConnectConfig,
     on_event: Channel<SessionBatch>,
     manager: State<'_, SessionManager>,
 ) -> Result<(), String> {
     manager.connect(
         session_id,
+        generation,
         Config {
             port: config.port,
             baud: config.baud,
@@ -191,6 +193,7 @@ pub fn preview_payload(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn send_payload(
     session_id: String,

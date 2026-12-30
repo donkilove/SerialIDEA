@@ -12,7 +12,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type {
   ChecksumMode,
   CommandSequence,
@@ -25,15 +25,18 @@ const MODE_TAG: Record<DataMode, string> = { T: "UTF-8", H: "HEX", D: "DEC" };
 const ENDING_LABEL = ["无", "CRLF", "LF", "CR"] as const;
 
 export function SequencePanel() {
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    status: s.status,
+    sequenceRunning: s.sequenceRunning,
+    sequenceState: s.sequenceState,
+  }));
   const sequences = useWorkbenchStore((s) => s.sequences);
   const saveSequencesList = useWorkbenchStore((s) => s.saveSequencesList);
   const runSequence = useWorkbenchStore((s) => s.runSequence);
   const stopSequence = useWorkbenchStore((s) => s.stopSequence);
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel);
 
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const connected = session.status === "connected";
 
   const [selectedSeqId, setSelectedSeqId] = useState<string>("");

@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { formatBytes } from "../lib/format";
 import { previewPayload } from "../lib/ipc";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { ChecksumMode, DataMode } from "../types/serial";
 
 const ENDINGS = [
@@ -34,8 +34,22 @@ const CHECKSUMS: { value: ChecksumMode; label: string }[] = [
 ];
 
 export function ComposerPanel({ height }: { height: number }) {
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    status: s.status,
+    input: s.input,
+    sendMode: s.sendMode,
+    checksum: s.checksum,
+    ending: s.ending,
+    frameHeader: s.frameHeader,
+    frameFooter: s.frameFooter,
+    escapeText: s.escapeText,
+    fileSending: s.fileSending,
+    fileProgress: s.fileProgress,
+    autoSend: s.autoSend,
+    intervalInput: s.intervalInput,
+    sendHistory: s.sendHistory,
+  }));
   const updateSession = useWorkbenchStore((s) => s.updateSession);
   const send = useWorkbenchStore((s) => s.send);
   const navigateHistory = useWorkbenchStore((s) => s.navigateHistory);
@@ -44,7 +58,6 @@ export function ComposerPanel({ height }: { height: number }) {
   const startFileSend = useWorkbenchStore((s) => s.startFileSend);
   const cancelFileSend = useWorkbenchStore((s) => s.cancelFileSend);
 
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const connected = session.status === "connected";
 
   const [wrapOpen, setWrapOpen] = useState(false);

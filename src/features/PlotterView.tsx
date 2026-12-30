@@ -8,9 +8,8 @@ import {
   X,
 } from "lucide-react";
 import {
-  appendPlotSamples,
+  appendNewPacketSamples,
   buildPlotCsv,
-  extractPlotFrames,
   PLOT_COLORS,
   type PlotProtocol,
   type PlotSeries,
@@ -22,12 +21,11 @@ import { useWorkbenchStore } from "../store/useWorkbenchStore";
 const WINDOW_SIZES = [100, 300, 500, 1000, 2000] as const;
 
 export function PlotterView({ height }: { height: number }) {
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useWorkbenchStore(
+    (s) => s.sessions.find((candidate) => candidate.id === s.activeSessionId) ?? s.sessions[0]
+  );
   const setPlotterOpen = useWorkbenchStore((s) => s.setPlotterOpen);
   const showToast = useWorkbenchStore((s) => s.showToast);
-
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
   const [protocol, setProtocol] = useState<PlotProtocol>("auto");
   const [windowSize, setWindowSize] = useState<number>(300);
@@ -40,21 +38,61 @@ export function PlotterView({ height }: { height: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 600, h: 180 });
   const frozenSeriesRef = useRef<PlotSeries | null>(null);
+  const [liveSeries, setLiveSeries] = useState<PlotSeries>({ channels: [], samples: [] });
+  const plotAccumulatorRef = useRef({
+    sessionId: "",
+    protocol: "auto" as PlotProtocol,
+    clearedAtId: 0,
+    processedThroughId: 0,
+    series: { channels: [], samples: [] } as PlotSeries,
+  });
 
-  // Build plot series from RX packets received after clearedAtId
-  const liveSeries = useMemo<PlotSeries>(() => {
-    let series: PlotSeries = { channels: [], samples: [] };
-    const startIdx = Math.max(0, session.packets.length - 1024);
-    for (let i = startIdx; i < session.packets.length; i++) {
-      const pkt = session.packets[i];
-      if (pkt.tx || pkt.id <= clearedAtId) continue;
-      const frames = extractPlotFrames(pkt.bytes, protocol);
-      if (frames.length > 0) {
-        series = appendPlotSamples(series, pkt.time, frames);
-      }
+  useEffect(() => {
+    setPaused(false);
+    frozenSeriesRef.current = null;
+    setHoverIdx(null);
+  }, [protocol]);
+
+  useEffect(() => {
+    setPaused(false);
+    frozenSeriesRef.current = null;
+    setClearedAtId(0);
+    setHiddenChannels({});
+    setHoverIdx(null);
+  }, [session.id]);
+
+  // Process only newly arrived packets; do not reparse the full history on every batch.
+  useEffect(() => {
+    const accumulator = plotAccumulatorRef.current;
+    const latestPacketId =
+      session.packets.length > 0 ? session.packets[session.packets.length - 1].id : 0;
+    const reset =
+      accumulator.sessionId !== session.id ||
+      accumulator.protocol !== protocol ||
+      accumulator.clearedAtId !== clearedAtId ||
+      latestPacketId < accumulator.processedThroughId;
+
+    if (reset) {
+      accumulator.sessionId = session.id;
+      accumulator.protocol = protocol;
+      accumulator.clearedAtId = clearedAtId;
+      accumulator.processedThroughId = clearedAtId;
+      accumulator.series = { channels: [], samples: [] };
     }
-    return series;
-  }, [session.packets, protocol, clearedAtId]);
+
+    const next = appendNewPacketSamples(
+      accumulator.series,
+      session.packets,
+      accumulator.processedThroughId,
+      protocol
+    );
+    accumulator.series = next.series;
+    accumulator.processedThroughId = next.processedThroughId;
+
+    if (reset || next.series !== liveSeries) {
+      setLiveSeries(next.series);
+    }
+  }, [session.id, session.packets, protocol, clearedAtId, liveSeries]);
 
   const series = paused && frozenSeriesRef.current ? frozenSeriesRef.current : liveSeries;
 

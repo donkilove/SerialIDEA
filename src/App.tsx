@@ -19,6 +19,7 @@ export default function App() {
   const init = useWorkbenchStore((s) => s.init);
   const refreshPorts = useWorkbenchStore((s) => s.refreshPorts);
   const tickRates = useWorkbenchStore((s) => s.tickRates);
+  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 
   const leftPanel = useWorkbenchStore((s) => s.leftPanel);
   const leftWidth = useWorkbenchStore((s) => s.leftWidth);
@@ -181,7 +182,7 @@ export default function App() {
             <SessionTabs />
             {plotterOpen && (
               <>
-                <PlotterView height={plotterHeight} />
+                <PlotterView key={`plotter-${activeSessionId}`} height={plotterHeight} />
                 <div
                   onMouseDown={(e) => {
                     dragRef.current = {
@@ -195,7 +196,7 @@ export default function App() {
                 />
               </>
             )}
-            <TerminalView />
+            <TerminalView key={activeSessionId} />
 
             {composerOpen && (
               <>
@@ -210,7 +211,7 @@ export default function App() {
                   }}
                   className="h-[5px] shrink-0 cursor-row-resize bg-transparent hover:bg-[#4582f7]/55 transition-colors"
                 />
-                <ComposerPanel height={composerHeight} />
+                <ComposerPanel key={`composer-${activeSessionId}`} height={composerHeight} />
               </>
             )}
           </div>

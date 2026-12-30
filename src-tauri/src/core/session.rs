@@ -47,6 +47,7 @@ pub enum SessionEvent {
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionBatch {
     pub session_id: String,
+    pub generation: u64,
     pub events: Vec<SessionEvent>,
 }
 
@@ -60,6 +61,8 @@ struct SessionRecord {
     active: Option<ActiveConnection>,
 }
 
+type PendingPacket = (u64, Packet);
+
 #[derive(Default)]
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionRecord>>,
@@ -69,6 +72,7 @@ impl SessionManager {
     pub fn connect(
         &self,
         session_id: String,
+        generation: u64,
         config: Config,
         preserve_log: bool,
         channel: Channel<SessionBatch>,
@@ -80,6 +84,12 @@ impl SessionManager {
                 log: Arc::new(Mutex::new(Log::default())),
                 active: None,
             });
+
+        record
+            .log
+            .lock()
+            .map_err(|_| "日志锁异常")?
+            .set_connection_generation(generation);
 
         // Tear down any prior connection on this session ID before opening a new one.
         if let Some(prev) = record.active.take() {
@@ -104,6 +114,7 @@ impl SessionManager {
             .spawn(move || {
                 pump_events(
                     pump_session_id,
+                    generation,
                     events,
                     log,
                     preserve_log,
@@ -216,6 +227,7 @@ impl SessionManager {
 
 fn pump_events(
     session_id: String,
+    generation: u64,
     events_rx: Receiver<Event>,
     log: Arc<Mutex<Log>>,
     preserve_log: bool,
@@ -223,28 +235,30 @@ fn pump_events(
     channel: Channel<SessionBatch>,
 ) {
     const FLUSH_INTERVAL: Duration = Duration::from_millis(20);
-    let mut pending_packets: Vec<Packet> = Vec::with_capacity(64);
+    let mut pending_packets: Vec<PendingPacket> = Vec::with_capacity(64);
     let mut pending_events: Vec<SessionEvent> = Vec::with_capacity(8);
     let mut last_flush = Instant::now();
 
-    let flush = |packets: &mut Vec<Packet>,
+    let flush = |packets: &mut Vec<PendingPacket>,
                  events: &mut Vec<SessionEvent>,
                  log: &Arc<Mutex<Log>>,
                  force_stats: bool| {
-        if !packets.is_empty() || force_stats {
-            if let Ok(guard) = log.lock() {
-                events.push(SessionEvent::Packets {
-                    packets: std::mem::take(packets),
-                    rx: guard.rx,
-                    tx: guard.tx,
-                    lost: guard.lost,
-                    expired: guard.expired,
-                });
-            }
+        if (!packets.is_empty() || force_stats)
+            && let Ok(guard) = log.lock()
+        {
+            let current_clear_epoch = guard.clear_epoch();
+            events.push(SessionEvent::Packets {
+                packets: packets_for_clear_epoch(packets, current_clear_epoch),
+                rx: guard.rx,
+                tx: guard.tx,
+                lost: guard.lost,
+                expired: guard.expired,
+            });
         }
         if !events.is_empty() {
             let batch = SessionBatch {
                 session_id: session_id.clone(),
+                generation,
                 events: std::mem::take(events),
             };
             let _ = channel.send(batch);
@@ -259,25 +273,45 @@ fn pump_events(
                 let mut urgent = false;
                 match event {
                     Event::Opened => {
-                        if !preserve_log && let Ok(mut guard) = log.lock() {
-                            guard.clear();
+                        let current = log
+                            .lock()
+                            .map(|mut guard| {
+                                if guard.connection_generation() != generation {
+                                    return false;
+                                }
+                                if !preserve_log {
+                                    guard.clear();
+                                }
+                                true
+                            })
+                            .unwrap_or(false);
+                        if current {
+                            pending_packets.clear();
+                            pending_events.push(SessionEvent::Opened);
+                            urgent = true;
                         }
-                        pending_packets.clear();
-                        pending_events.push(SessionEvent::Opened);
-                        urgent = true;
                     }
                     Event::Data(tx, time, bytes) => {
-                        if let Ok(mut guard) = log.lock() {
-                            let pkt =
-                                guard.push(time.format("%H:%M:%S%.3f").to_string(), tx, bytes);
-                            pending_packets.push((*pkt).clone());
+                        let pending = log.lock().ok().and_then(|mut guard| {
+                            push_for_generation(
+                                &mut guard,
+                                generation,
+                                tx,
+                                time.format("%H:%M:%S%.3f").to_string(),
+                                bytes,
+                            )
+                        });
+                        if let Some(packet) = pending {
+                            pending_packets.push(packet);
                         }
                         if pending_packets.len() >= 128 {
                             urgent = true;
                         }
                     }
                     Event::Lost(n) => {
-                        if let Ok(mut guard) = log.lock() {
+                        if let Ok(mut guard) = log.lock()
+                            && guard.connection_generation() == generation
+                        {
                             guard.lost = guard.lost.saturating_add(n as u64);
                         }
                         had_loss_update = true;
@@ -341,6 +375,7 @@ fn pump_events(
                 );
                 let _ = channel.send(SessionBatch {
                     session_id: session_id.clone(),
+                    generation,
                     events: vec![SessionEvent::Closed],
                 });
                 return;
@@ -354,4 +389,75 @@ fn pump_events(
         &log,
         had_loss_update,
     );
+}
+
+fn push_for_generation(
+    log: &mut Log,
+    generation: u64,
+    tx: bool,
+    time: String,
+    bytes: Vec<u8>,
+) -> Option<PendingPacket> {
+    if log.connection_generation() != generation {
+        return None;
+    }
+    let clear_epoch = log.clear_epoch();
+    let packet = log.push(time, tx, bytes);
+    Some((clear_epoch, (*packet).clone()))
+}
+
+fn packets_for_clear_epoch(packets: &mut Vec<PendingPacket>, clear_epoch: u64) -> Vec<Packet> {
+    std::mem::take(packets)
+        .into_iter()
+        .filter_map(|(packet_clear_epoch, packet)| {
+            (packet_clear_epoch == clear_epoch).then_some(packet)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packet(id: u64) -> Packet {
+        Packet {
+            id,
+            time: "00:00:00.000".into(),
+            tx: false,
+            bytes: vec![id as u8],
+        }
+    }
+
+    #[test]
+    fn stale_connection_cannot_mutate_log() {
+        let mut log = Log::default();
+        log.set_connection_generation(10);
+
+        let accepted = push_for_generation(&mut log, 10, false, "first".into(), vec![1]);
+        assert!(accepted.is_some());
+        assert_eq!(log.rows.len(), 1);
+
+        log.set_connection_generation(11);
+        let rejected = push_for_generation(&mut log, 10, false, "stale".into(), vec![2]);
+        assert!(rejected.is_none());
+        assert_eq!(log.rows.len(), 1);
+        assert_eq!(log.rx, 1);
+    }
+
+    #[test]
+    fn pending_packets_from_before_clear_are_discarded() {
+        let mut log = Log::default();
+        let old_clear_epoch = log.clear_epoch();
+        log.push("old".into(), false, vec![1]);
+        log.clear();
+        let new_clear_epoch = log.clear_epoch();
+        log.push("new".into(), false, vec![2]);
+
+        let mut pending = vec![(old_clear_epoch, packet(1)), (new_clear_epoch, packet(2))];
+        let kept = packets_for_clear_epoch(&mut pending, new_clear_epoch);
+
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].bytes, [2]);
+        assert!(pending.is_empty());
+    }
 }

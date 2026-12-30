@@ -71,6 +71,7 @@ export async function savePanelLayout(panel: WorkbenchLayout): Promise<void> {
 
 export async function connectSession(
   sessionId: string,
+  generation: number,
   config: {
     port: string;
     baud: number;
@@ -88,6 +89,7 @@ export async function connectSession(
   channel.onmessage = onBatch;
   return invoke<void>("connect_session", {
     sessionId,
+    generation,
     config,
     onEvent: channel,
   });

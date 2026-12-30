@@ -14,7 +14,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { filterPackets, formatAsciiPreview, formatPacketText } from "../lib/format";
+import {
+  formatAsciiPreview,
+  formatPacketText,
+  updateFilteredPackets,
+  type PacketFilterCache,
+} from "../lib/format";
 import {
   compileHighlightRules,
   HIGHLIGHT_STYLES,
@@ -25,8 +30,9 @@ import { useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { DirectionFilter, HighlightColor, ViewMode } from "../types/serial";
 
 export function TerminalView() {
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useWorkbenchStore(
+    (s) => s.sessions.find((candidate) => candidate.id === s.activeSessionId) ?? s.sessions[0]
+  );
   const updateSession = useWorkbenchStore((s) => s.updateSession);
   const clearLog = useWorkbenchStore((s) => s.clearLog);
   const toggleFreeze = useWorkbenchStore((s) => s.toggleFreeze);
@@ -44,7 +50,6 @@ export function TerminalView() {
   const deleteHighlightRule = useWorkbenchStore((s) => s.deleteHighlightRule);
   const resetHighlightRules = useWorkbenchStore((s) => s.resetHighlightRules);
 
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const [exportOpen, setExportOpen] = useState(false);
   const [highlightOpen, setHighlightOpen] = useState(false);
   const [newPattern, setNewPattern] = useState("");
@@ -60,24 +65,44 @@ export function TerminalView() {
   const rawRows = session.frozenPackets ?? session.packets;
   const query = session.searchQuery.trim().toLowerCase();
   const isFiltered = session.directionFilter !== "all" || query.length > 0;
+  const filterKey = [
+    session.id,
+    session.directionFilter,
+    query,
+    session.viewMode,
+    session.textEncoding,
+  ].join("\0");
+  const filterCacheRef = useRef<PacketFilterCache | null>(null);
+  const [rows, setRows] = useState(() => {
+    const cache = updateFilteredPackets(null, rawRows, {
+      key: filterKey,
+      direction: session.directionFilter,
+      searchQuery: session.searchQuery,
+      viewMode: session.viewMode,
+      textEncoding: session.textEncoding,
+    });
+    filterCacheRef.current = cache;
+    return cache.rows;
+  });
 
-  const rows = useMemo(
-    () =>
-      filterPackets(
-        rawRows,
-        session.directionFilter,
-        session.searchQuery,
-        session.viewMode,
-        session.textEncoding
-      ),
-    [
-      rawRows,
-      session.directionFilter,
-      session.searchQuery,
-      session.viewMode,
-      session.textEncoding,
-    ]
-  );
+  useEffect(() => {
+    const cache = updateFilteredPackets(filterCacheRef.current, rawRows, {
+      key: filterKey,
+      direction: session.directionFilter,
+      searchQuery: session.searchQuery,
+      viewMode: session.viewMode,
+      textEncoding: session.textEncoding,
+    });
+    filterCacheRef.current = cache;
+    setRows((current) => (current === cache.rows ? current : cache.rows));
+  }, [
+    rawRows,
+    filterKey,
+    session.directionFilter,
+    session.searchQuery,
+    session.viewMode,
+    session.textEncoding,
+  ]);
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
 
@@ -403,6 +428,7 @@ export function TerminalView() {
           <select
             aria-label="接收分帧模式"
             title="接收分帧方式：按换行符 \\n 切行、按空闲超时合并二进制帧，或原始直出"
+            disabled={session.status === "opening" || session.status === "reconnecting"}
             value={
               session.frameMode === "N"
                 ? "N"

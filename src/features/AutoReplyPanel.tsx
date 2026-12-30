@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Bot, Minus, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { validateMatchPattern } from "../lib/autoReply";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { ChecksumMode, DataMode, MatchMode } from "../types/serial";
 
 const MATCH_LABEL: Record<MatchMode, string> = {
@@ -30,8 +30,11 @@ const CHECKSUM_LABEL: Record<ChecksumMode, string> = {
 };
 
 export function AutoReplyPanel() {
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    autoReplyEnabled: s.autoReplyEnabled,
+    autoReplyHits: s.autoReplyHits,
+  }));
   const rules = useWorkbenchStore((s) => s.autoReplyRules);
   const setSessionAutoReply = useWorkbenchStore((s) => s.setSessionAutoReply);
   const addAutoReplyRule = useWorkbenchStore((s) => s.addAutoReplyRule);
@@ -39,8 +42,6 @@ export function AutoReplyPanel() {
   const deleteAutoReplyRule = useWorkbenchStore((s) => s.deleteAutoReplyRule);
   const resetAutoReplyHits = useWorkbenchStore((s) => s.resetAutoReplyHits);
   const toggleLeftPanel = useWorkbenchStore((s) => s.toggleLeftPanel);
-
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
 
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");

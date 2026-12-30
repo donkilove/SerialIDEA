@@ -54,6 +54,20 @@ export function formatPacketText(
   return decodeBytes(bytes, encoding);
 }
 
+function packetMatchesFilter(
+  packet: Packet,
+  direction: DirectionFilter,
+  query: string,
+  viewMode: ViewMode,
+  textEncoding: TextEncoding
+): boolean {
+  if (direction === "rx" && packet.tx) return false;
+  if (direction === "tx" && !packet.tx) return false;
+  if (!query) return true;
+  const text = formatPacketText(packet.bytes, viewMode, textEncoding).toLowerCase();
+  return text.includes(query) || packet.time.toLowerCase().includes(query);
+}
+
 export function filterPackets(
   packets: Packet[],
   direction: DirectionFilter,
@@ -63,13 +77,100 @@ export function filterPackets(
 ): Packet[] {
   const query = searchQuery.trim().toLowerCase();
   if (direction === "all" && !query) return packets;
-  return packets.filter((pkt) => {
-    if (direction === "rx" && pkt.tx) return false;
-    if (direction === "tx" && !pkt.tx) return false;
-    if (!query) return true;
-    const text = formatPacketText(pkt.bytes, viewMode, textEncoding).toLowerCase();
-    return text.includes(query) || pkt.time.toLowerCase().includes(query);
-  });
+  return packets.filter((packet) =>
+    packetMatchesFilter(packet, direction, query, viewMode, textEncoding)
+  );
+}
+
+export interface PacketFilterCache {
+  key: string;
+  rows: Packet[];
+  processedThroughId: number;
+}
+
+export function updateFilteredPackets(
+  previous: PacketFilterCache | null,
+  packets: Packet[],
+  options: {
+    key: string;
+    direction: DirectionFilter;
+    searchQuery: string;
+    viewMode: ViewMode;
+    textEncoding: TextEncoding;
+  }
+): PacketFilterCache {
+  const query = options.searchQuery.trim().toLowerCase();
+  if (!previous || previous.key !== options.key) {
+    return {
+      key: options.key,
+      rows: filterPackets(
+        packets,
+        options.direction,
+        options.searchQuery,
+        options.viewMode,
+        options.textEncoding
+      ),
+      processedThroughId: packets.length > 0 ? packets[packets.length - 1].id : 0,
+    };
+  }
+
+  if (packets.length === 0) {
+    return previous.rows.length === 0
+      ? previous
+      : { key: options.key, rows: [], processedThroughId: 0 };
+  }
+
+  const firstSourceId = packets[0].id;
+  const latestId = packets[packets.length - 1].id;
+  if (latestId < previous.processedThroughId) {
+    return {
+      key: options.key,
+      rows: filterPackets(
+        packets,
+        options.direction,
+        options.searchQuery,
+        options.viewMode,
+        options.textEncoding
+      ),
+      processedThroughId: latestId,
+    };
+  }
+
+  let firstRetained = 0;
+  while (
+    firstRetained < previous.rows.length &&
+    previous.rows[firstRetained].id < firstSourceId
+  ) {
+    firstRetained += 1;
+  }
+  const rows =
+    firstRetained === 0 ? [...previous.rows] : previous.rows.slice(firstRetained);
+
+  let start = packets.length;
+  while (start > 0 && packets[start - 1].id > previous.processedThroughId) {
+    start -= 1;
+  }
+  for (let i = start; i < packets.length; i++) {
+    const packet = packets[i];
+    if (
+      packet.id > previous.processedThroughId &&
+      packetMatchesFilter(
+        packet,
+        options.direction,
+        query,
+        options.viewMode,
+        options.textEncoding
+      )
+    ) {
+      rows.push(packet);
+    }
+  }
+
+  return {
+    key: options.key,
+    rows,
+    processedThroughId: Math.max(previous.processedThroughId, latestId),
+  };
 }
 
 export function formatBytes(n: number): string {

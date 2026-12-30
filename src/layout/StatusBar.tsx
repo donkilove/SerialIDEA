@@ -7,12 +7,12 @@ const FLOW_LABEL = { N: "无流控", H: "RTS/CTS", S: "XON/XOFF" } as const;
 const VIEW_LABEL = { T: "UTF-8", H: "HEX", S: "HEX+ASCII", D: "DEC" } as const;
 
 export function StatusBar() {
-  const sessions = useWorkbenchStore((s) => s.sessions);
-  const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+  const session = useWorkbenchStore(
+    (s) => s.sessions.find((candidate) => candidate.id === s.activeSessionId) ?? s.sessions[0]
+  );
   const updateSession = useWorkbenchStore((s) => s.updateSession);
   const toast = useWorkbenchStore((s) => s.toast);
 
-  const session = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
   const connected = session.status === "connected";
   const opening = session.status === "opening";
   const reconnecting = session.status === "reconnecting";

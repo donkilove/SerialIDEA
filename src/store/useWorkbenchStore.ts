@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import * as ipc from "../lib/ipc";
 import { buildTimestampFilename, filterPackets, formatPacketText } from "../lib/format";
 import { DEFAULT_HIGHLIGHT_RULES } from "../lib/highlight";
@@ -54,6 +55,12 @@ const DEFAULT_SETTINGS: Settings = {
 };
 
 let sessionSeq = 1;
+let connectionGenerationSeq = Date.now();
+
+function nextConnectionGeneration(): number {
+  connectionGenerationSeq += 1;
+  return connectionGenerationSeq;
+}
 
 function createSession(
   settings: Settings,
@@ -76,6 +83,7 @@ function createSession(
     parity: settings.parity || "N",
     flow: settings.flow || "N",
     status: "disconnected",
+    connectionGeneration: 0,
     dtr: false,
     rts: false,
     lines: { cts: null, dsr: null, ri: null, cd: null },
@@ -182,6 +190,10 @@ function clearAutoReplyTimers(sessionId: string) {
   if (timers) {
     for (const id of timers) window.clearTimeout(id);
     autoReplyTimers.delete(sessionId);
+  }
+  const prefix = `${sessionId}:`;
+  for (const key of autoReplyCooldown.keys()) {
+    if (key.startsWith(prefix)) autoReplyCooldown.delete(key);
   }
 }
 
@@ -460,9 +472,12 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           if (!Number.isInteger(baud) || baud <= 0) continue;
           reconnectingInFlight.add(s.id);
           manualDisconnects.delete(s.id);
+          const generation = nextConnectionGeneration();
+          get().updateSession(s.id, { connectionGeneration: generation });
           void ipc
             .connectSession(
               s.id,
+              generation,
               {
                 port: s.port,
                 baud,
@@ -577,6 +592,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       manualDisconnects.add(sessionId);
       reconnectingInFlight.delete(sessionId);
       await ipc.closeSessionBackend(sessionId).catch(() => {});
+      manualDisconnects.delete(sessionId);
+      rxListeners.delete(sessionId);
       const { sessions, activeSessionId, settings, ports } = get();
       if (sessions.length <= 1) {
         const fresh = createSession(settings, ports);
@@ -627,10 +644,12 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
       manualDisconnects.delete(sessionId);
       reconnectingInFlight.delete(sessionId);
+      const generation = nextConnectionGeneration();
       get().updateSession(
         sessionId,
         {
           status: "opening",
+          connectionGeneration: generation,
           error: null,
           dtr: false,
           rts: false,
@@ -642,6 +661,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       try {
         await ipc.connectSession(
           sessionId,
+          generation,
           {
             port: session.port,
             baud,
@@ -670,6 +690,9 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       rateSnapshots.delete(sessionId);
       manualDisconnects.add(sessionId);
       reconnectingInFlight.delete(sessionId);
+      get().updateSession(sessionId, {
+        connectionGeneration: nextConnectionGeneration(),
+      });
       await ipc.disconnectSession(sessionId).catch(() => {});
       get().updateSession(sessionId, {
         status: "disconnected",
@@ -1005,17 +1028,21 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       const path = await ipc.pickOpenFile("选择要发送的文件");
       if (!path) return;
       stopAutoSendTimer(sessionId);
+      get().updateSession(sessionId, {
+        fileSending: true,
+        autoSend: false,
+        fileProgress: { sent: 0, total: 0 },
+        filePath: path,
+        error: null,
+      });
       try {
         await ipc.sendFile(sessionId, path);
-        get().updateSession(sessionId, {
-          fileSending: true,
-          autoSend: false,
-          fileProgress: { sent: 0, total: 0 },
-          filePath: path,
-          error: null,
-        });
       } catch (err) {
-        get().updateSession(sessionId, { error: String(err) });
+        get().updateSession(sessionId, {
+          fileSending: false,
+          fileProgress: null,
+          error: String(err),
+        });
       }
     },
 
@@ -1039,11 +1066,15 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
         buildTimestampFilename("serialidea-rx", "bin")
       );
       if (!path) return;
+      get().updateSession(sessionId, { capturePath: path, error: null });
       try {
         await ipc.startCapture(sessionId, path);
-        get().updateSession(sessionId, { capturePath: path, error: null });
       } catch (err) {
-        get().updateSession(sessionId, { error: String(err) });
+        get().updateSession(sessionId, {
+          capturePath: null,
+          captureActive: false,
+          error: String(err),
+        });
       }
     },
 
@@ -1428,7 +1459,16 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     handleBatch: (batch) => {
+      const current = get().sessions.find((s) => s.id === batch.session_id);
+      if (!current || current.connectionGeneration !== batch.generation) return;
+
       let reconnectedPort: string | null = null;
+      const listeners = rxListeners.get(batch.session_id);
+      const shouldInspectRx =
+        (listeners?.size ?? 0) > 0 ||
+        (current.autoReplyEnabled &&
+          !current.fileSending &&
+          get().autoReplyRules.some((rule) => rule.enabled));
       const rxReceived: { pkt: Packet; encoding: TextEncoding; autoReply: boolean }[] = [];
       set((state) => ({
         sessions: state.sessions.map((s) => {
@@ -1476,13 +1516,15 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                       ? [...next.packets, ...ev.packets].slice(-MAX_LOG_ROWS)
                       : [...next.packets, ...ev.packets];
                   next.packets = combined;
-                  for (const pkt of ev.packets) {
-                    if (!pkt.tx) {
-                      rxReceived.push({
-                        pkt,
-                        encoding: next.textEncoding,
-                        autoReply: next.autoReplyEnabled && !next.fileSending,
-                      });
+                  if (shouldInspectRx) {
+                    for (const pkt of ev.packets) {
+                      if (!pkt.tx) {
+                        rxReceived.push({
+                          pkt,
+                          encoding: next.textEncoding,
+                          autoReply: next.autoReplyEnabled && !next.fileSending,
+                        });
+                      }
                     }
                   }
                 }
@@ -1514,6 +1556,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                 break;
               case "error": {
                 stopAutoSendTimer(s.id);
+                clearAutoReplyTimers(s.id);
+                abortSequence(s.id);
                 rateSnapshots.delete(s.id);
                 reconnectingInFlight.delete(s.id);
                 const shouldReconnect =
@@ -1527,6 +1571,11 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                   fileSending: false,
                   fileProgress: null,
                   captureActive: false,
+                  capturePath: null,
+                  sequenceRunning: false,
+                  sequenceState: next.sequenceState
+                    ? { ...next.sequenceState, summary: "连接中断" }
+                    : null,
                   rxRate: 0,
                   txRate: 0,
                   error: shouldReconnect
@@ -1537,6 +1586,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
               }
               case "closed": {
                 stopAutoSendTimer(s.id);
+                clearAutoReplyTimers(s.id);
+                abortSequence(s.id);
                 rateSnapshots.delete(s.id);
                 reconnectingInFlight.delete(s.id);
                 const shouldReconnect =
@@ -1550,6 +1601,11 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                   fileSending: false,
                   fileProgress: null,
                   captureActive: false,
+                  capturePath: null,
+                  sequenceRunning: false,
+                  sequenceState: next.sequenceState
+                    ? { ...next.sequenceState, summary: "连接中断" }
+                    : null,
                   rxRate: 0,
                   txRate: 0,
                 };
@@ -1566,7 +1622,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
       if (rxReceived.length > 0) {
         // Notify active sequence step listeners first
-        const listeners = rxListeners.get(batch.session_id);
         if (listeners && listeners.size > 0) {
           for (const { pkt, encoding } of rxReceived) {
             for (const fn of Array.from(listeners)) {
@@ -1642,3 +1697,15 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
   };
 });
+
+export function useActiveSession<T>(selector: (session: SessionState) => T): T {
+  const activeSessionId = useWorkbenchStore((state) => state.activeSessionId);
+  return useWorkbenchStore(
+    useShallow((state) => {
+      const session =
+        state.sessions.find((candidate) => candidate.id === activeSessionId) ??
+        state.sessions[0];
+      return selector(session);
+    })
+  );
+}

@@ -62,6 +62,8 @@ flowchart LR
 1. **单会话隔离**：每个会话拥有独立的 `LinkHandle`、`serial-io` 线程、`serial-pump` 线程与 `Log` 环形缓冲，关闭标签页时通过 `AtomicBool` 与 `Drop` 干净释放端口句柄。
 2. **有界通道 + 20 ms 合并**：`serial-io` 向 `serial-pump` 写事件采用非阻塞 `try_send`，满队时准确累计丢失字节；`serial-pump` 每 20 ms（或累计 128 帧 / 状态切换事件）向前端发一次 `SessionBatch`，将高频刷屏压到最多 ~50 次 IPC/秒。
 3. **重 IO 留在 Rust**：4096 B 分块文件发送、长时间 `.bin` 抓包写盘与大日志导出全部在 Rust 侧完成，不经过 JS 字符串拼接或堆内存。
+4. **连接代际隔离**：每次连接携带唯一 generation，`SessionBatch` 原样返回该值。前端忽略旧 generation 的事件，Rust 日志也拒绝已失效的事件泵继续写入。
+5. **日志清理屏障**：`Log::clear` 会推进 clear epoch；事件泵 flush 时丢弃旧 epoch 中尚未发送的帧，避免清空后旧数据重新出现。
 
 ## 3. 体积控制策略
 

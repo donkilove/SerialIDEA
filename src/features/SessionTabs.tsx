@@ -1,8 +1,19 @@
 import { Plus, X } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { useWorkbenchStore } from "../store/useWorkbenchStore";
 
 export function SessionTabs() {
-  const sessions = useWorkbenchStore((s) => s.sessions);
+  const sessions = useWorkbenchStore(
+    useShallow((s) =>
+      s.sessions.map((session) => ({
+        id: session.id,
+        port: session.port,
+        title: session.title,
+        baud: session.baud,
+        status: session.status,
+      }))
+    )
+  );
   const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
   const setActiveSession = useWorkbenchStore((s) => s.setActiveSession);
   const addSession = useWorkbenchStore((s) => s.addSession);

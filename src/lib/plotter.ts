@@ -1,3 +1,5 @@
+import type { Packet } from "../types/serial";
+
 export type PlotProtocol = "auto" | "text" | "justfloat";
 
 export interface PlotSample {
@@ -198,6 +200,36 @@ export function appendPlotSamples(
       : samples;
 
   return { channels, samples: trimmed };
+}
+
+export function appendNewPacketSamples(
+  current: PlotSeries,
+  packets: Packet[],
+  afterId: number,
+  protocol: PlotProtocol
+): { series: PlotSeries; processedThroughId: number } {
+  const latestId = packets.length > 0 ? packets[packets.length - 1].id : afterId;
+  if (latestId <= afterId) {
+    return { series: current, processedThroughId: afterId };
+  }
+
+  let start = packets.length;
+  while (start > 0 && packets[start - 1].id > afterId) start -= 1;
+
+  let series = current;
+  for (let i = start; i < packets.length; i++) {
+    const packet = packets[i];
+    if (packet.tx || packet.id <= afterId) continue;
+    const frames = extractPlotFrames(packet.bytes, protocol);
+    if (frames.length > 0) {
+      series = appendPlotSamples(series, packet.time, frames);
+    }
+  }
+
+  return {
+    series,
+    processedThroughId: Math.max(afterId, latestId),
+  };
 }
 
 export function buildPlotCsv(series: PlotSeries): string {
