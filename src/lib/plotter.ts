@@ -13,6 +13,12 @@ export interface PlotSeries {
   samples: PlotSample[];
 }
 
+export interface PlotFrame {
+  channels: string[];
+  values: number[];
+  time: string;
+}
+
 export const PLOT_COLORS = [
   "#5cd68d", // green
   "#7cc0ff", // sky blue
@@ -202,11 +208,118 @@ export function appendPlotSamples(
   return { channels, samples: trimmed };
 }
 
+export class PlotStreamDecoder {
+  readonly protocol: PlotProtocol;
+  private mode: "unknown" | "text" | "justfloat";
+  private textDecoder = new TextDecoder("utf-8", { fatal: false });
+  private textLine = "";
+  private textLineTime = "";
+  private binaryBuffer: number[] = [];
+  private binaryTime = "";
+  private autoBuffer: number[] = [];
+  private autoTime = "";
+
+  constructor(protocol: PlotProtocol) {
+    this.protocol = protocol;
+    this.mode = protocol === "auto" ? "unknown" : protocol;
+  }
+
+  append(packet: Packet): PlotFrame[] {
+    if (this.protocol !== "auto") {
+      return this.mode === "justfloat"
+        ? this.appendBinary(packet.time, packet.bytes)
+        : this.appendText(packet.time, packet.bytes);
+    }
+
+    if (this.mode === "text") return this.appendText(packet.time, packet.bytes);
+    if (this.mode === "justfloat") return this.appendBinary(packet.time, packet.bytes);
+
+    if (!this.autoTime) this.autoTime = packet.time;
+    this.autoBuffer.push(...packet.bytes);
+    const decoded = new TextDecoder("utf-8", { fatal: false }).decode(
+      new Uint8Array(this.autoBuffer)
+    );
+    const printable = Array.from(decoded).every(
+      (char) => char === "\r" || char === "\n" || char === "\t" || char >= " "
+    );
+    const hasTail = parseJustFloat(this.autoBuffer).length > 0;
+    if (!printable && !hasTail && this.autoBuffer.length < 64) return [];
+
+    const useBinary = hasTail || !printable;
+    const buffered = this.autoBuffer;
+    const bufferedTime = this.autoTime;
+    this.autoBuffer = [];
+    this.autoTime = "";
+    if (useBinary) {
+      this.mode = "justfloat";
+      return this.appendBinary(bufferedTime, buffered);
+    }
+    this.mode = "text";
+    return this.appendText(bufferedTime, buffered);
+  }
+
+  private appendText(time: string, bytes: number[]): PlotFrame[] {
+    if (bytes.length === 0) return [];
+    const hadPartialLine = this.textLine.length > 0;
+    const lineStartTime = this.textLineTime || time;
+    this.textLine += this.textDecoder.decode(new Uint8Array(bytes), { stream: true });
+    const lines = this.textLine.split("\n");
+    const tail = lines.pop() ?? "";
+    this.textLine = tail;
+
+    const frames: PlotFrame[] = [];
+    for (const line of lines) {
+      const parsed = parseTextLine(line);
+      if (parsed) frames.push({ ...parsed, time: lineStartTime });
+    }
+
+    if (tail.length > 0) {
+      this.textLineTime = lines.length > 0 || !hadPartialLine ? time : lineStartTime;
+    } else {
+      this.textLineTime = "";
+    }
+    return frames;
+  }
+
+  private appendBinary(time: string, bytes: number[]): PlotFrame[] {
+    if (bytes.length === 0) return [];
+    if (!this.binaryTime) this.binaryTime = time;
+    this.binaryBuffer.push(...bytes);
+    if (this.binaryBuffer.length > 64 * 1024) {
+      this.binaryBuffer.splice(0, this.binaryBuffer.length - 64 * 1024);
+      this.binaryTime = time;
+    }
+
+    const frames = parseJustFloat(this.binaryBuffer).map((frame) => ({
+      ...frame,
+      time: this.binaryTime,
+    }));
+    const consumed = lastJustFloatFrameEnd(this.binaryBuffer);
+    if (consumed > 0) {
+      this.binaryBuffer.splice(0, consumed);
+      this.binaryTime = time;
+    }
+    return frames;
+  }
+}
+
+function lastJustFloatFrameEnd(bytes: number[]): number {
+  let end = 0;
+  for (let i = 0; i <= bytes.length - 4; i++) {
+    if (isJustFloatTail(bytes, i)) {
+      end = i + 4;
+      i += 3;
+    }
+  }
+  return end;
+}
+
 export function appendNewPacketSamples(
   current: PlotSeries,
   packets: Packet[],
   afterId: number,
-  protocol: PlotProtocol
+  protocol: PlotProtocol,
+  decoder = new PlotStreamDecoder(protocol)
 ): { series: PlotSeries; processedThroughId: number } {
   const latestId = packets.length > 0 ? packets[packets.length - 1].id : afterId;
   if (latestId <= afterId) {
@@ -220,9 +333,9 @@ export function appendNewPacketSamples(
   for (let i = start; i < packets.length; i++) {
     const packet = packets[i];
     if (packet.tx || packet.id <= afterId) continue;
-    const frames = extractPlotFrames(packet.bytes, protocol);
-    if (frames.length > 0) {
-      series = appendPlotSamples(series, packet.time, frames);
+    const frames = decoder.append(packet);
+    for (const frame of frames) {
+      series = appendPlotSamples(series, frame.time, [frame]);
     }
   }
 

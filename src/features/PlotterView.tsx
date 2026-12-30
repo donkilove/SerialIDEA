@@ -11,6 +11,7 @@ import {
   appendNewPacketSamples,
   buildPlotCsv,
   PLOT_COLORS,
+  PlotStreamDecoder,
   type PlotProtocol,
   type PlotSeries,
 } from "../lib/plotter";
@@ -45,6 +46,7 @@ export function PlotterView({ height }: { height: number }) {
     clearedAtId: 0,
     processedThroughId: 0,
     series: { channels: [], samples: [] } as PlotSeries,
+    decoder: new PlotStreamDecoder("auto"),
   });
 
   useEffect(() => {
@@ -78,13 +80,15 @@ export function PlotterView({ height }: { height: number }) {
       accumulator.clearedAtId = clearedAtId;
       accumulator.processedThroughId = clearedAtId;
       accumulator.series = { channels: [], samples: [] };
+      accumulator.decoder = new PlotStreamDecoder(protocol);
     }
 
     const next = appendNewPacketSamples(
       accumulator.series,
       session.packets,
       accumulator.processedThroughId,
-      protocol
+      protocol,
+      accumulator.decoder
     );
     accumulator.series = next.series;
     accumulator.processedThroughId = next.processedThroughId;

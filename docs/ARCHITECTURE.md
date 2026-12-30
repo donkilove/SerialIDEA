@@ -64,6 +64,8 @@ flowchart LR
 3. **重 IO 留在 Rust**：4096 B 分块文件发送、长时间 `.bin` 抓包写盘与大日志导出全部在 Rust 侧完成，不经过 JS 字符串拼接或堆内存。
 4. **连接代际隔离**：每次连接携带唯一 generation，`SessionBatch` 原样返回该值。前端忽略旧 generation 的事件，Rust 日志也拒绝已失效的事件泵继续写入。
 5. **日志清理屏障**：`Log::clear` 会推进 clear epoch；事件泵 flush 时丢弃旧 epoch 中尚未发送的帧，避免清空后旧数据重新出现。
+6. **跨包分析流**：自动应答与序列通过每会话 `RxAnalysisStream` 共享有界原始字节和流式文本缓冲，每条规则持有独立游标，可在 UTF-8/GB18030 多字节字符和 HEX/正则模式跨 `Packet` 边界时保持匹配状态。
+7. **波形流解析**：`PlotStreamDecoder` 为文本遥测保留未完成行，为 VOFA+ JustFloat 保留未完成二进制帧，避免每次 IPC 批次重新解释半包。
 
 ## 3. 体积控制策略
 

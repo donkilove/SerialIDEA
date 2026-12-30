@@ -4,6 +4,7 @@ import {
   appendPlotSamples,
   buildPlotCsv,
   extractPlotFrames,
+  PlotStreamDecoder,
 } from "./plotter";
 import type { Packet } from "../types/serial";
 
@@ -33,6 +34,110 @@ describe("plotter parsers", () => {
   it("parses little-endian VOFA JustFloat frames", () => {
     expect(extractPlotFrames(justFloatBytes([1.25, -2.5]), "justfloat")).toEqual([
       { channels: ["CH1", "CH2"], values: [1.25, -2.5] },
+    ]);
+  });
+
+  it.each([1, 4, 8, 12, 16, 19])(
+    "parses a text telemetry line split at byte boundary %i",
+    (splitAt) => {
+      const payload = textBytes("temp:25.4,hum=60.2\n");
+      const decoder = new PlotStreamDecoder("text");
+      const first = decoder.append({
+        id: 1,
+        time: "t1",
+        tx: false,
+        bytes: payload.slice(0, splitAt),
+      });
+      const second = decoder.append({
+        id: 2,
+        time: "t2",
+        tx: false,
+        bytes: payload.slice(splitAt),
+      });
+      expect([...first, ...second]).toEqual([
+        {
+          channels: ["temp", "hum"],
+          values: [25.4, 60.2],
+          time: "t1",
+        },
+      ]);
+    }
+  );
+
+  it.each([1, 2, 3, 4, 5, 6, 7])(
+    "parses a JustFloat frame split at byte boundary %i",
+    (splitAt) => {
+      const payload = justFloatBytes([1.25]);
+      const decoder = new PlotStreamDecoder("justfloat");
+      const first = decoder.append({
+        id: 1,
+        time: "t1",
+        tx: false,
+        bytes: payload.slice(0, splitAt),
+      });
+      const second = decoder.append({
+        id: 2,
+        time: "t2",
+        tx: false,
+        bytes: payload.slice(splitAt),
+      });
+      expect([...first, ...second]).toEqual([
+        { channels: ["CH1"], values: [1.25], time: "t1" },
+      ]);
+    }
+  );
+
+  it("keeps the first-fragment timestamp across multiple partial packets", () => {
+    const decoder = new PlotStreamDecoder("text");
+    expect(
+      decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("temp:2") })
+    ).toEqual([]);
+    expect(
+      decoder.append({ id: 2, time: "t2", tx: false, bytes: textBytes("5.") })
+    ).toEqual([]);
+    expect(
+      decoder.append({ id: 3, time: "t3", tx: false, bytes: textBytes("4\n") })
+    ).toEqual([{ channels: ["temp"], values: [25.4], time: "t1" }]);
+  });
+
+  it("resets line timestamps between complete lines in separate packets", () => {
+    const decoder = new PlotStreamDecoder("text");
+    expect(
+      decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("1\n") })
+    ).toEqual([{ channels: ["CH1"], values: [1], time: "t1" }]);
+    expect(
+      decoder.append({ id: 2, time: "t2", tx: false, bytes: textBytes("2\n") })
+    ).toEqual([{ channels: ["CH1"], values: [2], time: "t2" }]);
+  });
+
+  it("detects auto text and JustFloat protocols across packet boundaries", () => {
+    const textDecoder = new PlotStreamDecoder("auto");
+    const textPayload = textBytes("temp:25.4\n");
+    expect(
+      textDecoder.append({ id: 1, time: "t1", tx: false, bytes: textPayload.slice(0, 5) })
+    ).toEqual([]);
+    expect(
+      textDecoder.append({ id: 2, time: "t2", tx: false, bytes: textPayload.slice(5) })
+    ).toEqual([{ channels: ["temp"], values: [25.4], time: "t1" }]);
+
+    const binaryDecoder = new PlotStreamDecoder("auto");
+    const binaryPayload = justFloatBytes([3.5]);
+    expect(
+      binaryDecoder.append({ id: 1, time: "t1", tx: false, bytes: binaryPayload.slice(0, 3) })
+    ).toEqual([]);
+    expect(
+      binaryDecoder.append({ id: 2, time: "t2", tx: false, bytes: binaryPayload.slice(3) })
+    ).toEqual([{ channels: ["CH1"], values: [3.5], time: "t1" }]);
+  });
+
+  it("parses multiple text lines from one packet and retains a partial tail", () => {
+    const decoder = new PlotStreamDecoder("text");
+    expect(decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("1\n2\n3") })).toEqual([
+      { channels: ["CH1"], values: [1], time: "t1" },
+      { channels: ["CH1"], values: [2], time: "t1" },
+    ]);
+    expect(decoder.append({ id: 2, time: "t2", tx: false, bytes: textBytes("\n") })).toEqual([
+      { channels: ["CH1"], values: [3], time: "t1" },
     ]);
   });
 
