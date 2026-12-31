@@ -161,6 +161,26 @@ pub fn supported_regex_subset(pattern: &str) -> bool {
     true
 }
 
+pub fn validate_match_pattern(mode: &str, pattern: &str) -> Result<(), String> {
+    if pattern.trim().is_empty() {
+        return Err("请输入匹配条件".into());
+    }
+    let Some(parsed) = MatchMode::parse(mode) else {
+        return Err(format!("不支持的匹配模式：{mode}"));
+    };
+    match parsed {
+        MatchMode::Text => Ok(()),
+        MatchMode::Hex => {
+            let bytes = codec::parse_hex_bytes(pattern, "HEX 匹配需成对十六进制字符，例如 01 03")?;
+            if bytes.is_empty() {
+                return Err("HEX 匹配需成对十六进制字符，例如 01 03".into());
+            }
+            Ok(())
+        }
+        MatchMode::Regex => compile_safe_regex(pattern).map(|_| ()),
+    }
+}
+
 pub fn compile_safe_regex(pattern: &str) -> Result<Regex, String> {
     if pattern.is_empty() {
         return Err("请输入匹配条件".into());

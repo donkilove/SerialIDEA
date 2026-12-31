@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Bot, Minus, Plus, RotateCcw, Trash2 } from "lucide-react";
-import { validateMatchPattern } from "../lib/autoReply";
-import { previewPayload } from "../lib/ipc";
+import { previewPayload, validateMatchPattern } from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { ChecksumMode, DataMode, MatchMode } from "../types/serial";
 
@@ -57,9 +56,10 @@ export function AutoReplyPanel() {
 
   const handleSave = async () => {
     const trimmedPattern = matchPattern.trim();
-    const err = validateMatchPattern(matchMode, trimmedPattern);
-    if (err) {
-      setFormError(err);
+    try {
+      await validateMatchPattern(matchMode, trimmedPattern);
+    } catch (err) {
+      setFormError(String(err));
       return;
     }
     const trimmedReply = replyPayload.trim();

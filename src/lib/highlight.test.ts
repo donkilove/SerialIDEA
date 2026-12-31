@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HighlightRule } from "../types/serial";
-import {
-  compileHighlightRules,
-  splitHighlightedText,
-  validateHighlightPattern,
-} from "./highlight";
+import { compileHighlightRules, splitHighlightedText } from "./highlight";
 
 const rules: HighlightRule[] = [
   { id: "error", pattern: "ERROR", isRegex: false, color: "red", enabled: true },
@@ -30,7 +26,7 @@ describe("highlight helpers", () => {
     });
   });
 
-  it("escapes literal patterns and validates regex input", () => {
+  it("escapes literal patterns", () => {
     const literal = compileHighlightRules([
       { id: "dot", pattern: "A.B", isRegex: false, color: "blue", enabled: true },
     ]);
@@ -38,8 +34,5 @@ describe("highlight helpers", () => {
       { text: "A.B", color: "blue" },
       { text: " AXB", color: null },
     ]);
-    expect(validateHighlightPattern("(", true)).toContain("正则表达式无效");
-    expect(validateHighlightPattern("(?=OK)", true)).toContain("不受支持");
-    expect(validateHighlightPattern("abc", false)).toBeNull();
   });
 });

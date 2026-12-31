@@ -1,9 +1,12 @@
 use serde::Deserialize;
 use serialidea_core::codec;
+use serialidea_core::highlight::{self, ByteInspection};
 use serialidea_core::link::{self, Config, PortInfo};
 use serialidea_core::plotter::{PlotProtocol, PlotterSnapshot};
-use serialidea_core::rx_stream::TextEncoding;
-use serialidea_core::session::{BatchSink, SessionBatch, SessionManager};
+use serialidea_core::rx_stream::{self, TextEncoding};
+use serialidea_core::session::{
+    BatchSink, DEFAULT_PORT_POLL_INTERVAL, PortSink, SessionBatch, SessionManager,
+};
 use serialidea_core::settings::{
     self, AutoReplyRule, CommandPreset, CommandSequence, HighlightRule, Settings, WorkbenchLayout,
 };
@@ -20,12 +23,24 @@ impl BatchSink for TauriChannelSink {
     }
 }
 
+struct TauriPortSink(Channel<Vec<PortInfo>>);
+
+impl PortSink for TauriPortSink {
+    fn send(&self, ports: Vec<PortInfo>) -> Result<(), String> {
+        self.0.send(ports).map_err(|err| err.to_string())
+    }
+}
+
 fn default_frame_mode() -> char {
     link::DEFAULT_FRAME_MODE
 }
 
 fn default_frame_timeout_ms() -> u64 {
     link::DEFAULT_FRAME_TIMEOUT_MS
+}
+
+fn default_auto_reconnect() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -42,13 +57,23 @@ pub struct ConnectConfig {
     pub frame_timeout_ms: u64,
     #[serde(default)]
     pub preserve_log: bool,
+    #[serde(default = "default_auto_reconnect")]
+    pub auto_reconnect: bool,
     #[serde(default)]
     pub text_encoding: TextEncoding,
 }
 
 #[tauri::command]
-pub fn list_ports() -> Vec<PortInfo> {
-    link::list_ports()
+pub fn list_ports(manager: State<'_, SessionManager>) -> Vec<PortInfo> {
+    manager.refresh_ports_now()
+}
+
+#[tauri::command]
+pub fn subscribe_ports(
+    on_ports: Channel<Vec<PortInfo>>,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.start_port_monitor(DEFAULT_PORT_POLL_INTERVAL, TauriPortSink(on_ports))
 }
 
 #[tauri::command]
@@ -172,8 +197,18 @@ pub fn connect_session(
             frame_timeout_ms: config.frame_timeout_ms,
         },
         config.preserve_log,
+        config.auto_reconnect,
         TauriChannelSink(on_event),
     )
+}
+
+#[tauri::command]
+pub fn set_session_auto_reconnect(
+    session_id: String,
+    enabled: bool,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.set_session_auto_reconnect(&session_id, enabled)
 }
 
 #[tauri::command]
@@ -235,6 +270,55 @@ pub fn send_payload(
     let len = bytes.len();
     manager.send(&session_id, bytes)?;
     Ok(len)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn start_auto_send(
+    session_id: String,
+    input: String,
+    mode: char,
+    checksum: char,
+    ending: usize,
+    header_hex: Option<String>,
+    footer_hex: Option<String>,
+    escape_text: Option<bool>,
+    interval_ms: u64,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    let bytes = codec::encode_with_options(
+        &input,
+        mode,
+        checksum,
+        ending,
+        header_hex.as_deref().unwrap_or(""),
+        footer_hex.as_deref().unwrap_or(""),
+        escape_text.unwrap_or(false),
+    )?;
+    manager.start_auto_send(&session_id, bytes, interval_ms)
+}
+
+#[tauri::command]
+pub fn stop_auto_send(
+    session_id: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.stop_auto_send(&session_id)
+}
+
+#[tauri::command]
+pub fn inspect_bytes(bytes: Vec<u8>) -> ByteInspection {
+    highlight::inspect_bytes(&bytes)
+}
+
+#[tauri::command]
+pub fn validate_match_pattern(mode: String, pattern: String) -> Result<(), String> {
+    rx_stream::validate_match_pattern(&mode, &pattern)
+}
+
+#[tauri::command]
+pub fn validate_highlight_pattern(pattern: String, is_regex: bool) -> Result<(), String> {
+    highlight::validate_highlight_pattern(&pattern, is_regex)
 }
 
 #[tauri::command]
@@ -391,6 +475,7 @@ pub fn get_log_snapshot(
     manager.with_log(&session_id, |log| log.snapshot(mode, show_time))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn export_log(
     session_id: String,
@@ -399,15 +484,19 @@ pub fn export_log(
     show_time: bool,
     rx_only: bool,
     raw_binary: bool,
+    encoding: Option<TextEncoding>,
     manager: State<'_, SessionManager>,
 ) -> Result<usize, String> {
+    let encoding = encoding.unwrap_or(TextEncoding::Utf8);
     let data = manager.with_log(&session_id, |log| {
         if raw_binary {
             log.received_bytes()
         } else if rx_only {
-            log.received_snapshot(mode, show_time).into_bytes()
+            log.received_snapshot_with_encoding(mode, show_time, encoding)
+                .into_bytes()
         } else {
-            log.snapshot(mode, show_time).into_bytes()
+            log.snapshot_with_encoding(mode, show_time, encoding)
+                .into_bytes()
         }
     })?;
     let len = data.len();

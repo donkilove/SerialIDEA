@@ -3,7 +3,6 @@ import {
   compileSafeRegex,
   findRegexSpans,
   quoteSafeRegex,
-  validateSafeRegex,
   type SafeRegex,
 } from "./safeRegex";
 
@@ -85,23 +84,6 @@ export function compileHighlightRules(
     if (regex) out.push({ id: rule.id, color: rule.color, regex });
   }
   return out;
-}
-
-export function validateHighlightPattern(
-  pattern: string,
-  isRegex: boolean
-): string | null {
-  if (!pattern.trim()) return "请输入关键字或正则表达式";
-  if (new TextEncoder().encode(pattern).length > 4096) {
-    return "匹配条件不能超过 4096 个 UTF-8 字节";
-  }
-  if (!isRegex) {
-    if (!compileSafeRegex(quoteSafeRegex(pattern))) {
-      return "关键字转义后超出匹配引擎限制，请缩短关键字";
-    }
-    return null;
-  }
-  return validateSafeRegex(pattern);
 }
 
 export interface HighlightSegment {

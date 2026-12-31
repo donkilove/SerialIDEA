@@ -12,8 +12,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
-import { validateMatchPattern } from "../lib/autoReply";
-import { previewPayload } from "../lib/ipc";
+import { previewPayload, validateMatchPattern } from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type {
   ChecksumMode,
@@ -102,9 +101,10 @@ export function SequencePanel() {
     }
     const trimmedExpect = stepExpectPattern.trim();
     if (trimmedExpect.length > 0) {
-      const expectErr = validateMatchPattern(stepExpectMode, trimmedExpect);
-      if (expectErr) {
-        setStepError(`期望应答无效：${expectErr}`);
+      try {
+        await validateMatchPattern(stepExpectMode, trimmedExpect);
+      } catch (expectErr) {
+        setStepError(`期望应答无效：${String(expectErr)}`);
         return;
       }
     }

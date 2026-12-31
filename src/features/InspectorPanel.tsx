@@ -1,7 +1,8 @@
-import { useMemo } from "react";
+import { useEffect, useState } from "react";
 import { Copy, Minus } from "lucide-react";
-import { inspectBytes } from "../lib/format";
+import { inspectBytes } from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
+import type { ByteInspection } from "../types/serial";
 
 export function InspectorPanel() {
   const { packet } = useActiveSession((s) => {
@@ -16,10 +17,25 @@ export function InspectorPanel() {
   const toggleRightPanel = useWorkbenchStore((s) => s.toggleRightPanel);
   const showToast = useWorkbenchStore((s) => s.showToast);
 
-  const info = useMemo(
-    () => (packet ? inspectBytes(packet.bytes) : null),
-    [packet]
-  );
+  const [info, setInfo] = useState<ByteInspection | null>(null);
+
+  useEffect(() => {
+    if (!packet) {
+      setInfo(null);
+      return;
+    }
+    let cancelled = false;
+    void inspectBytes(packet.bytes)
+      .then((result) => {
+        if (!cancelled) setInfo(result);
+      })
+      .catch(() => {
+        if (!cancelled) setInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [packet]);
 
   const copyText = (label: string, text: string) => {
     void navigator.clipboard.writeText(text).then(() => {

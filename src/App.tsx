@@ -17,8 +17,6 @@ import { useWorkbenchStore } from "./store/useWorkbenchStore";
 
 export default function App() {
   const init = useWorkbenchStore((s) => s.init);
-  const refreshPorts = useWorkbenchStore((s) => s.refreshPorts);
-  const tickRates = useWorkbenchStore((s) => s.tickRates);
   const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 
   const leftPanel = useWorkbenchStore((s) => s.leftPanel);
@@ -42,17 +40,7 @@ export default function App() {
 
   useEffect(() => {
     void init();
-    const portTimer = window.setInterval(() => {
-      void refreshPorts();
-    }, 2000);
-    const rateTimer = window.setInterval(() => {
-      tickRates();
-    }, 1000);
-    return () => {
-      window.clearInterval(portTimer);
-      window.clearInterval(rateTimer);
-    };
-  }, [init, refreshPorts, tickRates]);
+  }, [init]);
 
   // Global IDE keyboard shortcuts
   useEffect(() => {

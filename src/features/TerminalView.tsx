@@ -24,8 +24,8 @@ import {
   compileHighlightRules,
   HIGHLIGHT_STYLES,
   splitHighlightedText,
-  validateHighlightPattern,
 } from "../lib/highlight";
+import { validateHighlightPattern } from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { DirectionFilter, HighlightColor, ViewMode } from "../types/serial";
 
@@ -397,9 +397,10 @@ export function TerminalView() {
                       <button
                         type="button"
                         onClick={async () => {
-                          const err = validateHighlightPattern(newPattern, newIsRegex);
-                          if (err) {
-                            setRuleError(err);
+                          try {
+                            await validateHighlightPattern(newPattern, newIsRegex);
+                          } catch (err) {
+                            setRuleError(String(err));
                             return;
                           }
                           const saved = await addHighlightRule({

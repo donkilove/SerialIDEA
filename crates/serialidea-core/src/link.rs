@@ -53,6 +53,7 @@ pub fn list_ports() -> Vec<PortInfo> {
     infos
 }
 
+#[derive(Clone, Debug)]
 pub struct Config {
     pub port: String,
     pub baud: u32,

@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AutoReplyRule,
+  ByteInspection,
   ChecksumMode,
   CommandPreset,
   CommandSequence,
@@ -9,6 +10,7 @@ import type {
   FlowMode,
   FrameMode,
   HighlightRule,
+  MatchMode,
   ParityMode,
   PlotProtocol,
   PlotterSnapshot,
@@ -22,6 +24,14 @@ import type {
 
 export async function listPorts(): Promise<PortInfo[]> {
   return invoke<PortInfo[]>("list_ports");
+}
+
+export async function subscribePorts(
+  onPorts: (ports: PortInfo[]) => void
+): Promise<void> {
+  const channel = new Channel<PortInfo[]>();
+  channel.onmessage = onPorts;
+  return invoke<void>("subscribe_ports", { onPorts: channel });
 }
 
 export async function loadSettings(): Promise<Settings> {
@@ -85,6 +95,7 @@ export async function connectSession(
     frame_mode: FrameMode;
     frame_timeout_ms: number;
     preserve_log?: boolean;
+    auto_reconnect?: boolean;
     text_encoding?: TextEncoding;
   },
   onBatch: (batch: SessionBatch) => void
@@ -97,6 +108,13 @@ export async function connectSession(
     config,
     onEvent: channel,
   });
+}
+
+export async function setSessionAutoReconnect(
+  sessionId: string,
+  enabled: boolean
+): Promise<void> {
+  return invoke<void>("set_session_auto_reconnect", { sessionId, enabled });
 }
 
 export async function disconnectSession(sessionId: string): Promise<void> {
@@ -143,6 +161,50 @@ export async function sendPayload(
     footerHex: options?.footerHex ?? "",
     escapeText: options?.escapeText ?? false,
   });
+}
+
+export async function startAutoSend(
+  sessionId: string,
+  input: string,
+  mode: DataMode,
+  checksum: ChecksumMode,
+  ending: number,
+  intervalMs: number,
+  options?: { headerHex?: string; footerHex?: string; escapeText?: boolean }
+): Promise<void> {
+  return invoke<void>("start_auto_send", {
+    sessionId,
+    input,
+    mode,
+    checksum,
+    ending,
+    headerHex: options?.headerHex ?? "",
+    footerHex: options?.footerHex ?? "",
+    escapeText: options?.escapeText ?? false,
+    intervalMs,
+  });
+}
+
+export async function stopAutoSend(sessionId: string): Promise<void> {
+  return invoke<void>("stop_auto_send", { sessionId });
+}
+
+export async function inspectBytes(bytes: number[]): Promise<ByteInspection> {
+  return invoke<ByteInspection>("inspect_bytes", { bytes });
+}
+
+export async function validateMatchPattern(
+  mode: MatchMode,
+  pattern: string
+): Promise<void> {
+  return invoke<void>("validate_match_pattern", { mode, pattern });
+}
+
+export async function validateHighlightPattern(
+  pattern: string,
+  isRegex: boolean
+): Promise<void> {
+  return invoke<void>("validate_highlight_pattern", { pattern, isRegex });
 }
 
 export async function setModemLine(
@@ -258,7 +320,8 @@ export async function exportLog(
   mode: ViewMode,
   showTime: boolean,
   rxOnly: boolean,
-  rawBinary: boolean
+  rawBinary: boolean,
+  encoding: TextEncoding = "utf-8"
 ): Promise<number> {
   return invoke<number>("export_log", {
     sessionId,
@@ -267,6 +330,7 @@ export async function exportLog(
     showTime,
     rxOnly,
     rawBinary,
+    encoding,
   });
 }
 

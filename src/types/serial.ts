@@ -56,7 +56,7 @@ export interface Packet {
 }
 
 export type SessionEvent =
-  | { kind: "opened" }
+  | { kind: "opened"; reconnected: boolean }
   | {
       kind: "packets";
       packets: Packet[];
@@ -66,6 +66,7 @@ export type SessionEvent =
       lost: number;
       expired: number;
     }
+  | { kind: "rates"; rx_rate: number; tx_rate: number }
   | { kind: "lines"; lines: LineStates }
   | { kind: "fileProgress"; sent: number; total: number }
   | { kind: "fileFinished"; cancelled: boolean; error: string | null }
@@ -77,9 +78,33 @@ export type SessionEvent =
       plot_epoch: number;
     }
   | { kind: "autoReplyHits"; hits: Record<string, number> }
+  | { kind: "autoSendState"; active: boolean; error: string | null }
   | { kind: "sequenceStatus"; running: boolean; state: SequenceRunState | null }
+  | { kind: "reconnecting"; message: string | null }
   | { kind: "error"; message: string }
   | { kind: "closed" };
+
+export interface ByteInspection {
+  length: number;
+  utf8: string;
+  gb18030: string;
+  hex: string;
+  dec: string;
+  xor8: string;
+  sum8: string;
+  lrc: string;
+  crc8Maxim: string;
+  crc16Le: string;
+  crc16Ccitt: string;
+  crc32: string;
+  u16Le: number | null;
+  u16Be: number | null;
+  i16Le: number | null;
+  u32Le: number | null;
+  u32Be: number | null;
+  f32Le: number | null;
+  f32Be: number | null;
+}
 
 export interface SessionBatch {
   session_id: string;

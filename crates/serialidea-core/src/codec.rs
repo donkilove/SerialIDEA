@@ -1,3 +1,5 @@
+use crate::highlight;
+use crate::rx_stream::TextEncoding;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fmt::Write;
@@ -333,32 +335,45 @@ impl Log {
     }
 
     pub fn snapshot(&self, mode: char, show_time: bool) -> String {
+        self.snapshot_with_encoding(mode, show_time, TextEncoding::Utf8)
+    }
+
+    pub fn snapshot_with_encoding(
+        &self,
+        mode: char,
+        show_time: bool,
+        encoding: TextEncoding,
+    ) -> String {
         let mut out = String::new();
         for packet in &self.rows {
+            let body = highlight::format_bytes_text(&packet.bytes, mode, encoding);
             if show_time {
-                writeln!(
-                    out,
-                    "{}  {}  {}",
-                    packet.time,
-                    packet.direction(),
-                    packet.text(mode)
-                )
-                .unwrap();
+                writeln!(out, "{}  {}  {}", packet.time, packet.direction(), body).unwrap();
             } else {
-                writeln!(out, "{}  {}", packet.direction(), packet.text(mode)).unwrap();
+                writeln!(out, "{}  {}", packet.direction(), body).unwrap();
             }
         }
         out
     }
 
     pub fn received_snapshot(&self, mode: char, show_time: bool) -> String {
+        self.received_snapshot_with_encoding(mode, show_time, TextEncoding::Utf8)
+    }
+
+    pub fn received_snapshot_with_encoding(
+        &self,
+        mode: char,
+        show_time: bool,
+        encoding: TextEncoding,
+    ) -> String {
         let mut out = String::new();
         for packet in &self.rows {
             if !packet.tx {
+                let body = highlight::format_bytes_text(&packet.bytes, mode, encoding);
                 if show_time {
-                    writeln!(out, "{}  RX  {}", packet.time, packet.text(mode)).unwrap();
+                    writeln!(out, "{}  RX  {}", packet.time, body).unwrap();
                 } else {
-                    writeln!(out, "RX  {}", packet.text(mode)).unwrap();
+                    writeln!(out, "RX  {}", body).unwrap();
                 }
             }
         }
