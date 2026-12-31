@@ -55,7 +55,19 @@ pub fn unescape_text(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn crc8_maxim(data: &[u8]) -> u8 {
+pub fn xor8(data: &[u8]) -> u8 {
+    data.iter().fold(0, |acc, byte| acc ^ *byte)
+}
+
+pub fn sum8(data: &[u8]) -> u8 {
+    data.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte))
+}
+
+pub fn lrc(data: &[u8]) -> u8 {
+    (!sum8(data)).wrapping_add(1)
+}
+
+pub fn crc8_maxim(data: &[u8]) -> u8 {
     let mut crc = 0u8;
     for &byte in data {
         crc ^= byte;
@@ -70,7 +82,7 @@ fn crc8_maxim(data: &[u8]) -> u8 {
     crc
 }
 
-fn crc16_modbus(data: &[u8]) -> u16 {
+pub fn crc16_modbus(data: &[u8]) -> u16 {
     let mut crc = 0xFFFFu16;
     for &byte in data {
         crc ^= byte as u16;
@@ -85,7 +97,7 @@ fn crc16_modbus(data: &[u8]) -> u16 {
     crc
 }
 
-fn crc16_ccitt_xmodem(data: &[u8]) -> u16 {
+pub fn crc16_ccitt_xmodem(data: &[u8]) -> u16 {
     let mut crc = 0x0000u16;
     for &byte in data {
         crc ^= (byte as u16) << 8;
@@ -100,7 +112,7 @@ fn crc16_ccitt_xmodem(data: &[u8]) -> u16 {
     crc
 }
 
-fn crc32_ieee(data: &[u8]) -> u32 {
+pub fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &byte in data {
         crc ^= byte as u32;
