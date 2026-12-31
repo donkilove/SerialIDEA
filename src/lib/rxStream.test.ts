@@ -119,12 +119,23 @@ describe("RX cross-packet stream", () => {
     expect(findNewStreamMatch(stream, state)).toBe(true);
   });
 
-  it("keeps regex matches that begin before the retry overlap window", () => {
+  it("keeps regex matches that begin beyond the old retry overlap window", () => {
     const stream = new RxAnalysisStream(1, "utf-8");
     const state = createStreamPatternState(stream, "regex", "^A.*B$");
-    stream.append(bytes("A".repeat(5000)));
+    stream.append(bytes("A".repeat(10_000)));
     expect(findNewStreamMatch(stream, state)).toBe(false);
     stream.append(bytes("B"));
     expect(findNewStreamMatch(stream, state)).toBe(true);
+  });
+
+  it("finds a new dense regex hit after more than 512 historical matches", () => {
+    const stream = new RxAnalysisStream(1, "utf-8");
+    const state = createStreamPatternState(stream, "regex", "A");
+    stream.append(bytes("A".repeat(4096)));
+    expect(findNewStreamMatch(stream, state)).toBe(true);
+    stream.append(bytes("A"));
+    expect(findNewStreamMatch(stream, state)).toBe(true);
+    stream.append(bytes("X"));
+    expect(findNewStreamMatch(stream, state)).toBe(false);
   });
 });

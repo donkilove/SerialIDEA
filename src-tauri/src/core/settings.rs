@@ -225,6 +225,7 @@ impl Settings {
     }
 
     fn parse_ini(contents: &str) -> (Self, usize) {
+        let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
         let mut settings = Self::default();
         let mut recognized = 0usize;
         for line in contents.lines() {
@@ -647,7 +648,7 @@ fn load_json_vec<T>(
     defaults: fn() -> Vec<T>,
 ) -> Vec<T>
 where
-    T: DeserializeOwned + Serialize,
+    T: DeserializeOwned,
 {
     parse_json_vec_contents(read_config_contents(filename), sanitize, defaults)
 }
@@ -658,17 +659,14 @@ fn parse_json_vec_contents<T>(
     defaults: fn() -> Vec<T>,
 ) -> Vec<T>
 where
-    T: DeserializeOwned + Serialize,
+    T: DeserializeOwned,
 {
     for text in contents {
-        if let (Ok(original), Ok(items)) = (
-            serde_json::from_str::<serde_json::Value>(&text),
-            serde_json::from_str::<Vec<T>>(&text),
-        ) {
-            let sanitized = sanitize(items);
-            if serde_json::to_value(&sanitized).is_ok_and(|value| value == original) {
-                return sanitized;
-            }
+        if let Ok(items) = serde_json::from_str::<Vec<T>>(&text) {
+            // Parsing plus the type-specific sanitizer is the migration
+            // boundary. Semantic repairs (for example disabling an unsupported
+            // regex) are safer than discarding the whole document.
+            return sanitize(items);
         }
     }
     defaults()
@@ -692,17 +690,17 @@ fn save_json_config<T: Clone + Serialize + DeserializeOwned>(
 
 pub fn load_layout() -> WorkbenchLayout {
     for contents in read_config_contents("layout.json") {
-        if let (Ok(original), Ok(layout)) = (
-            serde_json::from_str::<serde_json::Value>(&contents),
-            serde_json::from_str::<WorkbenchLayout>(&contents),
-        ) {
-            let clamped = layout.clone().clamped();
-            if serde_json::to_value(&clamped).is_ok_and(|value| value == original) {
-                return clamped;
-            }
+        if let Some(layout) = parse_layout_contents(&contents) {
+            return layout;
         }
     }
     WorkbenchLayout::default()
+}
+
+fn parse_layout_contents(contents: &str) -> Option<WorkbenchLayout> {
+    serde_json::from_str::<WorkbenchLayout>(contents)
+        .ok()
+        .map(WorkbenchLayout::clamped)
 }
 
 pub fn save_layout(layout: &WorkbenchLayout) -> io::Result<()> {
@@ -713,8 +711,8 @@ pub fn save_layout(layout: &WorkbenchLayout) -> io::Result<()> {
     let data = serde_json::to_vec_pretty(&clamped).map_err(io::Error::other)?;
     ensure_config_size(data.len())?;
     atomic_write_config(&path, &data, |existing| {
-        serde_json::from_slice::<WorkbenchLayout>(existing)
-            .is_ok_and(|layout| layout.clone().clamped() == layout)
+        std::str::from_utf8(existing)
+            .is_ok_and(|contents| parse_layout_contents(contents).is_some())
     })
 }
 
@@ -870,11 +868,24 @@ fn valid_match_mode(mode: &str) -> bool {
 
 fn valid_regex(pattern: &str) -> bool {
     pattern.len() <= MAX_PATTERN_CHARS
+        && supported_regex_subset(pattern)
         && regex::RegexBuilder::new(pattern)
-            .size_limit(256 * 1024)
-            .dfa_size_limit(256 * 1024)
+            .size_limit(20 * 1024)
+            .dfa_size_limit(20 * 1024)
             .build()
             .is_ok()
+}
+
+fn supported_regex_subset(pattern: &str) -> bool {
+    if pattern.contains("\\Q") || pattern.contains("\\E") {
+        return false;
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    !chars.windows(3).any(|window| {
+        window[0] == '('
+            && window[1] == '?'
+            && matches!(window[2], 'i' | 'm' | 's' | 'U' | 'x' | '-')
+    })
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -928,15 +939,59 @@ fn normalized_json_matches<T: DeserializeOwned + Serialize>(
 }
 
 fn settings_ini_is_complete(contents: &str) -> bool {
-    let (settings, recognized) = Settings::parse_ini(contents);
-    if recognized == 0 {
+    let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
+    let (_, recognized) = Settings::parse_ini(contents);
+    let required = [
+        "baud",
+        "bits",
+        "stop",
+        "parity",
+        "flow",
+        "checksum",
+        "text_encoding",
+        "ending",
+        "follow",
+        "show_time",
+        "auto_reconnect",
+        "interval_ms",
+        "frame_mode",
+        "frame_timeout_ms",
+        "frame_header",
+        "frame_footer",
+        "escape_text",
+        "send_mode",
+        "view_mode",
+        "preset_0",
+        "preset_1",
+        "preset_2",
+        "preset_3",
+        "preset_4",
+        "preset_5",
+        "preset_6",
+        "preset_7",
+    ];
+    if recognized < required.len() {
         return false;
     }
-    let normalized = settings.normalized();
-    let actual = contents.replace("\r\n", "\n");
-    let actual = actual.trim_end_matches('\n');
-    actual == render_ini(&normalized, true).trim_end_matches('\n')
-        || actual == render_ini(&normalized, false).trim_end_matches('\n')
+
+    let mut seen = HashSet::new();
+    for line in contents.lines() {
+        let Some((key, _)) = line.split_once('=') else {
+            continue;
+        };
+        let Some(group) = (match key {
+            "send_mode" | "hex_send" => Some("send_mode"),
+            "view_mode" | "hex_view" => Some("view_mode"),
+            key if required.contains(&key) => Some(key),
+            _ => None,
+        }) else {
+            continue;
+        };
+        if !seen.insert(group) {
+            return false;
+        }
+    }
+    required.iter().all(|key| seen.contains(*key))
 }
 
 fn render_ini(settings: &Settings, include_version: bool) -> String {
@@ -1103,7 +1158,7 @@ fn atomic_write_config(
     let had_primary = path.exists();
     if had_primary {
         let existing = fs::read(path)?;
-        if current_is_valid(&existing) {
+        if existing.len() as u64 <= MAX_CONFIG_FILE_BYTES && current_is_valid(&existing) {
             atomic_replace_bytes(&backup, &existing)?;
         }
     }
@@ -1221,16 +1276,13 @@ mod tests {
     }
 
     #[test]
-    fn semantically_invalid_json_does_not_override_a_good_backup_candidate() {
-        let invalid = r#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"?","checksum":"N","ending":0}]"#;
-        let valid = r#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
-        let parsed = parse_json_vec_contents(
-            vec![invalid.into(), valid.into()],
-            sanitize_commands,
-            default_commands,
-        );
+    fn safe_json_migrations_are_accepted() {
+        let legacy =
+            r#"[{"id":"bad","pattern":"(?=OK)","isRegex":true,"color":"red","enabled":true}]"#;
+        let parsed =
+            parse_json_vec_contents(vec![legacy.into()], sanitize_highlights, default_highlights);
         assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].mode, 'T');
+        assert!(!parsed[0].enabled);
     }
 
     #[test]
@@ -1294,6 +1346,42 @@ mod tests {
         assert!(!settings_ini_is_complete("baud=115200\nschema_version=1\n"));
         assert!(!settings_ini_is_complete("baud=115200\n"));
         assert!(!settings_ini_is_complete("schema_version=2\n"));
+    }
+
+    #[test]
+    fn settings_backup_validation_allows_comments_reordering_and_bom() {
+        let canonical = render_ini(&Settings::default(), true);
+        let mut lines: Vec<_> = canonical.lines().collect();
+        lines.reverse();
+        let reordered = format!("\u{feff}# user note\n{}\n", lines.join("\n"));
+        assert!(settings_ini_is_complete(&reordered));
+    }
+
+    #[test]
+    fn oversized_primary_is_not_promoted_to_backup() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("serialidea-oversized-backup-test-{stamp}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, vec![b'x'; MAX_CONFIG_FILE_BYTES as usize + 1]).unwrap();
+
+        atomic_write_config(&path, b"new", |_| true).unwrap();
+
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert!(!dir.join("config.json.bak").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn layout_parser_accepts_unknown_fields_and_clamps_known_values() {
+        let mut value = serde_json::to_value(WorkbenchLayout::default()).unwrap();
+        value["futureField"] = serde_json::Value::Bool(true);
+        value["leftWidth"] = serde_json::Value::from(9999);
+        let parsed = parse_layout_contents(&value.to_string()).unwrap();
+        assert_eq!(parsed.left_width, 440);
     }
 
     #[test]
@@ -1507,6 +1595,9 @@ mod tests {
     #[test]
     fn malformed_regex_rules_are_preserved_but_disabled() {
         assert!(!valid_regex(r"(?<=TEMP=)\d+"));
+        assert!(!valid_regex(r"\Qa.b\E"));
+        assert!(!valid_regex(r"(?x)a b"));
+        assert!(!valid_regex(&"中".repeat(1366)));
         assert!(!valid_regex("("));
 
         let highlights = sanitize_highlights(vec![HighlightRule {

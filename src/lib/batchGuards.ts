@@ -1,4 +1,4 @@
-import type { SessionEvent, SessionState } from "../types/serial";
+import type { AutoReplyRule, SessionEvent, SessionState } from "../types/serial";
 
 export function analysisPacketsForEvent(
   event: Extract<SessionEvent, { kind: "packets" }>
@@ -25,5 +25,23 @@ export function canDispatchAutoReply(
     session.status === "connected" &&
     session.autoReplyEnabled &&
     !session.fileSending
+  );
+}
+
+export function autoReplyRuleStillCurrent(
+  rules: readonly AutoReplyRule[],
+  captured: AutoReplyRule
+): boolean {
+  const current = rules.find((rule) => rule.id === captured.id);
+  return (
+    current !== undefined &&
+    current.enabled &&
+    current.matchMode === captured.matchMode &&
+    current.matchPattern === captured.matchPattern &&
+    current.replyPayload === captured.replyPayload &&
+    current.replyMode === captured.replyMode &&
+    current.replyChecksum === captured.replyChecksum &&
+    current.replyEnding === captured.replyEnding &&
+    current.delayMs === captured.delayMs
   );
 }

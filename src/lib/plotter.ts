@@ -256,7 +256,9 @@ export class PlotStreamDecoder {
     while (this.autoBuffer.length > 0) {
       if (parseJustFloatFrames(this.autoBuffer).length > 0) {
         this.mode = "justfloat";
-        return this.takeAutoBuffer((time, buffered) => this.appendBinary(time, buffered));
+        return this.takeAutoSegments().flatMap((segment) =>
+          this.appendBinary(segment.time, segment.bytes)
+        );
       }
 
       const lastNewline = this.autoBuffer.lastIndexOf(0x0a);
@@ -267,13 +269,17 @@ export class PlotStreamDecoder {
           completeText = strictUtf8Decoder.decode(new Uint8Array(completeBytes));
         } catch {
           this.mode = "justfloat";
-          return this.takeAutoBuffer((time, buffered) => this.appendBinary(time, buffered));
+          return this.takeAutoSegments().flatMap((segment) =>
+            this.appendBinary(segment.time, segment.bytes)
+          );
         }
 
         if (isPrintableText(completeText)) {
           if (completeText.split("\n").some((line) => parseTextLine(line) !== null)) {
             this.mode = "text";
-            return this.takeAutoBuffer((time, buffered) => this.appendText(time, buffered));
+            return this.takeAutoSegments().flatMap((segment) =>
+              this.appendText(segment.time, segment.bytes)
+            );
           }
 
           // A banner or log line is not valid telemetry. Drop complete
@@ -295,7 +301,9 @@ export class PlotStreamDecoder {
       if (!printable) {
         if (this.autoBuffer.length < 64) return [];
         this.mode = "justfloat";
-        return this.takeAutoBuffer((time, buffered) => this.appendBinary(time, buffered));
+        return this.takeAutoSegments().flatMap((segment) =>
+          this.appendBinary(segment.time, segment.bytes)
+        );
       }
 
       if (this.autoBuffer.length < MAX_AUTO_BUFFER) return [];
@@ -310,12 +318,11 @@ export class PlotStreamDecoder {
     return [];
   }
 
-  private takeAutoBuffer(consume: (time: string, bytes: number[]) => PlotFrame[]): PlotFrame[] {
-    const buffered = this.autoBuffer;
-    const bufferedTime = this.autoSegments[0]?.time ?? "";
+  private takeAutoSegments(): { time: string; bytes: number[] }[] {
+    const segments = this.autoSegments;
     this.autoBuffer = [];
     this.autoSegments = [];
-    return consume(bufferedTime, buffered);
+    return segments;
   }
 
   private dropAutoPrefix(count: number): void {

@@ -19,4 +19,10 @@ describe("linear-time user regex", () => {
       { start: 8, end: 14 },
     ]);
   });
+
+  it("rejects regex syntax that differs from the backend subset", () => {
+    expect(compileSafeRegex("\\Qa.b\\E")).toBeNull();
+    expect(compileSafeRegex("(?x)a b")).toBeNull();
+    expect(compileSafeRegex("中".repeat(1366))).toBeNull();
+  });
 });

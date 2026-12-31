@@ -6,6 +6,7 @@ import { DEFAULT_HIGHLIGHT_RULES } from "../lib/highlight";
 import { DEFAULT_AUTO_REPLY_RULES, validateMatchPattern } from "../lib/autoReply";
 import {
   analysisPacketsForEvent,
+  autoReplyRuleStillCurrent,
   batchTerminatesConnection,
   canDispatchAutoReply,
 } from "../lib/batchGuards";
@@ -63,8 +64,9 @@ const DEFAULT_SETTINGS: Settings = {
 
 let sessionSeq = 1;
 const sessionClearEpochs = new Map<string, number>();
-const clearingSessions = new Set<string>();
+const clearingSessionCounts = new Map<string, number>();
 const queuedBatches = new Map<string, SessionBatch[]>();
+const clearSessionChains = new Map<string, Promise<void>>();
 let connectionGenerationSeq = Date.now();
 
 function nextConnectionGeneration(): number {
@@ -148,6 +150,7 @@ const rateSnapshots = new Map<string, { rx: number; tx: number; ts: number }>();
 const manualDisconnects = new Set<string>();
 const reconnectingInFlight = new Set<string>();
 const autoReplyTimers = new Map<string, Set<number>>();
+const autoReplyTimerRules = new Map<number, string>();
 const autoReplyCooldown = new Map<string, number>();
 const autoReplyMatchers = new Map<string, StreamPatternState>();
 const sequenceAborts = new Map<string, AbortController>();
@@ -200,7 +203,10 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
 function clearAutoReplyTimers(sessionId: string) {
   const timers = autoReplyTimers.get(sessionId);
   if (timers) {
-    for (const id of timers) window.clearTimeout(id);
+    for (const id of timers) {
+      window.clearTimeout(id);
+      autoReplyTimerRules.delete(id);
+    }
     autoReplyTimers.delete(sessionId);
   }
   const prefix = `${sessionId}:`;
@@ -213,6 +219,15 @@ function clearAutoReplyTimers(sessionId: string) {
 }
 
 function resetAutoReplyRuleMatchers(ruleId: string) {
+  for (const [sessionId, timers] of autoReplyTimers) {
+    for (const timerId of timers) {
+      if (autoReplyTimerRules.get(timerId) !== ruleId) continue;
+      window.clearTimeout(timerId);
+      timers.delete(timerId);
+      autoReplyTimerRules.delete(timerId);
+    }
+    if (timers.size === 0) autoReplyTimers.delete(sessionId);
+  }
   const suffix = `:${ruleId}`;
   for (const key of autoReplyMatchers.keys()) {
     if (key.endsWith(suffix)) autoReplyMatchers.delete(key);
@@ -986,30 +1001,50 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     clearLog: async (sessionId) => {
-      clearingSessions.add(sessionId);
-      const epoch = await ipc.clearSessionLog(sessionId).catch((err) => {
-        get().showToast(`清空日志失败：${String(err)}`, "error");
-        return null;
-      });
-      if (epoch !== null) {
-        sessionClearEpochs.set(sessionId, epoch);
-        rateSnapshots.delete(sessionId);
-        get().updateSession(sessionId, {
-          packets: [],
-          frozenPackets: null,
-          selectedPacketId: null,
-          rx: 0,
-          tx: 0,
-          lost: 0,
-          expired: 0,
-          rxRate: 0,
-          txRate: 0,
-        });
+      const previousCount = clearingSessionCounts.get(sessionId) ?? 0;
+      clearingSessionCounts.set(sessionId, previousCount + 1);
+      const previousClear = clearSessionChains.get(sessionId) ?? Promise.resolve();
+      const task = previousClear.catch(() => {}).then(
+        async () => {
+          const epoch = await ipc.clearSessionLog(sessionId).catch((err) => {
+            get().showToast(`清空日志失败：${String(err)}`, "error");
+            return null;
+          });
+          if (epoch !== null) {
+            sessionClearEpochs.set(
+              sessionId,
+              Math.max(sessionClearEpochs.get(sessionId) ?? 0, epoch)
+            );
+            rateSnapshots.delete(sessionId);
+            get().updateSession(sessionId, {
+              packets: [],
+              frozenPackets: null,
+              selectedPacketId: null,
+              rx: 0,
+              tx: 0,
+              lost: 0,
+              expired: 0,
+              rxRate: 0,
+              txRate: 0,
+            });
+          }
+        }
+      );
+      clearSessionChains.set(sessionId, task);
+      try {
+        await task;
+      } finally {
+        const remaining = (clearingSessionCounts.get(sessionId) ?? 1) - 1;
+        if (remaining > 0) {
+          clearingSessionCounts.set(sessionId, remaining);
+        } else {
+          clearingSessionCounts.delete(sessionId);
+          clearSessionChains.delete(sessionId);
+          const queued = queuedBatches.get(sessionId) ?? [];
+          queuedBatches.delete(sessionId);
+          for (const batch of queued) get().handleBatch(batch);
+        }
       }
-      clearingSessions.delete(sessionId);
-      const queued = queuedBatches.get(sessionId) ?? [];
-      queuedBatches.delete(sessionId);
-      for (const batch of queued) get().handleBatch(batch);
     },
 
     toggleFreeze: (sessionId) => {
@@ -1565,7 +1600,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     handleBatch: (batch) => {
-      if (clearingSessions.has(batch.session_id)) {
+      if ((clearingSessionCounts.get(batch.session_id) ?? 0) > 0) {
         const queued = queuedBatches.get(batch.session_id) ?? [];
         queued.push(batch);
         queuedBatches.set(batch.session_id, queued);
@@ -1778,6 +1813,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
             const dispatch = () => {
               const cur = get().sessions.find((x) => x.id === batch.session_id);
               if (!canDispatchAutoReply(cur, batch.generation)) return;
+              if (!autoReplyRuleStillCurrent(get().autoReplyRules, rule)) return;
               void get()
                 .send(
                   batch.session_id,
@@ -1815,9 +1851,11 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
               }
               const timerId = window.setTimeout(() => {
                 setRef?.delete(timerId);
+                autoReplyTimerRules.delete(timerId);
                 dispatch();
               }, rule.delayMs);
               setRef.add(timerId);
+              autoReplyTimerRules.set(timerId, rule.id);
             } else {
               dispatch();
             }

@@ -189,6 +189,17 @@ describe("plotter parsers", () => {
     ).toEqual([{ channels: ["CH1"], values: [7.5], time: "t2" }]);
   });
 
+  it("preserves packet segment times when auto mode locks to text", () => {
+    const decoder = new PlotStreamDecoder("auto");
+    expect(decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("1") })).toEqual([]);
+    expect(
+      decoder.append({ id: 2, time: "t2", tx: false, bytes: textBytes("0\n2\n") })
+    ).toEqual([
+      { channels: ["CH1"], values: [10], time: "t1" },
+      { channels: ["CH1"], values: [2], time: "t2" },
+    ]);
+  });
+
   it("parses multiple text lines from one packet and retains a partial tail", () => {
     const decoder = new PlotStreamDecoder("text");
     expect(decoder.append({ id: 1, time: "t1", tx: false, bytes: textBytes("1\n2\n3") })).toEqual([

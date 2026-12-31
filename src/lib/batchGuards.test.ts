@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   analysisPacketsForEvent,
+  autoReplyRuleStillCurrent,
   batchTerminatesConnection,
   canDispatchAutoReply,
 } from "./batchGuards";
@@ -48,5 +49,23 @@ describe("session batch guards", () => {
     expect(canDispatchAutoReply(session, 7)).toBe(true);
     expect(canDispatchAutoReply(session, 8)).toBe(false);
     expect(canDispatchAutoReply({ ...session, status: "reconnecting" }, 7)).toBe(false);
+  });
+
+  it("rejects a queued reply when its rule was disabled or changed", () => {
+    const captured = {
+      id: "rule",
+      name: "rule",
+      enabled: true,
+      matchMode: "text" as const,
+      matchPattern: "OK",
+      replyPayload: "ACK",
+      replyMode: "T" as const,
+      replyChecksum: "N" as const,
+      replyEnding: 0,
+      delayMs: 100,
+    };
+    expect(autoReplyRuleStillCurrent([captured], captured)).toBe(true);
+    expect(autoReplyRuleStillCurrent([{ ...captured, enabled: false }], captured)).toBe(false);
+    expect(autoReplyRuleStillCurrent([{ ...captured, replyPayload: "NO" }], captured)).toBe(false);
   });
 });

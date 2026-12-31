@@ -1,13 +1,15 @@
 import type { MatchMode, TextEncoding } from "../types/serial";
 import {
   compileSafeRegex,
-  findRegexSpans,
+  findRegexSpan,
   type SafeRegex,
 } from "./safeRegex";
 
 const MAX_STREAM_BYTES = 64 * 1024;
 const MAX_STREAM_TEXT = 64 * 1024;
-const REGEX_OVERLAP_CHARS = 4096;
+// Keep the complete bounded text window. A regex can legitimately start near
+// the beginning of one packet and finish many packets later.
+const REGEX_OVERLAP_CHARS = MAX_STREAM_TEXT;
 
 let streamTokenSeq = 0;
 
@@ -237,17 +239,19 @@ function matchRegex(
     0,
     state.textCursor - REGEX_OVERLAP_CHARS - snapshot.textStart
   );
-  for (const span of findRegexSpans(regex, snapshot.text, relativeFloor)) {
-    const absoluteStart = snapshot.textStart + span.start;
-    const absoluteEnd = snapshot.textStart + span.end;
-    const isNew = span.end === span.start
+  const span = findRegexSpan(regex, snapshot.text, relativeFloor, (candidate) => {
+    const absoluteStart = snapshot.textStart + candidate.start;
+    const absoluteEnd = snapshot.textStart + candidate.end;
+    const isNew = candidate.end === candidate.start
       ? absoluteStart >= state.textCursor
       : absoluteEnd > state.textCursor;
-    if (isNew && absoluteStart > state.lastMatchStart) {
-      state.textCursor = snapshot.textEnd;
-      state.lastMatchStart = absoluteStart;
-      return true;
-    }
+    return isNew && absoluteStart > state.lastMatchStart;
+  });
+  if (span) {
+    const absoluteStart = snapshot.textStart + span.start;
+    state.textCursor = snapshot.textEnd;
+    state.lastMatchStart = absoluteStart;
+    return true;
   }
 
   state.textCursor = Math.max(
