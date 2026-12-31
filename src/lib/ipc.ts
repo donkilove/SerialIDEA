@@ -10,6 +10,8 @@ import type {
   FrameMode,
   HighlightRule,
   ParityMode,
+  PlotProtocol,
+  PlotterSnapshot,
   PortInfo,
   SessionBatch,
   Settings,
@@ -175,6 +177,29 @@ export async function stopCapture(sessionId: string): Promise<void> {
 
 export async function clearSessionLog(sessionId: string): Promise<number> {
   return invoke<number>("clear_session_log", { sessionId });
+}
+
+export async function configurePlotter(
+  sessionId: string,
+  enabled: boolean,
+  protocol: PlotProtocol
+): Promise<PlotterSnapshot> {
+  return invoke<PlotterSnapshot>("configure_plotter", {
+    sessionId,
+    enabled,
+    protocol,
+  });
+}
+
+export async function clearPlotter(sessionId: string): Promise<number> {
+  return invoke<number>("clear_plotter", { sessionId });
+}
+
+export async function exportPlotterCsv(
+  sessionId: string,
+  path: string
+): Promise<number> {
+  return invoke<number>("export_plotter_csv", { sessionId, path });
 }
 
 export async function loadTextFile(path: string): Promise<string> {

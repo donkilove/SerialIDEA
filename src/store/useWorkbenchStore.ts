@@ -4,6 +4,7 @@ import * as ipc from "../lib/ipc";
 import { buildTimestampFilename, filterPackets, formatPacketText } from "../lib/format";
 import { DEFAULT_HIGHLIGHT_RULES } from "../lib/highlight";
 import { DEFAULT_AUTO_REPLY_RULES, validateMatchPattern } from "../lib/autoReply";
+import { EMPTY_PLOT_SERIES, MAX_PLOT_SAMPLES, mergePlotSamples } from "../lib/plotter";
 import {
   analysisPacketsForEvent,
   autoReplyRuleStillCurrent,
@@ -26,6 +27,7 @@ import type {
   HighlightRule,
   LeftToolPanel,
   Packet,
+  PlotProtocol,
   PortInfo,
   RightToolPanel,
   SequenceRunState,
@@ -67,6 +69,7 @@ const sessionClearEpochs = new Map<string, number>();
 const clearingSessionCounts = new Map<string, number>();
 const queuedBatches = new Map<string, SessionBatch[]>();
 const clearSessionChains = new Map<string, Promise<void>>();
+const plotterConfigChains = new Map<string, Promise<void>>();
 let connectionGenerationSeq = Date.now();
 
 function nextConnectionGeneration(): number {
@@ -160,6 +163,9 @@ function createSession(
     autoReplyHits: {},
     sequenceRunning: false,
     sequenceState: null,
+    plotProtocol: "auto",
+    plotEpoch: 0,
+    plotSeries: EMPTY_PLOT_SERIES,
     error: null,
   };
 }
@@ -413,6 +419,14 @@ export interface WorkbenchStore {
   saveSequencesList: (sequences: CommandSequence[]) => Promise<boolean>;
   runSequence: (sessionId: string, sequenceId: string) => Promise<void>;
   stopSequence: (sessionId: string) => void;
+
+  // Rust-backed real-time plotter
+  configureSessionPlotter: (
+    sessionId: string,
+    enabled: boolean,
+    protocol?: PlotProtocol
+  ) => Promise<void>;
+  clearSessionPlotter: (sessionId: string) => Promise<void>;
 
   // Internal batch handler
   handleBatch: (batch: SessionBatch) => void;
@@ -708,6 +722,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       clearingSessionCounts.delete(sessionId);
       queuedBatches.delete(sessionId);
       clearSessionChains.delete(sessionId);
+      plotterConfigChains.delete(sessionId);
       manualDisconnects.add(sessionId);
       reconnectingInFlight.delete(sessionId);
       await ipc.closeSessionBackend(sessionId).catch(() => {});
@@ -1699,6 +1714,59 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       );
     },
 
+    configureSessionPlotter: async (sessionId, enabled, protocol) => {
+      const target = get().sessions.find((s) => s.id === sessionId);
+      const nextProtocol = protocol ?? target?.plotProtocol ?? "auto";
+      if (protocol !== undefined) {
+        get().updateSession(sessionId, { plotProtocol: nextProtocol });
+      }
+      const prevChain = plotterConfigChains.get(sessionId) ?? Promise.resolve();
+      const task = prevChain.catch(() => {}).then(async () => {
+        try {
+          const snapshot = await ipc.configurePlotter(sessionId, enabled, nextProtocol);
+          if (!enabled) return;
+          set((state) => ({
+            sessions: state.sessions.map((s) => {
+              if (s.id !== sessionId) return s;
+              if (snapshot.plot_epoch < s.plotEpoch) return s;
+              return {
+                ...s,
+                plotProtocol: nextProtocol,
+                plotEpoch: snapshot.plot_epoch,
+                plotSeries:
+                  snapshot.series.samples.length === 0 && snapshot.series.channels.length === 0
+                    ? EMPTY_PLOT_SERIES
+                    : snapshot.series,
+              };
+            }),
+          }));
+        } catch (err) {
+          if (enabled) get().showToast(`配置波形失败：${String(err)}`, "error");
+        }
+      });
+      plotterConfigChains.set(sessionId, task);
+      await task;
+    },
+
+    clearSessionPlotter: async (sessionId) => {
+      try {
+        const nextEpoch = await ipc.clearPlotter(sessionId);
+        set((state) => ({
+          sessions: state.sessions.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  plotEpoch: Math.max(s.plotEpoch, nextEpoch),
+                  plotSeries: EMPTY_PLOT_SERIES,
+                }
+              : s
+          ),
+        }));
+      } catch (err) {
+        get().showToast(`清空波形失败：${String(err)}`, "error");
+      }
+    },
+
     handleBatch: (batch) => {
       if ((clearingSessionCounts.get(batch.session_id) ?? 0) > 0) {
         const queued = queuedBatches.get(batch.session_id) ?? [];
@@ -1750,6 +1818,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                     packets: [],
                     frozenPackets: null,
                     selectedPacketId: null,
+                    plotSeries: EMPTY_PLOT_SERIES,
                     rx: 0,
                     tx: 0,
                     lost: 0,
@@ -1808,6 +1877,25 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                 next.captureActive = ev.active;
                 if (!ev.active) next.capturePath = null;
                 if (ev.error) next.error = ev.error;
+                break;
+              case "plotSamples":
+                if (ev.plot_epoch < next.plotEpoch) break;
+                if (ev.plot_epoch > next.plotEpoch) {
+                  next.plotEpoch = ev.plot_epoch;
+                  next.plotSeries = {
+                    channels: ev.channels,
+                    samples:
+                      ev.samples.length > MAX_PLOT_SAMPLES
+                        ? ev.samples.slice(-MAX_PLOT_SAMPLES)
+                        : ev.samples,
+                  };
+                } else {
+                  next.plotSeries = mergePlotSamples(
+                    next.plotSeries,
+                    ev.channels,
+                    ev.samples
+                  );
+                }
                 break;
               case "error": {
                 stopAutoSendTimer(s.id);

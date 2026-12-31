@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serialidea_core::codec;
 use serialidea_core::link::{self, Config, PortInfo};
+use serialidea_core::plotter::{PlotProtocol, PlotterSnapshot};
 use serialidea_core::session::{BatchSink, SessionBatch, SessionManager};
 use serialidea_core::settings::{
     self, AutoReplyRule, CommandPreset, CommandSequence, HighlightRule, Settings, WorkbenchLayout,
@@ -286,6 +287,37 @@ pub fn clear_session_log(
     manager: State<'_, SessionManager>,
 ) -> Result<u64, String> {
     manager.clear_log(&session_id)
+}
+
+#[tauri::command]
+pub fn configure_plotter(
+    session_id: String,
+    enabled: bool,
+    protocol: PlotProtocol,
+    manager: State<'_, SessionManager>,
+) -> Result<PlotterSnapshot, String> {
+    manager.configure_plotter(&session_id, enabled, protocol)
+}
+
+#[tauri::command]
+pub fn clear_plotter(
+    session_id: String,
+    manager: State<'_, SessionManager>,
+) -> Result<u64, String> {
+    manager.clear_plotter(&session_id)
+}
+
+#[tauri::command]
+pub fn export_plotter_csv(
+    session_id: String,
+    path: String,
+    manager: State<'_, SessionManager>,
+) -> Result<usize, String> {
+    let csv = manager.plotter_csv(&session_id)?;
+    let bytes = csv.into_bytes();
+    let len = bytes.len();
+    std::fs::write(&path, bytes).map_err(|err| format!("导出波形 CSV 失败：{err}"))?;
+    Ok(len)
 }
 
 #[tauri::command]

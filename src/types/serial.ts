@@ -18,6 +18,23 @@ export type ChecksumMode =
   | "4";
 export type FrameMode = "I" | "N" | "R";
 export type ConnectionStatus = "disconnected" | "opening" | "connected" | "reconnecting";
+export type PlotProtocol = "auto" | "text" | "justfloat";
+
+export interface PlotSample {
+  seq: number;
+  time: string;
+  values: (number | null)[];
+}
+
+export interface PlotSeries {
+  channels: string[];
+  samples: PlotSample[];
+}
+
+export interface PlotterSnapshot {
+  plot_epoch: number;
+  series: PlotSeries;
+}
 
 export interface PortInfo {
   name: string;
@@ -53,6 +70,12 @@ export type SessionEvent =
   | { kind: "fileProgress"; sent: number; total: number }
   | { kind: "fileFinished"; cancelled: boolean; error: string | null }
   | { kind: "captureState"; active: boolean; error: string | null }
+  | {
+      kind: "plotSamples";
+      channels: string[];
+      samples: PlotSample[];
+      plot_epoch: number;
+    }
   | { kind: "error"; message: string }
   | { kind: "closed" };
 
@@ -152,6 +175,9 @@ export interface SessionState {
   autoReplyHits: Record<string, number>;
   sequenceRunning: boolean;
   sequenceState: SequenceRunState | null;
+  plotProtocol: PlotProtocol;
+  plotEpoch: number;
+  plotSeries: PlotSeries;
   error: string | null;
 }
 

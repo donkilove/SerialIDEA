@@ -8,10 +8,8 @@ import {
   X,
 } from "lucide-react";
 import {
-  appendNewPacketSamples,
   buildPlotCsv,
   PLOT_COLORS,
-  PlotStreamDecoder,
   type PlotProtocol,
   type PlotSeries,
 } from "../lib/plotter";
@@ -20,36 +18,31 @@ import * as ipc from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const WINDOW_SIZES = [100, 300, 500, 1000, 2000] as const;
-const EMPTY_PLOT_SERIES: PlotSeries = { channels: [], samples: [] };
 
 export function PlotterView({ height }: { height: number }) {
   const session = useActiveSession((s) => ({
     id: s.id,
-    packets: s.packets,
+    plotProtocol: s.plotProtocol,
+    plotSeries: s.plotSeries,
   }));
   const setPlotterOpen = useWorkbenchStore((s) => s.setPlotterOpen);
+  const updateSession = useWorkbenchStore((s) => s.updateSession);
+  const configureSessionPlotter = useWorkbenchStore((s) => s.configureSessionPlotter);
+  const clearSessionPlotter = useWorkbenchStore((s) => s.clearSessionPlotter);
   const showToast = useWorkbenchStore((s) => s.showToast);
 
-  const [protocol, setProtocol] = useState<PlotProtocol>("auto");
+  const protocol = session.plotProtocol;
+  const liveSeries = session.plotSeries;
+
   const [windowSize, setWindowSize] = useState<number>(300);
   const [paused, setPaused] = useState(false);
   const [hiddenChannels, setHiddenChannels] = useState<Record<string, boolean>>({});
-  const [clearedAtId, setClearedAtId] = useState<number>(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 600, h: 180 });
   const frozenSeriesRef = useRef<PlotSeries | null>(null);
-  const [liveSeries, setLiveSeries] = useState<PlotSeries>(EMPTY_PLOT_SERIES);
-  const plotAccumulatorRef = useRef({
-    sessionId: "",
-    protocol: "auto" as PlotProtocol,
-    clearedAtId: 0,
-    processedThroughId: 0,
-    series: EMPTY_PLOT_SERIES,
-    decoder: new PlotStreamDecoder("auto"),
-  });
 
   useEffect(() => {
     setPaused(false);
@@ -60,64 +53,21 @@ export function PlotterView({ height }: { height: number }) {
   useEffect(() => {
     setPaused(false);
     frozenSeriesRef.current = null;
-    setClearedAtId(0);
     setHiddenChannels({});
     setHoverIdx(null);
   }, [session.id]);
 
-  // Process only newly arrived packets; do not reparse the full history on every batch.
+  // Disable Rust-side plotter decoding when closing the panel or switching away.
   useEffect(() => {
-    const accumulator = plotAccumulatorRef.current;
-    const latestPacketId =
-      session.packets.length > 0 ? session.packets[session.packets.length - 1].id : 0;
+    return () => {
+      void configureSessionPlotter(session.id, false);
+    };
+  }, [session.id, configureSessionPlotter]);
 
-    if (latestPacketId === 0) {
-      accumulator.sessionId = session.id;
-      accumulator.protocol = protocol;
-      accumulator.clearedAtId = 0;
-      accumulator.processedThroughId = 0;
-      accumulator.series = EMPTY_PLOT_SERIES;
-      accumulator.decoder = new PlotStreamDecoder(protocol);
-      if (clearedAtId !== 0) setClearedAtId(0);
-      setLiveSeries((prev) =>
-        prev === EMPTY_PLOT_SERIES ? prev : EMPTY_PLOT_SERIES
-      );
-      return;
-    }
-
-    const effectiveClearedAtId =
-      clearedAtId > latestPacketId ? 0 : clearedAtId;
-    if (effectiveClearedAtId !== clearedAtId) {
-      setClearedAtId(effectiveClearedAtId);
-    }
-
-    const reset =
-      accumulator.sessionId !== session.id ||
-      accumulator.protocol !== protocol ||
-      accumulator.clearedAtId !== effectiveClearedAtId ||
-      latestPacketId < accumulator.processedThroughId;
-
-    if (reset) {
-      accumulator.sessionId = session.id;
-      accumulator.protocol = protocol;
-      accumulator.clearedAtId = effectiveClearedAtId;
-      accumulator.processedThroughId = effectiveClearedAtId;
-      accumulator.series = EMPTY_PLOT_SERIES;
-      accumulator.decoder = new PlotStreamDecoder(protocol);
-    }
-
-    const next = appendNewPacketSamples(
-      accumulator.series,
-      session.packets,
-      accumulator.processedThroughId,
-      protocol,
-      accumulator.decoder
-    );
-    accumulator.series = next.series;
-    accumulator.processedThroughId = next.processedThroughId;
-
-    setLiveSeries((prev) => (prev === next.series ? prev : next.series));
-  }, [session.id, session.packets, protocol, clearedAtId]);
+  // Enable Rust-side streaming decoder and sync protocol changes.
+  useEffect(() => {
+    void configureSessionPlotter(session.id, true, protocol);
+  }, [session.id, protocol, configureSessionPlotter]);
 
   const series = paused && frozenSeriesRef.current ? frozenSeriesRef.current : liveSeries;
 
@@ -137,7 +87,7 @@ export function PlotterView({ height }: { height: number }) {
       let last: number | null = null;
       for (const s of visibleSamples) {
         const v = s.values[idx];
-        if (v !== undefined && Number.isFinite(v)) {
+        if (v !== undefined && v !== null && Number.isFinite(v)) {
           if (v < min) min = v;
           if (v > max) max = v;
           last = v;
@@ -201,7 +151,7 @@ export function PlotterView({ height }: { height: number }) {
       if (hiddenChannels[series.channels[chIdx]]) continue;
       for (const s of visibleSamples) {
         const v = s.values[chIdx];
-        if (v !== undefined && Number.isFinite(v)) {
+        if (v !== undefined && v !== null && Number.isFinite(v)) {
           if (v < yMin) yMin = v;
           if (v > yMax) yMax = v;
         }
@@ -289,7 +239,7 @@ export function PlotterView({ height }: { height: number }) {
       let started = false;
       for (let i = 0; i < n; i++) {
         const v = visibleSamples[i].values[chIdx];
-        if (v === undefined || !Number.isFinite(v)) {
+        if (v === undefined || v === null || !Number.isFinite(v)) {
           started = false;
           continue;
         }
@@ -320,7 +270,7 @@ export function PlotterView({ height }: { height: number }) {
       for (let chIdx = 0; chIdx < series.channels.length; chIdx++) {
         if (hiddenChannels[series.channels[chIdx]]) continue;
         const v = visibleSamples[hoverIdx].values[chIdx];
-        if (v !== undefined && Number.isFinite(v)) {
+        if (v !== undefined && v !== null && Number.isFinite(v)) {
           ctx.fillStyle = PLOT_COLORS[chIdx % PLOT_COLORS.length];
           ctx.beginPath();
           ctx.arc(cx, yOf(v), 3.5, 0, Math.PI * 2);
@@ -380,7 +330,10 @@ export function PlotterView({ height }: { height: number }) {
     );
     if (!path) return;
     try {
-      const written = await ipc.saveTextFile(path, buildPlotCsv(series));
+      const written =
+        paused && frozenSeriesRef.current
+          ? await ipc.saveTextFile(path, buildPlotCsv(series))
+          : await ipc.exportPlotterCsv(session.id, path);
       showToast(`已导出 CSV (${written} 字节)`, "success");
     } catch (err) {
       showToast(String(err), "error");
@@ -406,7 +359,11 @@ export function PlotterView({ height }: { height: number }) {
           <select
             aria-label="波形协议"
             value={protocol}
-            onChange={(e) => setProtocol(e.target.value as PlotProtocol)}
+            onChange={(e) =>
+              updateSession(session.id, {
+                plotProtocol: e.target.value as PlotProtocol,
+              })
+            }
             className="h-[24px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] text-[11.5px] font-mono-ide text-[#e2e5ec] focus:border-[#5590ff] focus:outline-none cursor-pointer"
           >
             <option value="auto" className="bg-[#2a2d34]">
@@ -473,13 +430,9 @@ export function PlotterView({ height }: { height: number }) {
           <button
             type="button"
             onClick={() => {
-              const lastId =
-                session.packets.length > 0
-                  ? session.packets[session.packets.length - 1].id
-                  : 0;
-              setClearedAtId(lastId);
               frozenSeriesRef.current = null;
               setPaused(false);
+              void clearSessionPlotter(session.id);
             }}
             title="清空当前波形"
             className="w-[24px] h-[24px] rounded-[5px] flex items-center justify-center text-[#c5cad4] hover:bg-[#4a262c] hover:text-[#ff8a95] cursor-pointer"
@@ -516,7 +469,7 @@ export function PlotterView({ height }: { height: number }) {
             {channelStats.map((ch, idx) => {
               if (ch.hidden) return null;
               const v = hoveredSample.values[idx];
-              if (v === undefined || !Number.isFinite(v)) return null;
+              if (v === undefined || v === null || !Number.isFinite(v)) return null;
               return (
                 <div key={ch.name} className="flex items-center justify-between gap-3">
                   <span className="flex items-center gap-1.5 text-[#e2e5ec]">

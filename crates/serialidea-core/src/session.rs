@@ -1,5 +1,6 @@
 use crate::codec::{Log, Packet};
 use crate::link::{self, Config, Event, LineStates, LinkHandle};
+use crate::plotter::{PlotProtocol, PlotSample, PlotterSnapshot, PlotterState};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -62,6 +63,11 @@ pub enum SessionEvent {
         active: bool,
         error: Option<String>,
     },
+    PlotSamples {
+        channels: Vec<String>,
+        samples: Vec<PlotSample>,
+        plot_epoch: u64,
+    },
     Error {
         message: String,
     },
@@ -92,10 +98,12 @@ impl ActiveConnection {
 
 struct SessionRecord {
     log: Arc<Mutex<Log>>,
+    plotter: Arc<Mutex<PlotterState>>,
     active: Option<ActiveConnection>,
 }
 
 type PendingPacket = (u64, Packet);
+type PendingPlotSample = (u64, PlotSample);
 
 #[derive(Default)]
 pub struct SessionManager {
@@ -112,12 +120,13 @@ impl SessionManager {
         sink: impl BatchSink,
     ) -> Result<(), String> {
         // Step 1: Mark the new generation and detach any prior connection while holding the lock.
-        let (prev_active, log) = {
+        let (prev_active, log, plotter) = {
             let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
             let record = sessions
                 .entry(session_id.clone())
                 .or_insert_with(|| SessionRecord {
                     log: Arc::new(Mutex::new(Log::default())),
+                    plotter: Arc::new(Mutex::new(PlotterState::default())),
                     active: None,
                 });
             record
@@ -125,7 +134,11 @@ impl SessionManager {
                 .lock()
                 .map_err(|_| "日志锁异常")?
                 .set_connection_generation(generation);
-            (record.active.take(), record.log.clone())
+            (
+                record.active.take(),
+                record.log.clone(),
+                record.plotter.clone(),
+            )
         };
 
         // Step 2: Wait for the old serial-io thread to drop its exclusive OS COM port handle
@@ -169,6 +182,7 @@ impl SessionManager {
                     generation,
                     events,
                     log,
+                    plotter,
                     preserve_log,
                     pump_stop,
                     sink,
@@ -274,6 +288,59 @@ impl SessionManager {
         Ok(log.clear_epoch())
     }
 
+    pub fn configure_plotter(
+        &self,
+        session_id: &str,
+        enabled: bool,
+        protocol: PlotProtocol,
+    ) -> Result<PlotterSnapshot, String> {
+        let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        let record = sessions
+            .entry(session_id.to_string())
+            .or_insert_with(|| SessionRecord {
+                log: Arc::new(Mutex::new(Log::default())),
+                plotter: Arc::new(Mutex::new(PlotterState::default())),
+                active: None,
+            });
+        let log = record.log.lock().map_err(|_| "日志锁异常")?;
+        let mut plotter = record.plotter.lock().map_err(|_| "波形状态锁异常")?;
+        if !enabled {
+            plotter.set_enabled(false);
+            return Ok(plotter.snapshot());
+        }
+        let needs_rebuild = !plotter.enabled() || plotter.protocol() != protocol;
+        if needs_rebuild {
+            plotter.reset(protocol);
+            plotter.set_enabled(true);
+            for packet in &log.rows {
+                if !packet.tx {
+                    plotter.push_rx(&packet.time, &packet.bytes);
+                }
+            }
+        }
+        Ok(plotter.snapshot())
+    }
+
+    pub fn clear_plotter(&self, session_id: &str) -> Result<u64, String> {
+        let sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        let Some(record) = sessions.get(session_id) else {
+            return Ok(0);
+        };
+        let mut plotter = record.plotter.lock().map_err(|_| "波形状态锁异常")?;
+        plotter.clear();
+        Ok(plotter.epoch())
+    }
+
+    pub fn plotter_csv(&self, session_id: &str) -> Result<String, String> {
+        let sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        if let Some(record) = sessions.get(session_id) {
+            let plotter = record.plotter.lock().map_err(|_| "波形状态锁异常")?;
+            Ok(plotter.series().to_csv())
+        } else {
+            Ok("seq,time\n".into())
+        }
+    }
+
     pub fn with_log<F, R>(&self, session_id: &str, f: F) -> Result<R, String>
     where
         F: FnOnce(&Log) -> R,
@@ -289,23 +356,28 @@ impl SessionManager {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pump_events<S: BatchSink>(
     session_id: String,
     generation: u64,
     events_rx: Receiver<Event>,
     log: Arc<Mutex<Log>>,
+    plotter: Arc<Mutex<PlotterState>>,
     preserve_log: bool,
     stop: Arc<AtomicBool>,
     sink: S,
 ) {
     const FLUSH_INTERVAL: Duration = Duration::from_millis(20);
     let mut pending_packets: Vec<PendingPacket> = Vec::with_capacity(64);
+    let mut pending_plot_samples: Vec<PendingPlotSample> = Vec::with_capacity(64);
     let mut pending_events: Vec<SessionEvent> = Vec::with_capacity(8);
     let mut last_flush = Instant::now();
 
     let flush = |packets: &mut Vec<PendingPacket>,
+                 plot_samples: &mut Vec<PendingPlotSample>,
                  events: &mut Vec<SessionEvent>,
                  log: &Arc<Mutex<Log>>,
+                 plotter: &Arc<Mutex<PlotterState>>,
                  force_stats: bool|
      -> bool {
         let mut clear_epoch = 0;
@@ -331,11 +403,30 @@ fn pump_events<S: BatchSink>(
         }
         if !still_current {
             packets.clear();
+            plot_samples.clear();
             events.clear();
             return false;
         }
         if let Some(event) = batch_event {
             events.push(event);
+        }
+        if !plot_samples.is_empty()
+            && let Ok(p_guard) = plotter.lock()
+        {
+            let current_epoch = p_guard.epoch();
+            let filtered: Vec<PlotSample> = std::mem::take(plot_samples)
+                .into_iter()
+                .filter_map(|(sample_epoch, sample)| {
+                    (sample_epoch == current_epoch).then_some(sample)
+                })
+                .collect();
+            if !filtered.is_empty() {
+                events.push(SessionEvent::PlotSamples {
+                    channels: p_guard.series().channels.clone(),
+                    samples: filtered,
+                    plot_epoch: current_epoch,
+                });
+            }
         }
         if !events.is_empty() {
             let batch = SessionBatch {
@@ -372,7 +463,11 @@ fn pump_events<S: BatchSink>(
                         if !current {
                             return;
                         }
+                        if !preserve_log && let Ok(mut p_guard) = plotter.lock() {
+                            p_guard.clear();
+                        }
                         pending_packets.clear();
+                        pending_plot_samples.clear();
                         pending_events.push(SessionEvent::Opened);
                         urgent = true;
                     }
@@ -386,8 +481,19 @@ fn pump_events<S: BatchSink>(
                                 bytes,
                             )
                         });
-                        if let Some(packet) = pending {
-                            pending_packets.push(packet);
+                        if let Some(packet_entry) = pending {
+                            if !tx
+                                && let Ok(mut p_guard) = plotter.lock()
+                                && p_guard.enabled()
+                            {
+                                let plot_epoch = p_guard.epoch();
+                                for sample in
+                                    p_guard.push_rx(&packet_entry.1.time, &packet_entry.1.bytes)
+                                {
+                                    pending_plot_samples.push((plot_epoch, sample));
+                                }
+                            }
+                            pending_packets.push(packet_entry);
                         } else {
                             return;
                         }
@@ -431,8 +537,10 @@ fn pump_events<S: BatchSink>(
                         pending_events.push(SessionEvent::Error { message });
                         let _ = flush(
                             &mut pending_packets,
+                            &mut pending_plot_samples,
                             &mut pending_events,
                             &log,
+                            &plotter,
                             had_loss_update,
                         );
                         return;
@@ -441,8 +549,10 @@ fn pump_events<S: BatchSink>(
                 if urgent || last_flush.elapsed() >= FLUSH_INTERVAL {
                     if !flush(
                         &mut pending_packets,
+                        &mut pending_plot_samples,
                         &mut pending_events,
                         &log,
+                        &plotter,
                         had_loss_update,
                     ) {
                         return;
@@ -452,11 +562,17 @@ fn pump_events<S: BatchSink>(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                if !pending_packets.is_empty() || !pending_events.is_empty() || had_loss_update {
+                if !pending_packets.is_empty()
+                    || !pending_plot_samples.is_empty()
+                    || !pending_events.is_empty()
+                    || had_loss_update
+                {
                     if !flush(
                         &mut pending_packets,
+                        &mut pending_plot_samples,
                         &mut pending_events,
                         &log,
+                        &plotter,
                         had_loss_update,
                     ) {
                         return;
@@ -468,8 +584,10 @@ fn pump_events<S: BatchSink>(
             Err(RecvTimeoutError::Disconnected) => {
                 let still_current = flush(
                     &mut pending_packets,
+                    &mut pending_plot_samples,
                     &mut pending_events,
                     &log,
+                    &plotter,
                     had_loss_update,
                 );
                 if still_current {
@@ -487,8 +605,10 @@ fn pump_events<S: BatchSink>(
 
     let _ = flush(
         &mut pending_packets,
+        &mut pending_plot_samples,
         &mut pending_events,
         &log,
+        &plotter,
         had_loss_update,
     );
 }
@@ -626,6 +746,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
 
         let pump_log = log.clone();
+        let pump_plotter = Arc::new(Mutex::new(PlotterState::new(true, PlotProtocol::Auto)));
         let pump_stop = stop.clone();
         let handle = thread::spawn(move || {
             pump_events(
@@ -633,6 +754,7 @@ mod tests {
                 7,
                 ev_rx,
                 pump_log,
+                pump_plotter,
                 false,
                 pump_stop,
                 batch_tx,
@@ -697,12 +819,14 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
 
         let pump_log = log.clone();
+        let pump_plotter = Arc::new(Mutex::new(PlotterState::default()));
         let handle = thread::spawn(move || {
             pump_events(
                 "session-stale".into(),
                 1,
                 ev_rx,
                 pump_log,
+                pump_plotter,
                 true,
                 stop,
                 batch_tx,
@@ -735,12 +859,14 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
 
         let pump_log = log.clone();
+        let pump_plotter = Arc::new(Mutex::new(PlotterState::default()));
         let handle = thread::spawn(move || {
             pump_events(
                 "session-clear".into(),
                 3,
                 ev_rx,
                 pump_log,
+                pump_plotter,
                 true,
                 stop,
                 batch_tx,
@@ -785,5 +911,85 @@ mod tests {
         }
         assert!(saw_after_display);
         assert!(saw_before_analysis);
+    }
+
+    #[test]
+    fn pump_events_emits_plot_samples_and_configure_replays_history() {
+        use chrono::Local;
+        use std::sync::mpsc;
+
+        // 1) Live streaming emits PlotSamples in SessionBatch when plotter is enabled
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (batch_tx, batch_rx) = mpsc::channel();
+        let log = Arc::new(Mutex::new(Log::default()));
+        log.lock().unwrap().set_connection_generation(4);
+        let plotter = Arc::new(Mutex::new(PlotterState::new(true, PlotProtocol::Text)));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let pump_log = log.clone();
+        let pump_plotter = plotter.clone();
+        let handle = thread::spawn(move || {
+            pump_events(
+                "session-plot".into(),
+                4,
+                ev_rx,
+                pump_log,
+                pump_plotter,
+                true,
+                stop,
+                batch_tx,
+            );
+        });
+
+        ev_tx
+            .send(Event::Data(false, Local::now(), b"temp:25.5,".to_vec()))
+            .unwrap();
+        ev_tx
+            .send(Event::Data(false, Local::now(), b"hum=60.0\n".to_vec()))
+            .unwrap();
+        drop(ev_tx);
+        handle.join().unwrap();
+
+        let mut plot_channels = Vec::new();
+        let mut plot_samples = Vec::new();
+        for batch in batch_rx.try_iter() {
+            for ev in batch.events {
+                if let SessionEvent::PlotSamples {
+                    channels, samples, ..
+                } = ev
+                {
+                    plot_channels = channels;
+                    plot_samples.extend(samples);
+                }
+            }
+        }
+        assert_eq!(plot_channels, vec!["temp", "hum"]);
+        assert_eq!(plot_samples.len(), 1);
+        assert_eq!(plot_samples[0].values, vec![Some(25.5), Some(60.0)]);
+
+        // 2) configure_plotter replays existing RX log rows when enabled late
+        let mgr = SessionManager::default();
+        mgr.configure_plotter("late", false, PlotProtocol::Auto)
+            .unwrap();
+        {
+            let sessions = mgr.sessions.lock().unwrap();
+            let rec = sessions.get("late").unwrap();
+            let mut l = rec.log.lock().unwrap();
+            l.push("10:00:00.001".into(), false, b"1.5, 2.5\n".to_vec());
+            l.push("10:00:00.002".into(), true, b"99, 99\n".to_vec());
+        }
+        let snapshot = mgr
+            .configure_plotter("late", true, PlotProtocol::Text)
+            .unwrap();
+        assert_eq!(snapshot.series.channels, vec!["CH1", "CH2"]);
+        assert_eq!(snapshot.series.samples.len(), 1);
+        assert_eq!(
+            snapshot.series.samples[0].values,
+            vec![Some(1.5), Some(2.5)]
+        );
+        assert_eq!(
+            mgr.plotter_csv("late").unwrap(),
+            "seq,time,CH1,CH2\n1,10:00:00.001,1.5,2.5\n"
+        );
     }
 }
