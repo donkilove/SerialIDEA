@@ -267,6 +267,16 @@ export interface HighlightRule {
   enabled: boolean;
 }
 
+export interface HighlightSegment {
+  text: string;
+  color: HighlightColor | null;
+}
+
+export interface HighlightedLine {
+  segments: HighlightSegment[];
+  primaryColor: HighlightColor | null;
+}
+
 export type LeftToolPanel =
   | "ports"
   | "commands"

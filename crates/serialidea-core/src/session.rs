@@ -1,9 +1,10 @@
 use crate::automation::{ReadyAutoReply, RxAutomationEngine, SequenceRunState, run_sequence_loop};
 use crate::codec::{Log, Packet};
+use crate::highlight::{self, CompiledHighlightRule, OwnedHighlightedLine};
 use crate::link::{self, Config, Event, LineStates, LinkHandle, PortInfo};
 use crate::plotter::{PlotProtocol, PlotSample, PlotterSnapshot, PlotterState};
 use crate::rx_stream::TextEncoding;
-use crate::settings::{self, AutoReplyRule, CommandSequence};
+use crate::settings::{self, AutoReplyRule, CommandSequence, HighlightRule};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -218,6 +219,7 @@ type PendingPlotSample = (u64, PlotSample);
 struct SessionManagerInner {
     sessions: Mutex<HashMap<String, SessionRecord>>,
     auto_reply_rules: Mutex<Vec<AutoReplyRule>>,
+    compiled_highlights: Mutex<Vec<CompiledHighlightRule>>,
     waiting_reconnect: Arc<Mutex<HashMap<String, ReconnectRequest>>>,
     port_monitor: Mutex<Option<PortMonitorHandle>>,
     port_provider: PortProvider,
@@ -225,9 +227,13 @@ struct SessionManagerInner {
 
 impl SessionManagerInner {
     fn new(port_provider: PortProvider) -> Self {
+        let initial_highlights = settings::load_highlights();
         Self {
             sessions: Mutex::new(HashMap::new()),
             auto_reply_rules: Mutex::new(settings::load_auto_replies()),
+            compiled_highlights: Mutex::new(highlight::compile_highlight_rules(
+                &initial_highlights,
+            )),
             waiting_reconnect: Arc::new(Mutex::new(HashMap::new())),
             port_monitor: Mutex::new(None),
             port_provider,
@@ -969,6 +975,26 @@ impl SessionManager {
         let mut guard = record.automation.0.lock().map_err(|_| "自动化状态锁异常")?;
         guard.set_auto_reply_enabled(enabled);
         Ok(())
+    }
+
+    pub fn set_highlight_rules(&self, rules: &[HighlightRule]) -> Result<(), String> {
+        let compiled = highlight::compile_highlight_rules(rules);
+        let mut guard = self
+            .inner
+            .compiled_highlights
+            .lock()
+            .map_err(|_| "高亮规则锁异常")?;
+        *guard = compiled;
+        Ok(())
+    }
+
+    pub fn highlight_texts(&self, texts: &[String]) -> Result<Vec<OwnedHighlightedLine>, String> {
+        let guard = self
+            .inner
+            .compiled_highlights
+            .lock()
+            .map_err(|_| "高亮规则锁异常")?;
+        Ok(highlight::highlight_lines(texts, &guard))
     }
 
     pub fn set_auto_reply_rules(&self, rules: Vec<AutoReplyRule>) -> Result<(), String> {

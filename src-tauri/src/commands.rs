@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use serialidea_core::codec;
-use serialidea_core::highlight::{self, ByteInspection};
+use serialidea_core::highlight::{self, ByteInspection, OwnedHighlightedLine};
 use serialidea_core::link::{self, Config, PortInfo};
 use serialidea_core::plotter::{PlotProtocol, PlotterSnapshot};
 use serialidea_core::rx_stream::{self, TextEncoding};
@@ -104,8 +104,20 @@ pub fn load_highlights() -> Vec<HighlightRule> {
 }
 
 #[tauri::command]
-pub fn save_highlights(rules: Vec<HighlightRule>) -> Result<(), String> {
-    settings::save_highlights(&rules).map_err(|err| format!("保存高亮规则失败：{err}"))
+pub fn save_highlights(
+    rules: Vec<HighlightRule>,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    settings::save_highlights(&rules).map_err(|err| format!("保存高亮规则失败：{err}"))?;
+    manager.set_highlight_rules(&rules)
+}
+
+#[tauri::command]
+pub fn highlight_texts(
+    texts: Vec<String>,
+    manager: State<'_, SessionManager>,
+) -> Result<Vec<OwnedHighlightedLine>, String> {
+    manager.highlight_texts(&texts)
 }
 
 #[tauri::command]

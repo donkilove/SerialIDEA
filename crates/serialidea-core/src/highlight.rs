@@ -105,6 +105,42 @@ pub struct HighlightedLine<'a> {
     pub primary_color: Option<HighlightColor>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OwnedHighlightSegment {
+    pub text: String,
+    pub color: Option<HighlightColor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedHighlightedLine {
+    pub segments: Vec<OwnedHighlightSegment>,
+    pub primary_color: Option<HighlightColor>,
+}
+
+pub fn highlight_lines(
+    texts: &[String],
+    compiled: &[CompiledHighlightRule],
+) -> Vec<OwnedHighlightedLine> {
+    texts
+        .iter()
+        .map(|text| {
+            let line = split_highlighted_text(text, compiled);
+            OwnedHighlightedLine {
+                segments: line
+                    .segments
+                    .into_iter()
+                    .map(|seg| OwnedHighlightSegment {
+                        text: seg.text.to_string(),
+                        color: seg.color,
+                    })
+                    .collect(),
+                primary_color: line.primary_color,
+            }
+        })
+        .collect()
+}
+
 pub fn split_highlighted_text<'a>(
     text: &'a str,
     compiled: &[CompiledHighlightRule],
@@ -409,5 +445,46 @@ mod tests {
         assert!(crate::rx_stream::validate_match_pattern("hex", "01 0").is_err());
         assert!(crate::rx_stream::validate_match_pattern("regex", "\\bOK\\b").is_ok());
         assert!(crate::rx_stream::validate_match_pattern("regex", "(unclosed").is_err());
+    }
+
+    #[test]
+    fn benchmark_highlight_viewport_and_full_buffer() {
+        use std::time::Instant;
+
+        let compiled = compile_highlight_rules(&[
+            rule("err", r"\b(ERROR|FAIL|FAILED|FATAL|ERR)\b", true, "red"),
+            rule("warn", r"\b(WARN|WARNING|TIMEOUT)\b", true, "amber"),
+            rule("ok", r"\b(OK|PASS|SUCCESS|READY)\b", true, "green"),
+            rule("hex", "AA 55", false, "blue"),
+        ]);
+        let sample_lines: Vec<String> = (0..4096)
+            .map(|i| match i % 4 {
+                0 => format!("[{i:04}] SYS READY temp=25.4 hum=60.1 status=OK"),
+                1 => format!("[{i:04}] WARN sensor timeout retry=2 payload=AA 55 01 03"),
+                2 => format!("[{i:04}] ERROR crc mismatch FAILED code=0x8F"),
+                _ => format!("[{i:04}] TELEM ch1=1.234 ch2=5.678 ch3=9.012"),
+            })
+            .collect();
+
+        let t0 = Instant::now();
+        let viewport = highlight_lines(&sample_lines[..65], &compiled);
+        let viewport_json = serde_json::to_string(&viewport).unwrap();
+        let viewport_us = t0.elapsed().as_micros();
+
+        let t1 = Instant::now();
+        let full = highlight_lines(&sample_lines, &compiled);
+        let full_json = serde_json::to_string(&full).unwrap();
+        let full_us = t1.elapsed().as_micros();
+
+        assert_eq!(viewport.len(), 65);
+        assert_eq!(full.len(), 4096);
+        assert!(full[2].primary_color == Some(HighlightColor::Red));
+        eprintln!(
+            "[bench] 65 viewport rows: {} us ({} bytes JSON) | 4096 full rows: {} us ({} bytes JSON)",
+            viewport_us,
+            viewport_json.len(),
+            full_us,
+            full_json.len()
+        );
     }
 }

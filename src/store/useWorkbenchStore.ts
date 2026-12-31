@@ -161,6 +161,7 @@ export interface WorkbenchStore {
   commands: CommandPreset[];
   highlightRules: HighlightRule[];
   highlightEnabled: boolean;
+  highlightVersion: number;
   autoReplyRules: AutoReplyRule[];
   sequences: CommandSequence[];
   sessions: SessionState[];
@@ -346,6 +347,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     commands: [],
     highlightRules: DEFAULT_HIGHLIGHT_RULES,
     highlightEnabled: true,
+    highlightVersion: 0,
     autoReplyRules: DEFAULT_AUTO_REPLY_RULES,
     sequences: [],
     sessions: [initialSession],
@@ -1093,6 +1095,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       set({ highlightRules });
       try {
         await ipc.saveHighlights(highlightRules);
+        set((s) => ({ highlightVersion: s.highlightVersion + 1 }));
         return true;
       } catch (err) {
         if (get().highlightRules === highlightRules) set({ highlightRules: prev });
@@ -1109,6 +1112,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       set({ highlightRules });
       try {
         await ipc.saveHighlights(highlightRules);
+        set((s) => ({ highlightVersion: s.highlightVersion + 1 }));
         return true;
       } catch (err) {
         if (get().highlightRules === highlightRules) set({ highlightRules: prev });
@@ -1123,6 +1127,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       set({ highlightRules });
       try {
         await ipc.saveHighlights(highlightRules);
+        set((s) => ({ highlightVersion: s.highlightVersion + 1 }));
         return true;
       } catch (err) {
         if (get().highlightRules === highlightRules) set({ highlightRules: prev });
@@ -1137,6 +1142,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       set({ highlightRules, highlightEnabled: true });
       try {
         await ipc.saveHighlights(highlightRules);
+        set((s) => ({ highlightVersion: s.highlightVersion + 1 }));
         return true;
       } catch (err) {
         if (get().highlightRules === highlightRules) set({ highlightRules: prev });

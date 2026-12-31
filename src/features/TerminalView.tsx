@@ -20,14 +20,21 @@ import {
   updateFilteredPackets,
   type PacketFilterCache,
 } from "../lib/format";
-import {
-  compileHighlightRules,
-  HIGHLIGHT_STYLES,
-  splitHighlightedText,
-} from "../lib/highlight";
-import { validateHighlightPattern } from "../lib/ipc";
+import { HIGHLIGHT_STYLES } from "../lib/highlight";
+import { highlightTexts, validateHighlightPattern } from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
-import type { DirectionFilter, HighlightColor, ViewMode } from "../types/serial";
+import type {
+  DirectionFilter,
+  HighlightColor,
+  HighlightedLine,
+  ViewMode,
+} from "../types/serial";
+
+const MAX_HIGHLIGHT_CACHE_ENTRIES = 1024;
+
+function plainLine(text: string): HighlightedLine {
+  return { segments: [{ text, color: null }], primaryColor: null };
+}
 
 export function TerminalView() {
   const session = useActiveSession((s) => ({
@@ -59,6 +66,7 @@ export function TerminalView() {
   const rightPanel = useWorkbenchStore((s) => s.rightPanel);
   const highlightRules = useWorkbenchStore((s) => s.highlightRules);
   const highlightEnabled = useWorkbenchStore((s) => s.highlightEnabled);
+  const highlightVersion = useWorkbenchStore((s) => s.highlightVersion);
   const setHighlightEnabled = useWorkbenchStore((s) => s.setHighlightEnabled);
   const addHighlightRule = useWorkbenchStore((s) => s.addHighlightRule);
   const toggleHighlightRule = useWorkbenchStore((s) => s.toggleHighlightRule);
@@ -71,11 +79,19 @@ export function TerminalView() {
   const [newIsRegex, setNewIsRegex] = useState(false);
   const [newColor, setNewColor] = useState<HighlightColor>("blue");
   const [ruleError, setRuleError] = useState<string | null>(null);
+  const [, setHighlightTick] = useState(0);
 
-  const compiledHighlights = useMemo(
-    () => (highlightEnabled ? compileHighlightRules(highlightRules) : []),
+  const hasEnabledHighlights = useMemo(
+    () => highlightEnabled && highlightRules.some((r) => r.enabled && r.pattern.trim().length > 0),
     [highlightEnabled, highlightRules]
   );
+
+  const highlightCacheRef = useRef<Map<string, HighlightedLine>>(new Map());
+  const highlightCacheVersionRef = useRef<number>(highlightVersion);
+  if (highlightCacheVersionRef.current !== highlightVersion) {
+    highlightCacheRef.current.clear();
+    highlightCacheVersionRef.current = highlightVersion;
+  }
 
   const rawRows = session.frozenPackets ?? session.packets;
   const query = session.searchQuery.trim().toLowerCase();
@@ -121,6 +137,60 @@ export function TerminalView() {
       virtualizer.scrollToIndex(rows.length - 1, { align: "end" });
     }
   }, [rows.length, session.follow, session.frozenPackets, virtualizer]);
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const isSplitView = session.viewMode === "S";
+  const missingHighlightTexts: string[] = [];
+  if (hasEnabledHighlights && virtualItems.length > 0) {
+    const seen = new Set<string>();
+    const cache = highlightCacheRef.current;
+    for (const vRow of virtualItems) {
+      const pkt = rows[vRow.index];
+      if (!pkt) continue;
+      const body = isSplitView
+        ? formatPacketText(pkt.bytes, "H")
+        : formatPacketText(pkt.bytes, session.viewMode, session.textEncoding);
+      if (body.length > 0 && !cache.has(body) && !seen.has(body)) {
+        seen.add(body);
+        missingHighlightTexts.push(body);
+      }
+      if (isSplitView) {
+        const ascii = formatAsciiPreview(pkt.bytes);
+        if (ascii.length > 0 && !cache.has(ascii) && !seen.has(ascii)) {
+          seen.add(ascii);
+          missingHighlightTexts.push(ascii);
+        }
+      }
+    }
+  }
+  const missingHighlightKey = missingHighlightTexts.join("\0");
+
+  useEffect(() => {
+    if (!hasEnabledHighlights || missingHighlightTexts.length === 0) return;
+    let cancelled = false;
+    const requestedVersion = highlightVersion;
+    const batch = missingHighlightTexts;
+    void highlightTexts(batch)
+      .then((results) => {
+        if (cancelled || highlightCacheVersionRef.current !== requestedVersion) {
+          return;
+        }
+        const cache = highlightCacheRef.current;
+        for (let i = 0; i < batch.length && i < results.length; i++) {
+          cache.set(batch[i], results[i]);
+        }
+        while (cache.size > MAX_HIGHLIGHT_CACHE_ENTRIES) {
+          const oldest = cache.keys().next().value;
+          if (oldest === undefined) break;
+          cache.delete(oldest);
+        }
+        setHighlightTick((t) => t + 1);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [hasEnabledHighlights, highlightVersion, missingHighlightKey]);
 
   const connected = session.status === "connected";
   const frozen = session.frozenPackets !== null;
@@ -265,7 +335,7 @@ export function TerminalView() {
           {/* Highlight rules popover */}
           <div className="relative">
             <ToolbarToggle
-              active={highlightEnabled && compiledHighlights.length > 0}
+              active={hasEnabledHighlights}
               title="管理终端关键字/正则高亮规则"
               onClick={() => setHighlightOpen((v) => !v)}
             >
@@ -674,10 +744,10 @@ export function TerminalView() {
               position: "relative",
             }}
           >
-            {virtualizer.getVirtualItems().map((vRow) => {
+            {virtualItems.map((vRow) => {
               const pkt = rows[vRow.index];
               const selected = pkt.id === session.selectedPacketId;
-              const isSplit = session.viewMode === "S";
+              const isSplit = isSplitView;
               const body = isSplit
                 ? formatPacketText(pkt.bytes, "H")
                 : formatPacketText(
@@ -686,10 +756,14 @@ export function TerminalView() {
                     session.textEncoding
                   );
               const ascii = isSplit ? formatAsciiPreview(pkt.bytes) : null;
-              const bodyHighlight = splitHighlightedText(body, compiledHighlights);
+              const bodyHighlight = hasEnabledHighlights
+                ? (highlightCacheRef.current.get(body) ?? plainLine(body))
+                : plainLine(body);
               const asciiHighlight =
                 ascii !== null
-                  ? splitHighlightedText(ascii, compiledHighlights)
+                  ? hasEnabledHighlights
+                    ? (highlightCacheRef.current.get(ascii) ?? plainLine(ascii))
+                    : plainLine(ascii)
                   : null;
               const rowHighlightColor =
                 bodyHighlight.primaryColor ?? asciiHighlight?.primaryColor ?? null;

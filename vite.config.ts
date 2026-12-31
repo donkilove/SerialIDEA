@@ -26,12 +26,5 @@ export default defineConfig({
     target: "es2022",
     minify: "esbuild",
     sourcemap: false,
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          "regex-engine": ["re2js"],
-        },
-      },
-    },
   },
 });

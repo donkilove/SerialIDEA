@@ -10,6 +10,7 @@ import type {
   FlowMode,
   FrameMode,
   HighlightRule,
+  HighlightedLine,
   MatchMode,
   ParityMode,
   PlotProtocol,
@@ -56,6 +57,12 @@ export async function loadHighlights(): Promise<HighlightRule[]> {
 
 export async function saveHighlights(rules: HighlightRule[]): Promise<void> {
   return invoke<void>("save_highlights", { rules });
+}
+
+export async function highlightTexts(
+  texts: string[]
+): Promise<HighlightedLine[]> {
+  return invoke<HighlightedLine[]>("highlight_texts", { texts });
 }
 
 export async function loadAutoReplies(): Promise<AutoReplyRule[]> {

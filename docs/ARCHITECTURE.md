@@ -15,7 +15,7 @@ SerialIDEA/
 │   ├── types/serial.ts          # 与 Rust 后端一一对应的 IPC/会话类型
 │   ├── lib/
 │   │   ├── ipc.ts               # Tauri invoke / Channel / Dialog 薄封装
-│   │   └── format.ts            # 多进制格式化、速率/字节格式化、帧字节检查器解码
+│   │   └── format.ts            # 多进制视图格式化、速率/字节格式化与增量筛选缓存
 │   ├── store/
 │   │   └── useWorkbenchStore.ts # 多标签会话与工作台布局单一状态源
 │   ├── layout/                  # OpenIDEA Islands 工作台外壳
@@ -40,7 +40,7 @@ SerialIDEA/
 │           ├── link.rs          # 独立串口 I/O 线程、有界队列、非阻塞文件发送与写盘抓包
 │           ├── plotter.rs       # 文本遥测 / 多通道 JustFloat 流式波形解码、采样缓冲与 CSV 导出
 │           ├── rx_stream.rs     # UTF-8/GB18030 流式解码与跨包文本/HEX/正则匹配
-│           ├── session.rs       # 多会话 SessionManager、BatchSink 抽象与 20 ms 批合并事件泵
+│           ├── session.rs       # 多会话 SessionManager、BatchSink/PortSink、定时发送、速率统计与掉线自动重连
 │           └── settings.rs      # 配置运行时校验、备份恢复与原子持久化
 └── src-tauri/                   # 极薄 Tauri 2 桌面宿主壳
     ├── Cargo.toml               # 仅依赖 serialidea-core + tauri
@@ -79,7 +79,7 @@ flowchart LR
 ## 3. 体积控制策略
 
 - **Rust 端**：`[profile.release]` 启用 `opt-level = "s"`、`lto = true`、`codegen-units = 1`、`strip = true`、`panic = "abort"`；引入受限大小/DFA 上限的 `regex` 校验配置规则。
-- **前端端**：使用 Vite + React 19 + Tailwind CSS v4 按需编译，图标用 Tree-shake 友好的 `lucide-react`，系统字体栈优先；用户正则通过线性时间 `re2js` 执行并拆为独立 chunk，避免回溯型正则冻结界面且不抬高主业务 chunk。
+- **前端端**：使用 Vite + React 19 + Tailwind CSS v4 按需编译，图标用 Tree-shake 友好的 `lucide-react`，系统字体栈优先；终端高亮、规则校验与字节检查全部由 Rust `serialidea-core` 单引擎执行，前端已彻底移除 `re2js` 正则库，只对当前可视视口行按需批处理并做 LRU 缓存。
 - **运行时**：Windows 10/11 直接使用系统自带 Evergreen WebView2 Runtime。
 
 ## 4. 后续扩展预留位
