@@ -19,13 +19,13 @@ npm run build
 Assert-LastExitCode "Frontend production build"
 
 Write-Host "==> Rust formatting" -ForegroundColor Cyan
-cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo fmt --all -- --check
 Assert-LastExitCode "Rust formatting"
 
 Write-Host "==> Rust Clippy" -ForegroundColor Cyan
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 Assert-LastExitCode "Rust Clippy"
 
 Write-Host "==> Rust tests" -ForegroundColor Cyan
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --workspace
 Assert-LastExitCode "Rust tests"

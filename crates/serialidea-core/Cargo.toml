@@ -1,0 +1,16 @@
+[package]
+name = "serialidea-core"
+version = "0.2.0"
+description = "UI-agnostic headless serial communication core for SerialIDEA"
+license-file = "../../LICENSE"
+edition = "2024"
+
+[dependencies]
+serialport = { version = "4.7", default-features = false }
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

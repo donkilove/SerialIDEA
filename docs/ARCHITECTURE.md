@@ -30,18 +30,21 @@ SerialIDEA/
 │       ├── CommandsPanel.tsx    # 分组指令树 + 8 快捷槽位
 │       ├── TransferPanel.tsx    # 流式文件发送 + RX 写盘抓包 + 日志导出
 │       └── InspectorPanel.tsx   # 右侧帧字节检查器
-└── src-tauri/                   # Rust 核心与 Tauri 2 宿主
-    ├── Cargo.toml               # Release 体积优化（LTO / opt-level="s" / strip）
+├── crates/
+│   └── serialidea-core/         # 零 UI 框架依赖的无头串口核心 crate
+│       └── src/
+│           ├── lib.rs           # 导出核心模块
+│           ├── codec.rs         # UTF-8/HEX/DEC 编解码、XOR/SUM/CRC16、4096 帧日志缓冲
+│           ├── link.rs          # 独立串口 I/O 线程、有界队列、非阻塞文件发送与写盘抓包
+│           ├── session.rs       # 多会话 SessionManager、BatchSink 抽象与 20 ms 批合并事件泵
+│           └── settings.rs      # 配置运行时校验、备份恢复与原子持久化
+└── src-tauri/                   # 极薄 Tauri 2 桌面宿主壳
+    ├── Cargo.toml               # 仅依赖 serialidea-core + tauri
     ├── tauri.conf.json          # 无边框窗口与 NSIS 打包配置
     ├── capabilities/default.json
     └── src/
         ├── main.rs / lib.rs     # Tauri 启动与命令注册
-        ├── commands.rs          # 薄 IPC 命令层
-        └── core/
-            ├── codec.rs         # UTF-8/HEX/DEC 编解码、XOR/SUM/CRC16、4096 帧日志缓冲
-            ├── link.rs          # 独立串口 I/O 线程、有界队列、文件发送与写盘抓包
-            ├── session.rs       # 多会话 SessionManager 与 20 ms 批合并事件泵
-            └── settings.rs      # 配置运行时校验、备份恢复与原子持久化
+        └── commands.rs          # Tauri Channel -> BatchSink 适配与 IPC 转发
 ```
 
 ## 2. 线程模型与高吞吐背压

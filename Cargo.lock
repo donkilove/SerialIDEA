@@ -2592,14 +2592,22 @@ dependencies = [
 name = "serialidea"
 version = "0.2.0"
 dependencies = [
+ "serde",
+ "serialidea-core",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+]
+
+[[package]]
+name = "serialidea-core"
+version = "0.2.0"
+dependencies = [
  "chrono",
  "regex",
  "serde",
  "serde_json",
  "serialport",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
  "windows-sys 0.61.2",
 ]
 

@@ -1,8 +1,7 @@
 mod commands;
-pub mod core;
 
-use crate::core::session::SessionManager;
-use crate::core::settings::{self, WorkbenchLayout};
+use serialidea_core::session::SessionManager;
+use serialidea_core::settings::{self, WorkbenchLayout};
 use std::sync::Mutex;
 use tauri::{Manager, PhysicalPosition, PhysicalSize, WindowEvent};
 

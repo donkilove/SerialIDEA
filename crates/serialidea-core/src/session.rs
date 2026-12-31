@@ -1,16 +1,39 @@
-use crate::core::codec::{Log, Packet};
-use crate::core::link::{self, Config, Event, LineStates, LinkHandle};
+use crate::codec::{Log, Packet};
+use crate::link::{self, Config, Event, LineStates, LinkHandle};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
-    mpsc::{Receiver, RecvTimeoutError},
+    mpsc::{Receiver, RecvTimeoutError, Sender},
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::ipc::Channel;
+
+/// UI-agnostic output sink for batched session events.
+///
+/// Frontends (Tauri `Channel`, `iced` subscription channel, `mpsc::Sender`,
+/// CLI/test closures) implement this trait to receive `SessionBatch` updates
+/// without coupling `serialidea-core` to any UI framework.
+pub trait BatchSink: Send + 'static {
+    fn send(&self, batch: SessionBatch) -> Result<(), String>;
+}
+
+impl<F> BatchSink for F
+where
+    F: Fn(SessionBatch) -> Result<(), String> + Send + 'static,
+{
+    fn send(&self, batch: SessionBatch) -> Result<(), String> {
+        self(batch)
+    }
+}
+
+impl BatchSink for Sender<SessionBatch> {
+    fn send(&self, batch: SessionBatch) -> Result<(), String> {
+        Sender::send(self, batch).map_err(|err| format!("发送会话批次失败：{err}"))
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -86,7 +109,7 @@ impl SessionManager {
         generation: u64,
         config: Config,
         preserve_log: bool,
-        channel: Channel<SessionBatch>,
+        sink: impl BatchSink,
     ) -> Result<(), String> {
         // Step 1: Mark the new generation and detach any prior connection while holding the lock.
         let (prev_active, log) = {
@@ -148,7 +171,7 @@ impl SessionManager {
                     log,
                     preserve_log,
                     pump_stop,
-                    channel,
+                    sink,
                 );
             })
             .map_err(|err| format!("无法启动事件推送线程：{err}"))?;
@@ -266,14 +289,14 @@ impl SessionManager {
     }
 }
 
-fn pump_events(
+fn pump_events<S: BatchSink>(
     session_id: String,
     generation: u64,
     events_rx: Receiver<Event>,
     log: Arc<Mutex<Log>>,
     preserve_log: bool,
     stop: Arc<AtomicBool>,
-    channel: Channel<SessionBatch>,
+    sink: S,
 ) {
     const FLUSH_INTERVAL: Duration = Duration::from_millis(20);
     let mut pending_packets: Vec<PendingPacket> = Vec::with_capacity(64);
@@ -321,7 +344,7 @@ fn pump_events(
                 clear_epoch,
                 events: std::mem::take(events),
             };
-            let _ = channel.send(batch);
+            let _ = sink.send(batch);
         }
         true
     };
@@ -450,7 +473,7 @@ fn pump_events(
                     had_loss_update,
                 );
                 if still_current {
-                    let _ = channel.send(SessionBatch {
+                    let _ = sink.send(SessionBatch {
                         session_id: session_id.clone(),
                         generation,
                         clear_epoch: log.lock().map(|guard| guard.clear_epoch()).unwrap_or(0),
@@ -585,5 +608,182 @@ mod tests {
         assert!(display.is_empty());
         assert_eq!(analysis.len(), 1);
         assert!(!analysis[0].tx);
+    }
+
+    #[test]
+    fn pump_events_batches_opened_data_and_closed_via_mpsc_sink() {
+        use chrono::Local;
+        use std::sync::mpsc;
+
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (batch_tx, batch_rx) = mpsc::channel();
+        let log = Arc::new(Mutex::new(Log::default()));
+        {
+            let mut guard = log.lock().unwrap();
+            guard.set_connection_generation(7);
+            guard.push("stale".into(), false, vec![0xFF]);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let pump_log = log.clone();
+        let pump_stop = stop.clone();
+        let handle = thread::spawn(move || {
+            pump_events(
+                "session-1".into(),
+                7,
+                ev_rx,
+                pump_log,
+                false,
+                pump_stop,
+                batch_tx,
+            );
+        });
+
+        ev_tx.send(Event::Opened).unwrap();
+        ev_tx
+            .send(Event::Data(false, Local::now(), b"HELLO".to_vec()))
+            .unwrap();
+        ev_tx
+            .send(Event::Data(true, Local::now(), b"OK".to_vec()))
+            .unwrap();
+        drop(ev_tx);
+        handle.join().unwrap();
+
+        let batches: Vec<SessionBatch> = batch_rx.try_iter().collect();
+        assert!(
+            batches
+                .iter()
+                .all(|b| b.session_id == "session-1" && b.generation == 7)
+        );
+        assert!(
+            batches
+                .iter()
+                .flat_map(|b| b.events.iter())
+                .any(|e| matches!(e, SessionEvent::Opened))
+        );
+
+        let packets: Vec<&Packet> = batches
+            .iter()
+            .flat_map(|b| b.events.iter())
+            .filter_map(|e| match e {
+                SessionEvent::Packets { packets, .. } => Some(packets.iter()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0].bytes, b"HELLO");
+        assert!(!packets[0].tx);
+        assert_eq!(packets[1].bytes, b"OK");
+        assert!(packets[1].tx);
+
+        assert!(
+            batches
+                .iter()
+                .flat_map(|b| b.events.iter())
+                .any(|e| matches!(e, SessionEvent::Closed))
+        );
+    }
+
+    #[test]
+    fn pump_events_exits_without_flushing_when_generation_is_superseded() {
+        use chrono::Local;
+        use std::sync::mpsc;
+
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (batch_tx, batch_rx) = mpsc::channel();
+        let log = Arc::new(Mutex::new(Log::default()));
+        log.lock().unwrap().set_connection_generation(2);
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let pump_log = log.clone();
+        let handle = thread::spawn(move || {
+            pump_events(
+                "session-stale".into(),
+                1,
+                ev_rx,
+                pump_log,
+                true,
+                stop,
+                batch_tx,
+            );
+        });
+
+        ev_tx
+            .send(Event::Data(false, Local::now(), b"OLD".to_vec()))
+            .unwrap();
+        ev_tx.send(Event::Lost(5)).unwrap();
+        drop(ev_tx);
+        handle.join().unwrap();
+
+        assert!(batch_rx.try_iter().next().is_none());
+        let guard = log.lock().unwrap();
+        assert!(guard.rows.is_empty());
+        assert_eq!(guard.rx, 0);
+        assert_eq!(guard.lost, 0);
+    }
+
+    #[test]
+    fn pump_events_preserves_rx_analysis_across_clear_epoch() {
+        use chrono::Local;
+        use std::sync::mpsc;
+
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (batch_tx, batch_rx) = mpsc::channel();
+        let log = Arc::new(Mutex::new(Log::default()));
+        log.lock().unwrap().set_connection_generation(3);
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let pump_log = log.clone();
+        let handle = thread::spawn(move || {
+            pump_events(
+                "session-clear".into(),
+                3,
+                ev_rx,
+                pump_log,
+                true,
+                stop,
+                batch_tx,
+            );
+        });
+
+        ev_tx
+            .send(Event::Data(false, Local::now(), b"BEFORE".to_vec()))
+            .unwrap();
+        // Wait briefly until pump_events records BEFORE in the log, then clear before the 20ms flush.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while log.lock().unwrap().rows.is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        log.lock().unwrap().clear();
+        ev_tx
+            .send(Event::Data(false, Local::now(), b"AFTER".to_vec()))
+            .unwrap();
+        drop(ev_tx);
+        handle.join().unwrap();
+
+        let mut saw_after_display = false;
+        let mut saw_before_analysis = false;
+        for batch in batch_rx.try_iter() {
+            for event in batch.events {
+                if let SessionEvent::Packets {
+                    packets,
+                    analysis_packets,
+                    ..
+                } = event
+                {
+                    if packets.iter().any(|p| p.bytes == b"AFTER") {
+                        saw_after_display = true;
+                    }
+                    if analysis_packets.iter().any(|p| p.bytes == b"BEFORE")
+                        || packets.iter().any(|p| p.bytes == b"BEFORE")
+                    {
+                        saw_before_analysis = true;
+                    }
+                }
+            }
+        }
+        assert!(saw_after_display);
+        assert!(saw_before_analysis);
     }
 }

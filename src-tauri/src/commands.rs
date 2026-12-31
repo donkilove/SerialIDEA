@@ -1,14 +1,22 @@
-use crate::core::codec;
-use crate::core::link::{self, Config, PortInfo};
-use crate::core::session::{SessionBatch, SessionManager};
-use crate::core::settings::{
+use serde::Deserialize;
+use serialidea_core::codec;
+use serialidea_core::link::{self, Config, PortInfo};
+use serialidea_core::session::{BatchSink, SessionBatch, SessionManager};
+use serialidea_core::settings::{
     self, AutoReplyRule, CommandPreset, CommandSequence, HighlightRule, Settings, WorkbenchLayout,
 };
-use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::State;
 use tauri::ipc::Channel;
+
+struct TauriChannelSink(Channel<SessionBatch>);
+
+impl BatchSink for TauriChannelSink {
+    fn send(&self, batch: SessionBatch) -> Result<(), String> {
+        self.0.send(batch).map_err(|err| err.to_string())
+    }
+}
 
 fn default_frame_mode() -> char {
     link::DEFAULT_FRAME_MODE
@@ -155,7 +163,7 @@ pub fn connect_session(
             frame_timeout_ms: config.frame_timeout_ms,
         },
         config.preserve_log,
-        on_event,
+        TauriChannelSink(on_event),
     )
 }
 
