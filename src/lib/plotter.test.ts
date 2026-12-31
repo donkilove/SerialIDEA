@@ -227,6 +227,45 @@ describe("plotter parsers", () => {
     expect(frames[0].values[1]).toBe(2);
   });
 
+  it("treats a newline inside a printable JustFloat payload as frame data", () => {
+    const payload = [0x41, 0x42, 0x43, 0x0a, 0x00, 0x00, 0x80, 0x7f];
+    const expected = new DataView(new Uint8Array(payload.slice(0, 4)).buffer).getFloat32(0, true);
+    const frames = extractPlotFrames(payload, "auto");
+    expect(frames).toHaveLength(1);
+    expect(frames[0].channels).toEqual(["CH1"]);
+    expect(frames[0].values[0]).toBe(expected);
+
+    const decoder = new PlotStreamDecoder("auto");
+    const decoded = decoder.append({ id: 1, time: "t1", tx: false, bytes: payload });
+    expect(decoded).toHaveLength(1);
+    expect(decoded[0].time).toBe("t1");
+    expect(decoded[0].values[0]).toBe(expected);
+  });
+
+  it("waits instead of guessing channels for ambiguous leading zero padding", () => {
+    expect(extractPlotFrames([0, 0, 0, 0, 0, ...justFloatBytes([1])], "auto")).toEqual([]);
+    expect(extractPlotFrames([0, 0, 0, 0, 0, 0, 0, 0, ...justFloatBytes([1])], "auto")).toEqual(
+      []
+    );
+
+    const decoder = new PlotStreamDecoder("auto");
+    expect(
+      decoder.append({
+        id: 1,
+        time: "t1",
+        tx: false,
+        bytes: [0, 0, 0, 0, 0, ...justFloatBytes([1])],
+      })
+    ).toEqual([]);
+    expect(
+      decoder.append({ id: 2, time: "t2", tx: false, bytes: justFloatBytes([2]) })
+    ).toEqual([
+      { channels: ["CH1"], values: [1], time: "t1" },
+      { channels: ["CH1"], values: [2], time: "t2" },
+    ]);
+  });
+
+
   it("resynchronizes after a non-printable byte before JustFloat", () => {
     const payload = [0x00, ...justFloatBytes([1])];
     expect(extractPlotFrames(payload, "auto")).toEqual([

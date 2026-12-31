@@ -2,7 +2,8 @@ import { RE2JS, type Matcher } from "re2js";
 
 const MAX_REGEX_LENGTH = 4096;
 const MAX_REGEX_PROGRAM_SIZE = 20_000;
-const MAX_REGEX_REPEAT = 256;
+const MAX_REGEX_REPEAT = 128;
+const MAX_REGEX_REPEAT_BUDGET = 128;
 const MAX_MATCHES_PER_SCAN = 512;
 
 export type SafeRegex = RE2JS;
@@ -111,7 +112,8 @@ export function quoteSafeRegex(literal: string): string {
 
 function isSupportedRegexSubset(pattern: string): boolean {
   const chars = Array.from(pattern);
-  let inClass = false;
+  let classDepth = 0;
+  let repeatBudget = 0;
 
   for (let i = 0; i < chars.length; i++) {
     const char = chars[i];
@@ -130,21 +132,22 @@ function isSupportedRegexSubset(pattern: string): boolean {
       continue;
     }
 
-    if (inClass) {
+    if (classDepth > 0) {
       const next = chars[i + 1];
       if ((char === "&" && next === "&") || (char === "-" && next === "-") || (char === "~" && next === "~")) {
         return false;
       }
     }
-    if (char === "[" && !inClass) {
-      inClass = true;
+    if (char === "[") {
+      classDepth += 1;
+      if (classDepth > 1) return false;
       continue;
     }
-    if (char === "]" && inClass) {
-      inClass = false;
+    if (char === "]" && classDepth > 0) {
+      classDepth -= 1;
       continue;
     }
-    if (!inClass && char === "{") {
+    if (classDepth === 0 && char === "{") {
       let cursor = i + 1;
       const minStart = cursor;
       while (cursor < chars.length && /[0-9]/.test(chars[cursor])) cursor += 1;
@@ -160,12 +163,16 @@ function isSupportedRegexSubset(pattern: string): boolean {
             hasMax = true;
           }
         }
-        if (chars[cursor] === "}" && (min > MAX_REGEX_REPEAT || (hasMax && max > MAX_REGEX_REPEAT))) {
-          return false;
+        if (chars[cursor] === "}") {
+          if (min > MAX_REGEX_REPEAT || (hasMax && max > MAX_REGEX_REPEAT)) {
+            return false;
+          }
+          repeatBudget += hasMax ? max : min;
+          if (repeatBudget > MAX_REGEX_REPEAT_BUDGET) return false;
         }
       }
     }
-    if (!inClass && char === "(" && chars[i + 1] === "?") {
+    if (classDepth === 0 && char === "(" && chars[i + 1] === "?") {
       const flag = chars[i + 2];
       if (flag && "imsUx-".includes(flag)) return false;
     }

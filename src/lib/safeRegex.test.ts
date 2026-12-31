@@ -32,8 +32,13 @@ describe("linear-time user regex", () => {
     expect(compileSafeRegex("[a&&b]")).toBeNull();
     expect(compileSafeRegex("[a--b]")).toBeNull();
     expect(compileSafeRegex("a{1000}")).toBeNull();
-    expect(compileSafeRegex("a{257,}")).toBeNull();
-    expect(compileSafeRegex("a{256}")).not.toBeNull();
+    expect(compileSafeRegex("a{129,}")).toBeNull();
+    expect(compileSafeRegex("(a){256}")).toBeNull();
+    expect(compileSafeRegex("a{1,256}b{1,256}")).toBeNull();
+    expect(compileSafeRegex("a{1,128}b{1,128}")).toBeNull();
+    expect(compileSafeRegex("a{128}")).not.toBeNull();
+    expect(compileSafeRegex("(a){128}")).not.toBeNull();
+    expect(compileSafeRegex("[[a]&&[b]]")).toBeNull();
   });
 
   it("rejects regex syntax that differs from the backend subset", () => {

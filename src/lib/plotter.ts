@@ -169,10 +169,18 @@ function findAutoJustFloatFrames(
   }
 
   // A printable prefix can also be part of a real float payload. Prefer a
-  // validated frame at offset 0 before stripping anything.
+  // validated frame at offset 0 before stripping anything. An all-zero first
+  // float is ambiguous with leading padding, so resolve it with later frames.
   const direct = parseJustFloatFramesFrom(bytes, 0);
+  const startsWithZeroFloat =
+    bytes.length >= 4 && bytes.slice(0, 4).every((byte) => byte === 0);
   if (direct.length > 0 && direct[0].start === 0) {
-    return { frames: direct, start: 0 };
+    const directIsConsistent =
+      direct.length >= 2 &&
+      direct.every((frame) => frame.values.length === direct[0].values.length);
+    if (!startsWithZeroFloat || directIsConsistent) {
+      return { frames: direct, start: 0 };
+    }
   }
 
   const printablePrefix = printablePrefixLength(bytes);
@@ -183,15 +191,32 @@ function findAutoJustFloatFrames(
     }
   }
 
-  // Resynchronize after a short non-printable prefix, such as a stray NUL.
+  // Resynchronize only when the frame boundary is unambiguous. A single
+  // candidate is safe; multiple candidates require consecutive frames with a
+  // consistent channel count. Otherwise wait for more data instead of
+  // inventing channels from leading noise.
   for (let tail = 4; tail <= bytes.length - 4; tail++) {
     if (!isJustFloatTail(bytes, tail)) continue;
-    let start = tail - 4 * Math.floor((tail - 1) / 4);
-    for (; start <= tail - 4; start += 4) {
+    for (let start = tail - 4; start >= 0; start -= 4) {
       const frames = parseJustFloatFramesFrom(bytes, start);
-      if (frames.length > 0 && frames[0].start === start) {
-        return { frames, start };
+      if (
+        frames.length === 0 ||
+        frames[0].start !== start ||
+        frames[0].channels.length !== 1
+      ) {
+        continue;
       }
+      const consistent =
+        frames.length >= 2 &&
+        frames.every((frame) => frame.channels.length === 1);
+      if (consistent) return { frames, start };
+      for (let earlier = start - 4; earlier >= 0; earlier -= 4) {
+        const competing = parseJustFloatFramesFrom(bytes, earlier);
+        if (competing.length > 0 && competing[0].start === earlier) {
+          return null;
+        }
+      }
+      return { frames, start };
     }
   }
   return null;
@@ -380,6 +405,15 @@ export class PlotStreamDecoder {
     this.autoSegments.push({ bytes: [...packet.bytes], time: packet.time });
 
     while (this.autoBuffer.length > 0) {
+      const detected = findAutoJustFloatFrames(this.autoBuffer);
+      if (detected) {
+        if (detected.start > 0) this.dropAutoPrefix(detected.start);
+        this.mode = "justfloat";
+        return this.takeAutoSegments().flatMap((segment) =>
+          this.appendBinary(segment.time, segment.bytes)
+        );
+      }
+
       const lastNewline = this.autoBuffer.lastIndexOf(0x0a);
       if (lastNewline >= 0) {
         const completeBytes = this.autoBuffer.slice(0, lastNewline + 1);
@@ -403,15 +437,6 @@ export class PlotStreamDecoder {
           this.dropAutoPrefix(completeBytes.length);
           continue;
         }
-      }
-
-      const detected = findAutoJustFloatFrames(this.autoBuffer);
-      if (detected) {
-        if (detected.start > 0) this.dropAutoPrefix(detected.start);
-        this.mode = "justfloat";
-        return this.takeAutoSegments().flatMap((segment) =>
-          this.appendBinary(segment.time, segment.bytes)
-        );
       }
 
       let decoded = "";

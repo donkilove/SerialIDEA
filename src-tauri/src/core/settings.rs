@@ -15,7 +15,8 @@ const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONFIG_ITEMS: usize = 512;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_PATTERN_CHARS: usize = 4096;
-const MAX_REGEX_REPEAT: usize = 256;
+const MAX_REGEX_REPEAT: usize = 128;
+const MAX_REGEX_REPEAT_BUDGET: usize = 128;
 const MAX_ID_BYTES: usize = 128;
 const MAX_NAME_CHARS: usize = 256;
 const MAX_PRESET_BYTES: usize = 64 * 1024;
@@ -67,7 +68,7 @@ static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 enum IniInspection {
     Complete(Settings),
-    LegacyPartial(Settings),
+    LegacyPartial(Settings, usize),
     Invalid,
 }
 
@@ -251,17 +252,19 @@ impl WorkbenchLayout {
 
 impl Settings {
     pub fn load() -> Self {
-        let mut legacy = None;
+        let mut legacy: Option<(usize, Settings)> = None;
         for contents in read_config_contents("settings.ini") {
             match inspect_settings_ini(&contents) {
                 IniInspection::Complete(settings) => return settings,
-                IniInspection::LegacyPartial(settings) => {
-                    legacy.get_or_insert(settings);
+                IniInspection::LegacyPartial(settings, score) => {
+                    if legacy.as_ref().is_none_or(|(best, _)| score > *best) {
+                        legacy = Some((score, settings));
+                    }
                 }
                 IniInspection::Invalid => {}
             }
         }
-        legacy.unwrap_or_default()
+        legacy.map(|(_, settings)| settings).unwrap_or_default()
     }
 
     fn parse_ini(contents: &str) -> (Self, usize) {
@@ -284,9 +287,11 @@ impl Settings {
                 continue;
             }
             match key {
-                "port" if !value.is_empty() && value != "模拟回环" => {
-                    settings.port = single_line(value);
-                    recognized += 1;
+                "port" => {
+                    settings.port = normalize_port(value);
+                    if !settings.port.is_empty() {
+                        recognized += 1;
+                    }
                 }
                 "baud" if value.parse::<u32>().is_ok_and(|n| n > 0) => {
                     settings.baud = value.into();
@@ -400,7 +405,7 @@ impl Settings {
 
     pub fn normalized(mut self) -> Self {
         let defaults = Self::default();
-        self.port = truncate_string(single_line(&self.port), MAX_NAME_CHARS);
+        self.port = truncate_string(normalize_port(&self.port), MAX_NAME_CHARS);
         if !self.baud.parse::<u32>().is_ok_and(|baud| baud > 0) {
             self.baud = defaults.baud;
         }
@@ -982,6 +987,7 @@ fn valid_match_mode(mode: &str) -> bool {
 fn supported_regex_subset(pattern: &str) -> bool {
     let chars: Vec<char> = pattern.chars().collect();
     let mut in_class = false;
+    let mut repeat_budget = 0usize;
     let mut index = 0usize;
 
     while index < chars.len() {
@@ -1008,7 +1014,10 @@ fn supported_regex_subset(pattern: &str) -> bool {
         {
             return false;
         }
-        if ch == '[' && !in_class {
+        if ch == '[' {
+            if in_class {
+                return false;
+            }
             in_class = true;
             index += 1;
             continue;
@@ -1053,10 +1062,14 @@ fn supported_regex_subset(pattern: &str) -> bool {
                         has_max = true;
                     }
                 }
-                if chars.get(cursor) == Some(&'}')
-                    && (min > MAX_REGEX_REPEAT || (has_max && max > MAX_REGEX_REPEAT))
-                {
-                    return false;
+                if chars.get(cursor) == Some(&'}') {
+                    if min > MAX_REGEX_REPEAT || (has_max && max > MAX_REGEX_REPEAT) {
+                        return false;
+                    }
+                    repeat_budget = repeat_budget.saturating_add(if has_max { max } else { min });
+                    if repeat_budget > MAX_REGEX_REPEAT_BUDGET {
+                        return false;
+                    }
                 }
             }
         }
@@ -1157,7 +1170,7 @@ fn inspect_settings_ini(contents: &str) -> IniInspection {
     let (settings, _) = Settings::parse_ini(contents);
     let mut seen = HashSet::new();
     let mut recognized_required = HashSet::new();
-    let mut recognized_any = false;
+    let mut recognized_any = 0usize;
     let mut version_seen = false;
 
     for line in contents.lines() {
@@ -1176,17 +1189,17 @@ fn inspect_settings_ini(contents: &str) -> IniInspection {
                 return IniInspection::Invalid;
             }
             version_seen = true;
-            recognized_any = true;
+            recognized_any += 1;
             continue;
         }
         if group == "port" {
-            recognized_any = true;
+            recognized_any += usize::from(recognized == 1);
             continue;
         }
         if recognized != 1 {
             return IniInspection::Invalid;
         }
-        recognized_any = true;
+        recognized_any += 1;
         if SETTINGS_REQUIRED_INI_KEYS.contains(&group.as_str()) {
             recognized_required.insert(group);
         }
@@ -1200,8 +1213,8 @@ fn inspect_settings_ini(contents: &str) -> IniInspection {
         .all(|key| recognized_required.contains(*key))
     {
         IniInspection::Complete(settings)
-    } else if !version_seen && recognized_any {
-        IniInspection::LegacyPartial(settings)
+    } else if !version_seen && recognized_any > 0 {
+        IniInspection::LegacyPartial(settings, recognized_any)
     } else {
         IniInspection::Invalid
     }
@@ -1243,6 +1256,15 @@ fn render_ini(settings: &Settings, include_version: bool) -> String {
         contents.push_str(&format!("schema_version={SETTINGS_FORMAT_VERSION}\n"));
     }
     contents
+}
+
+fn normalize_port(value: &str) -> String {
+    let value = single_line(value);
+    if value == "模拟回环" {
+        String::new()
+    } else {
+        value
+    }
 }
 
 fn single_line(value: &str) -> String {
@@ -1702,7 +1724,7 @@ mod tests {
         let canonical = render_ini(&Settings::default(), true);
         assert!(matches!(
             inspect_settings_ini("baud=115200\n"),
-            IniInspection::LegacyPartial(_)
+            IniInspection::LegacyPartial(..)
         ));
         assert!(matches!(
             inspect_settings_ini(&canonical.replace("schema_version=1", "schema_version=2")),
@@ -1718,6 +1740,39 @@ mod tests {
             inspect_settings_ini(&duplicate_preset),
             IniInspection::Invalid
         ));
+    }
+
+    #[test]
+    fn loopback_port_is_normalized_consistently_and_empty_port_is_not_a_field() {
+        let loopback = Settings {
+            port: "模拟回环".into(),
+            ..Settings::default()
+        };
+        let normalized = loopback.clone().normalized();
+        assert_eq!(normalized.port, "");
+        assert!(ensure_unchanged("设置", &loopback, &normalized).is_err());
+        assert!(settings_ini_is_complete(&render_ini(&loopback, true)));
+        assert!(matches!(
+            inspect_settings_ini("port=\n"),
+            IniInspection::Invalid
+        ));
+
+        let candidates = [
+            inspect_settings_ini("port=\n"),
+            inspect_settings_ini("baud=9600\n"),
+            inspect_settings_ini("baud=9600\nport=COM7\n"),
+        ];
+        let best = candidates
+            .into_iter()
+            .filter_map(|inspection| match inspection {
+                IniInspection::LegacyPartial(settings, score) => Some((score, settings)),
+                _ => None,
+            })
+            .max_by_key(|(score, _)| *score)
+            .map(|(_, settings)| settings)
+            .unwrap();
+        assert_eq!(best.baud, "9600");
+        assert_eq!(best.port, "COM7");
     }
 
     #[test]
@@ -1987,10 +2042,15 @@ mod tests {
         assert!(!valid_regex(r"\p{L}"));
         assert!(!valid_regex("[a&&b]"));
         assert!(!valid_regex("a{1000}"));
+        assert!(!valid_regex("(a){256}"));
+        assert!(!valid_regex("a{1,256}b{1,256}"));
+        assert!(!valid_regex("a{1,128}b{1,128}"));
+        assert!(!valid_regex("[[a]&&[b]]"));
         assert!(!valid_regex(&"中".repeat(1366)));
         assert!(!valid_regex("("));
         assert!(valid_regex(r"\bOK\b"));
-        assert!(valid_regex("a{256}"));
+        assert!(valid_regex("a{128}"));
+        assert!(valid_regex("(a){128}"));
 
         let highlights = sanitize_highlights(vec![HighlightRule {
             id: "bad-regex".into(),
