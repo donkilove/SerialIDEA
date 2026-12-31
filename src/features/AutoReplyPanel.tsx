@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Bot, Minus, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { validateMatchPattern } from "../lib/autoReply";
+import { previewPayload } from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { ChecksumMode, DataMode, MatchMode } from "../types/serial";
 
@@ -55,32 +56,42 @@ export function AutoReplyPanel() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const handleSave = async () => {
-    const err = validateMatchPattern(matchMode, matchPattern);
+    const trimmedPattern = matchPattern.trim();
+    const err = validateMatchPattern(matchMode, trimmedPattern);
     if (err) {
       setFormError(err);
       return;
     }
-    if (!replyPayload.trim()) {
+    const trimmedReply = replyPayload.trim();
+    if (!trimmedReply) {
       setFormError("请输入自动回复内容");
       return;
     }
+    try {
+      await previewPayload(trimmedReply, replyMode, replyChecksum, replyEnding);
+    } catch (encodeErr) {
+      setFormError(`回复内容无效：${String(encodeErr)}`);
+      return;
+    }
     const parsedDelay = Math.max(0, Math.min(10000, Number.parseInt(delayMs, 10) || 0));
-    await addAutoReplyRule({
-      name: name.trim() || `${MATCH_LABEL[matchMode]}: ${matchPattern.trim().slice(0, 14)}`,
+    const saved = await addAutoReplyRule({
+      name: name.trim() || `${MATCH_LABEL[matchMode]}: ${trimmedPattern.slice(0, 14)}`,
       enabled: true,
       matchMode,
-      matchPattern: matchPattern.trim(),
-      replyPayload: replyPayload.trim(),
+      matchPattern: trimmedPattern,
+      replyPayload: trimmedReply,
       replyMode,
       replyChecksum,
       replyEnding,
       delayMs: parsedDelay,
     });
-    setName("");
-    setMatchPattern("");
-    setReplyPayload("");
-    setFormError(null);
-    setAdding(false);
+    if (saved) {
+      setName("");
+      setMatchPattern("");
+      setReplyPayload("");
+      setFormError(null);
+      setAdding(false);
+    }
   };
 
   return (

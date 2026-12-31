@@ -100,6 +100,18 @@ export function updateFilteredPackets(
   }
 ): PacketFilterCache {
   const query = options.searchQuery.trim().toLowerCase();
+  if (options.direction === "all" && !query) {
+    const latestId = packets.length > 0 ? packets[packets.length - 1].id : 0;
+    if (previous && previous.key === options.key && previous.rows === packets) {
+      return previous;
+    }
+    return {
+      key: options.key,
+      rows: packets,
+      processedThroughId: latestId,
+    };
+  }
+
   if (!previous || previous.key !== options.key) {
     return {
       key: options.key,

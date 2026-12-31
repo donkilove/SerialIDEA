@@ -74,6 +74,26 @@ function nextConnectionGeneration(): number {
   return connectionGenerationSeq;
 }
 
+function normalizeOptionalHexField(value: string): string | null {
+  const digits = value.replace(/\s+/g, "").toUpperCase();
+  if (digits.length === 0) return "";
+  if (digits.length % 2 !== 0 || !/^[0-9A-F]+$/.test(digits)) return null;
+  const pairs: string[] = [];
+  for (let i = 0; i < digits.length; i += 2) {
+    pairs.push(digits.slice(i, i + 2));
+  }
+  return pairs.join(" ");
+}
+
+function normalizeSettingsPort(value: string): string {
+  const clean = value.replace(/[\r\n]/g, "");
+  return clean === "模拟回环" ? "" : clean;
+}
+
+function isValidBaudString(value: string): boolean {
+  return /^[1-9]\d*$/.test(value) && Number(value) <= 0xffffffff;
+}
+
 function createSession(
   settings: Settings,
   ports: PortInfo[],
@@ -369,28 +389,28 @@ export interface WorkbenchStore {
   toggleCapture: (sessionId: string) => Promise<void>;
 
   // Quick slots (8 legacy-compatible presets) & Command Library
-  saveQuickSlot: (sessionId: string, slot: number) => Promise<void>;
+  saveQuickSlot: (sessionId: string, slot: number) => Promise<boolean>;
   loadQuickSlot: (sessionId: string, slot: number, sendNow?: boolean) => Promise<void>;
-  addCommandPreset: (preset: Omit<CommandPreset, "id">) => Promise<void>;
-  deleteCommandPreset: (id: string) => Promise<void>;
+  addCommandPreset: (preset: Omit<CommandPreset, "id">) => Promise<boolean>;
+  deleteCommandPreset: (id: string) => Promise<boolean>;
   applyCommandPreset: (sessionId: string, preset: CommandPreset, sendNow: boolean) => Promise<void>;
 
   // Terminal keyword highlight rules
   setHighlightEnabled: (enabled: boolean) => void;
-  addHighlightRule: (rule: Omit<HighlightRule, "id">) => Promise<void>;
-  toggleHighlightRule: (id: string) => Promise<void>;
-  deleteHighlightRule: (id: string) => Promise<void>;
-  resetHighlightRules: () => Promise<void>;
+  addHighlightRule: (rule: Omit<HighlightRule, "id">) => Promise<boolean>;
+  toggleHighlightRule: (id: string) => Promise<boolean>;
+  deleteHighlightRule: (id: string) => Promise<boolean>;
+  resetHighlightRules: () => Promise<boolean>;
 
   // Auto-reply engine
   setSessionAutoReply: (sessionId: string, enabled: boolean) => void;
-  addAutoReplyRule: (rule: Omit<AutoReplyRule, "id">) => Promise<void>;
-  toggleAutoReplyRule: (id: string) => Promise<void>;
-  deleteAutoReplyRule: (id: string) => Promise<void>;
+  addAutoReplyRule: (rule: Omit<AutoReplyRule, "id">) => Promise<boolean>;
+  toggleAutoReplyRule: (id: string) => Promise<boolean>;
+  deleteAutoReplyRule: (id: string) => Promise<boolean>;
   resetAutoReplyHits: (sessionId: string) => void;
 
   // Command sequences / test runner
-  saveSequencesList: (sequences: CommandSequence[]) => Promise<void>;
+  saveSequencesList: (sequences: CommandSequence[]) => Promise<boolean>;
   runSequence: (sessionId: string, sequenceId: string) => Promise<void>;
   stopSequence: (sessionId: string) => void;
 
@@ -424,10 +444,13 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
   };
   const persistFromSession = (session: SessionState) => {
     const prev = get().settings;
+    const nextPort = normalizeSettingsPort(session.port) || normalizeSettingsPort(prev.port);
+    const nextHeader = normalizeOptionalHexField(session.frameHeader);
+    const nextFooter = normalizeOptionalHexField(session.frameFooter);
     const next: Settings = {
       ...prev,
-      port: session.port || prev.port,
-      baud: session.baud,
+      port: nextPort,
+      baud: isValidBaudString(session.baud) ? session.baud : prev.baud,
       bits: session.bits,
       stop: session.stop,
       parity: session.parity,
@@ -440,15 +463,16 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       follow: session.follow,
       show_time: session.showTime,
       auto_reconnect: session.autoReconnect,
-      interval_ms: session.intervalMs,
+      interval_ms: Math.max(1, Math.min(3_600_000, Math.round(session.intervalMs || prev.interval_ms))),
       frame_mode: session.frameMode,
-      frame_timeout_ms: session.frameTimeoutMs,
-      frame_header: session.frameHeader,
-      frame_footer: session.frameFooter,
+      frame_timeout_ms: Math.max(0, Math.min(5000, Math.round(session.frameTimeoutMs))),
+      frame_header: nextHeader !== null ? nextHeader : prev.frame_header,
+      frame_footer: nextFooter !== null ? nextFooter : prev.frame_footer,
       escape_text: session.escapeText,
     };
     set({ settings: next });
     void ipc.saveSettings(next).catch((err) => {
+      if (get().settings === next) set({ settings: prev });
       get().showToast(String(err), "error");
     });
   };
@@ -680,6 +704,10 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       abortSequence(sessionId);
       resetSessionRxState(sessionId);
       rateSnapshots.delete(sessionId);
+      sessionClearEpochs.delete(sessionId);
+      clearingSessionCounts.delete(sessionId);
+      queuedBatches.delete(sessionId);
+      clearSessionChains.delete(sessionId);
       manualDisconnects.add(sessionId);
       reconnectingInFlight.delete(sessionId);
       await ipc.closeSessionBackend(sessionId).catch(() => {});
@@ -1151,6 +1179,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       const path = await ipc.pickOpenFile("选择要发送的文件");
       if (!path) return;
       stopAutoSendTimer(sessionId);
+      resetSessionRxState(sessionId);
       get().updateSession(sessionId, {
         fileSending: true,
         autoSend: false,
@@ -1203,20 +1232,26 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
     saveQuickSlot: async (sessionId, slot) => {
       const session = get().sessions.find((s) => s.id === sessionId);
-      if (!session) return;
+      if (!session) return false;
       if (!session.input) {
         get().updateSession(sessionId, { error: "发送内容为空，无法保存预设" });
-        return;
+        return false;
       }
-      const presets = [...get().settings.presets];
+      const prevSettings = get().settings;
+      const presets = [...prevSettings.presets];
       while (presets.length < 8) presets.push("");
       presets[slot] = session.input;
-      const nextSettings = { ...get().settings, presets };
+      const nextSettings = { ...prevSettings, presets };
       set({ settings: nextSettings });
-      await ipc.saveSettings(nextSettings).catch((err) => {
+      try {
+        await ipc.saveSettings(nextSettings);
+        get().showToast(`已保存到槽位 #${slot + 1}`, "success");
+        return true;
+      } catch (err) {
+        if (get().settings === nextSettings) set({ settings: prevSettings });
         get().showToast(String(err), "error");
-      });
-      get().showToast(`已保存到槽位 #${slot + 1}`, "success");
+        return false;
+      }
     },
 
     loadQuickSlot: async (sessionId, slot, sendNow = false) => {
@@ -1247,23 +1282,35 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     addCommandPreset: async (preset) => {
+      const prev = get().commands;
       const next: CommandPreset = {
         ...preset,
         id: `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       };
-      const commands = [...get().commands, next];
+      const commands = [...prev, next];
       set({ commands });
-      await ipc.saveCommands(commands).catch((err) => {
+      try {
+        await ipc.saveCommands(commands);
+        return true;
+      } catch (err) {
+        if (get().commands === commands) set({ commands: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     deleteCommandPreset: async (id) => {
-      const commands = get().commands.filter((c) => c.id !== id);
+      const prev = get().commands;
+      const commands = prev.filter((c) => c.id !== id);
       set({ commands });
-      await ipc.saveCommands(commands).catch((err) => {
+      try {
+        await ipc.saveCommands(commands);
+        return true;
+      } catch (err) {
+        if (get().commands === commands) set({ commands: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     applyCommandPreset: async (sessionId, preset, sendNow) => {
@@ -1288,78 +1335,125 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     setHighlightEnabled: (enabled) => set({ highlightEnabled: enabled }),
 
     addHighlightRule: async (rule) => {
+      const prev = get().highlightRules;
       const next: HighlightRule = {
         ...rule,
         id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       };
-      const highlightRules = [...get().highlightRules, next];
+      const highlightRules = [...prev, next];
       set({ highlightRules });
-      await ipc.saveHighlights(highlightRules).catch((err) => {
+      try {
+        await ipc.saveHighlights(highlightRules);
+        return true;
+      } catch (err) {
+        if (get().highlightRules === highlightRules) set({ highlightRules: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     toggleHighlightRule: async (id) => {
-      const highlightRules = get().highlightRules.map((r) =>
+      const prev = get().highlightRules;
+      const highlightRules = prev.map((r) =>
         r.id === id ? { ...r, enabled: !r.enabled } : r
       );
       set({ highlightRules });
-      await ipc.saveHighlights(highlightRules).catch((err) => {
+      try {
+        await ipc.saveHighlights(highlightRules);
+        return true;
+      } catch (err) {
+        if (get().highlightRules === highlightRules) set({ highlightRules: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     deleteHighlightRule: async (id) => {
-      const highlightRules = get().highlightRules.filter((r) => r.id !== id);
+      const prev = get().highlightRules;
+      const highlightRules = prev.filter((r) => r.id !== id);
       set({ highlightRules });
-      await ipc.saveHighlights(highlightRules).catch((err) => {
+      try {
+        await ipc.saveHighlights(highlightRules);
+        return true;
+      } catch (err) {
+        if (get().highlightRules === highlightRules) set({ highlightRules: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     resetHighlightRules: async () => {
+      const prev = get().highlightRules;
       const highlightRules = DEFAULT_HIGHLIGHT_RULES.map((r) => ({ ...r }));
       set({ highlightRules, highlightEnabled: true });
-      await ipc.saveHighlights(highlightRules).catch((err) => {
+      try {
+        await ipc.saveHighlights(highlightRules);
+        return true;
+      } catch (err) {
+        if (get().highlightRules === highlightRules) set({ highlightRules: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     setSessionAutoReply: (sessionId, enabled) => {
-      if (!enabled) clearAutoReplyTimers(sessionId);
+      if (!enabled) {
+        clearAutoReplyTimers(sessionId);
+        if ((rxListeners.get(sessionId)?.size ?? 0) === 0) {
+          resetSessionRxState(sessionId);
+        }
+      }
       get().updateSession(sessionId, { autoReplyEnabled: enabled });
     },
 
     addAutoReplyRule: async (rule) => {
+      const prev = get().autoReplyRules;
       const next: AutoReplyRule = {
         ...rule,
         id: `ar-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       };
-      const autoReplyRules = [...get().autoReplyRules, next];
+      const autoReplyRules = [...prev, next];
       set({ autoReplyRules });
-      await ipc.saveAutoReplies(autoReplyRules).catch((err) => {
+      try {
+        await ipc.saveAutoReplies(autoReplyRules);
+        return true;
+      } catch (err) {
+        if (get().autoReplyRules === autoReplyRules) set({ autoReplyRules: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     toggleAutoReplyRule: async (id) => {
-      resetAutoReplyRuleMatchers(id);
-      const autoReplyRules = get().autoReplyRules.map((r) =>
+      const prev = get().autoReplyRules;
+      const autoReplyRules = prev.map((r) =>
         r.id === id ? { ...r, enabled: !r.enabled } : r
       );
       set({ autoReplyRules });
-      await ipc.saveAutoReplies(autoReplyRules).catch((err) => {
+      try {
+        await ipc.saveAutoReplies(autoReplyRules);
+        resetAutoReplyRuleMatchers(id);
+        return true;
+      } catch (err) {
+        if (get().autoReplyRules === autoReplyRules) set({ autoReplyRules: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     deleteAutoReplyRule: async (id) => {
-      resetAutoReplyRuleMatchers(id);
-      const autoReplyRules = get().autoReplyRules.filter((r) => r.id !== id);
+      const prev = get().autoReplyRules;
+      const autoReplyRules = prev.filter((r) => r.id !== id);
       set({ autoReplyRules });
-      await ipc.saveAutoReplies(autoReplyRules).catch((err) => {
+      try {
+        await ipc.saveAutoReplies(autoReplyRules);
+        resetAutoReplyRuleMatchers(id);
+        return true;
+      } catch (err) {
+        if (get().autoReplyRules === autoReplyRules) set({ autoReplyRules: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     resetAutoReplyHits: (sessionId) => {
@@ -1367,10 +1461,16 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     saveSequencesList: async (sequences) => {
+      const prev = get().sequences;
       set({ sequences });
-      await ipc.saveSequences(sequences).catch((err) => {
+      try {
+        await ipc.saveSequences(sequences);
+        return true;
+      } catch (err) {
+        if (get().sequences === sequences) set({ sequences: prev });
         get().showToast(String(err), "error");
-      });
+        return false;
+      }
     },
 
     stopSequence: (sessionId) => {
@@ -1612,6 +1712,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
       let reconnectedPort: string | null = null;
       let resetRxStream = false;
+      let fileTransferFinished = false;
       const terminatesConnection = batchTerminatesConnection(batch.events);
       const listeners = rxListeners.get(batch.session_id);
       const shouldInspectRx =
@@ -1694,6 +1795,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                 next.fileProgress = { sent: ev.sent, total: ev.total };
                 break;
               case "fileFinished":
+                fileTransferFinished = true;
                 next.fileSending = false;
                 next.fileProgress = null;
                 if (ev.cancelled) {
@@ -1783,16 +1885,36 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
         const rules = get().autoReplyRules.filter((rule) => rule.enabled);
         const now = performance.now();
 
-        for (const { pkt, encoding, autoReply } of rxReceived) {
-          const stream = getSessionRxStream(batch.session_id, batch.generation, encoding);
-          const matchers = autoReply
+        // Coalesce contiguous packets with identical encoding/autoReply flags so
+        // stream decoding and regex scanning run once per batch instead of per packet.
+        const groups: {
+          encoding: TextEncoding;
+          autoReply: boolean;
+          chunks: number[][];
+        }[] = [];
+        for (const item of rxReceived) {
+          const prev = groups[groups.length - 1];
+          if (prev && prev.encoding === item.encoding && prev.autoReply === item.autoReply) {
+            prev.chunks.push(item.pkt.bytes);
+          } else {
+            groups.push({
+              encoding: item.encoding,
+              autoReply: item.autoReply,
+              chunks: [item.pkt.bytes],
+            });
+          }
+        }
+
+        for (const group of groups) {
+          const stream = getSessionRxStream(batch.session_id, batch.generation, group.encoding);
+          const matchers = group.autoReply
             ? rules.flatMap((rule) => {
                 const matcher = getAutoReplyMatcher(batch.session_id, stream, rule);
                 return matcher ? [{ rule, matcher }] : [];
               })
             : [];
 
-          stream.append(pkt.bytes);
+          stream.appendMany(group.chunks);
 
           // Notify active sequence step listeners with the reassembled stream.
           if (listeners && listeners.size > 0) {
@@ -1861,6 +1983,10 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
             }
           }
         }
+      }
+
+      if (fileTransferFinished && !terminatesConnection) {
+        resetSessionRxState(batch.session_id);
       }
     },
   };

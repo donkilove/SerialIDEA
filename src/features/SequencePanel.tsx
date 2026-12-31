@@ -12,6 +12,8 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { validateMatchPattern } from "../lib/autoReply";
+import { previewPayload } from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type {
   ChecksumMode,
@@ -50,6 +52,7 @@ export function SequencePanel() {
   const [stepExpectMode, setStepExpectMode] = useState<MatchMode>("text");
   const [stepExpectPattern, setStepExpectPattern] = useState("");
   const [stepTimeout, setStepTimeout] = useState<string>("1000");
+  const [stepError, setStepError] = useState<string | null>(null);
 
   useEffect(() => {
     if (sequences.length > 0 && !sequences.some((q) => q.id === selectedSeqId)) {
@@ -60,11 +63,11 @@ export function SequencePanel() {
   const currentSeq = sequences.find((q) => q.id === selectedSeqId) ?? sequences[0] ?? null;
 
   const updateCurrentSeq = (patch: Partial<CommandSequence>) => {
-    if (!currentSeq) return;
+    if (!currentSeq) return Promise.resolve(false);
     const next = sequences.map((q) =>
       q.id === currentSeq.id ? { ...q, ...patch } : q
     );
-    void saveSequencesList(next);
+    return saveSequencesList(next);
   };
 
   const handleCreateSequence = () => {
@@ -87,26 +90,45 @@ export function SequencePanel() {
     setSelectedSeqId(remaining[0]?.id ?? "");
   };
 
-  const handleAddStep = () => {
-    if (!currentSeq || !stepPayload.trim()) return;
+  const handleAddStep = async () => {
+    if (!currentSeq) return;
+    const trimmedPayload = stepPayload.trim();
+    if (!trimmedPayload) return;
+    try {
+      await previewPayload(trimmedPayload, stepMode, stepChecksum, stepEnding);
+    } catch (err) {
+      setStepError(`发送内容无效：${String(err)}`);
+      return;
+    }
+    const trimmedExpect = stepExpectPattern.trim();
+    if (trimmedExpect.length > 0) {
+      const expectErr = validateMatchPattern(stepExpectMode, trimmedExpect);
+      if (expectErr) {
+        setStepError(`期望应答无效：${expectErr}`);
+        return;
+      }
+    }
     const step: SequenceStep = {
       id: `step-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       name: stepName.trim() || `步骤 ${currentSeq.steps.length + 1}`,
       enabled: true,
-      payload: stepPayload.trim(),
+      payload: trimmedPayload,
       mode: stepMode,
       checksum: stepChecksum,
       ending: stepEnding,
-      delayMs: Math.max(0, Number.parseInt(stepDelay, 10) || 0),
+      delayMs: Math.max(0, Math.min(3_600_000, Number.parseInt(stepDelay, 10) || 0)),
       expectMode: stepExpectMode,
-      expectPattern: stepExpectPattern.trim(),
-      timeoutMs: Math.max(50, Number.parseInt(stepTimeout, 10) || 1000),
+      expectPattern: trimmedExpect,
+      timeoutMs: Math.max(50, Math.min(3_600_000, Number.parseInt(stepTimeout, 10) || 1000)),
     };
-    updateCurrentSeq({ steps: [...currentSeq.steps, step] });
-    setStepName("");
-    setStepPayload("");
-    setStepExpectPattern("");
-    setAddingStep(false);
+    const saved = await updateCurrentSeq({ steps: [...currentSeq.steps, step] });
+    if (saved) {
+      setStepName("");
+      setStepPayload("");
+      setStepExpectPattern("");
+      setStepError(null);
+      setAddingStep(false);
+    }
   };
 
   const moveStep = (idx: number, dir: -1 | 1) => {
@@ -197,8 +219,11 @@ export function SequencePanel() {
                   disabled={session.sequenceRunning}
                   value={currentSeq.loops}
                   onChange={(e) =>
-                    updateCurrentSeq({
-                      loops: Math.max(0, Number.parseInt(e.target.value, 10) || 0),
+                    void updateCurrentSeq({
+                      loops: Math.max(
+                        0,
+                        Math.min(9999, Number.parseInt(e.target.value, 10) || 0)
+                      ),
                     })
                   }
                   title="循环次数（0 表示无限循环直到手动停止）"
@@ -292,7 +317,10 @@ export function SequencePanel() {
                 <input
                   type="text"
                   value={stepPayload}
-                  onChange={(e) => setStepPayload(e.target.value)}
+                  onChange={(e) => {
+                    setStepPayload(e.target.value);
+                    setStepError(null);
+                  }}
                   placeholder="发送内容"
                   className="flex-1 min-w-0 h-[27px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[#f0f2f6]"
                 />
@@ -341,7 +369,10 @@ export function SequencePanel() {
                 <input
                   type="text"
                   value={stepExpectPattern}
-                  onChange={(e) => setStepExpectPattern(e.target.value)}
+                  onChange={(e) => {
+                    setStepExpectPattern(e.target.value);
+                    setStepError(null);
+                  }}
                   placeholder="期望应答（留空则不校验）"
                   className="flex-1 min-w-0 h-[27px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[#f0f2f6]"
                 />
@@ -353,10 +384,14 @@ export function SequencePanel() {
                   className="w-[54px] h-[27px] px-1.5 rounded-[5px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[11.5px] text-right text-[#f0f2f6]"
                 />
               </div>
+              {stepError && <div className="text-[11.5px] text-[#ff9aa4]">{stepError}</div>}
               <div className="flex justify-end gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setAddingStep(false)}
+                  onClick={() => {
+                    setAddingStep(false);
+                    setStepError(null);
+                  }}
                   className="px-2.5 h-[25px] rounded-[5px] bg-[#2c2f37] text-[#c5cad4] cursor-pointer"
                 >
                   取消
@@ -364,7 +399,7 @@ export function SequencePanel() {
                 <button
                   type="button"
                   disabled={!stepPayload.trim()}
-                  onClick={handleAddStep}
+                  onClick={() => void handleAddStep()}
                   className="px-3 h-[25px] rounded-[5px] bg-[#4582f7] text-white font-medium disabled:opacity-40 cursor-pointer"
                 >
                   添加

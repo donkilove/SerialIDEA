@@ -6,7 +6,7 @@ use serialport::{
 use std::{
     io::{ErrorKind, Read, Write},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -109,6 +109,7 @@ pub struct LinkHandle {
     commands: Arc<Mutex<SyncSender<Command>>>,
     file_cancelled: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
+    exited: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl LinkHandle {
@@ -168,7 +169,17 @@ impl LinkHandle {
     }
 
     pub fn close(&self) {
+        self.file_cancelled.store(true, Ordering::Release);
         self.closed.store(true, Ordering::Release);
+    }
+
+    pub fn close_and_wait(&self, timeout: Duration) {
+        self.close();
+        let (lock, cvar) = &*self.exited;
+        let Ok(guard) = lock.lock() else {
+            return;
+        };
+        let _ = cvar.wait_timeout_while(guard, timeout, |done| !*done);
     }
 }
 
@@ -177,6 +188,7 @@ pub struct Link {
     commands: SyncSender<Command>,
     file_cancelled: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
+    exited: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Link {
@@ -188,11 +200,13 @@ impl Link {
         let commands = unsafe { std::ptr::read(&me.commands) };
         let file_cancelled = unsafe { std::ptr::read(&me.file_cancelled) };
         let closed = unsafe { std::ptr::read(&me.closed) };
+        let exited = unsafe { std::ptr::read(&me.exited) };
         (
             LinkHandle {
                 commands: Arc::new(Mutex::new(commands)),
                 file_cancelled,
                 closed,
+                exited,
             },
             events,
         )
@@ -217,6 +231,13 @@ impl Drop for Link {
     }
 }
 
+fn signal_exited(exited: &(Mutex<bool>, Condvar)) {
+    if let Ok(mut done) = exited.0.lock() {
+        *done = true;
+        exited.1.notify_all();
+    }
+}
+
 pub fn open(config: Config) -> Link {
     let (tx, events) = mpsc::sync_channel(512);
     let (commands, rx) = mpsc::sync_channel(32);
@@ -224,6 +245,8 @@ pub fn open(config: Config) -> Link {
     let cancel = file_cancelled.clone();
     let closed = Arc::new(AtomicBool::new(false));
     let stop = closed.clone();
+    let exited = Arc::new((Mutex::new(false), Condvar::new()));
+    let worker_exited = exited.clone();
     let mut output = Output {
         tx: tx.clone(),
         lost: 0,
@@ -233,6 +256,7 @@ pub fn open(config: Config) -> Link {
         .spawn(move || {
             let result = run(config, &rx, &stop, &cancel, &mut output);
             drop(rx);
+            signal_exited(&worker_exited);
             if let Err(message) = result {
                 if output.lost > 0 {
                     let _ = output.tx.send(Event::Lost(output.lost));
@@ -241,6 +265,7 @@ pub fn open(config: Config) -> Link {
             }
         });
     if let Err(err) = worker {
+        signal_exited(&exited);
         let _ = tx.send(Event::Error(format!("无法启动串口线程：{err}")));
     }
     Link {
@@ -248,6 +273,7 @@ pub fn open(config: Config) -> Link {
         commands,
         file_cancelled,
         closed,
+        exited,
     }
 }
 
@@ -458,54 +484,119 @@ fn format_write_timeout(
     }
 }
 
-fn send_file(
-    path: std::path::PathBuf,
-    port: &mut Box<dyn SerialPort>,
-    stop: &AtomicBool,
-    cancelled: &AtomicBool,
-    is_hardware_flow: bool,
-    out: &mut Output,
-) -> Result<bool, String> {
-    let mut file = std::fs::File::open(&path)
+struct ActiveFileTransfer {
+    file: std::fs::File,
+    total: u64,
+    sent: u64,
+    chunk_size: usize,
+    last_progress: Instant,
+}
+
+enum FileStep {
+    Continue,
+    Done {
+        cancelled: bool,
+        error: Option<String>,
+    },
+}
+
+fn file_chunk_size_for_baud(baud: u32) -> usize {
+    // Keep each chunk write well within WRITE_TIMEOUT (1500ms) even at low baud rates,
+    // while preserving 4096-byte chunks at 115200+ baud and letting RX reads interleave.
+    ((baud as usize) / 25).clamp(256, 4096)
+}
+
+fn open_file_transfer(path: std::path::PathBuf, baud: u32) -> Result<ActiveFileTransfer, String> {
+    let file = std::fs::File::open(&path)
         .map_err(|error| format!("无法读取文件 {}：{error}", path.display()))?;
     let total = file
         .metadata()
         .map_err(|error| format!("无法读取文件信息：{error}"))?
         .len();
-    let mut sent = 0u64;
-    let mut last_progress = Instant::now();
-    let mut buf = [0; 4096];
-    loop {
-        if stop.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
-            return Ok(true);
-        }
-        let count = file
-            .read(&mut buf)
-            .map_err(|error| format!("读取文件失败：{error}"))?;
-        if count == 0 {
-            break;
-        }
-        let chunk = &buf[..count];
-        if write_chunk(
-            port,
-            chunk,
-            stop,
-            Some(cancelled),
-            is_hardware_flow,
-            sent,
-            "文件发送",
-        )? {
-            return Ok(true);
-        }
-        out.data(true, chunk.to_vec());
-        sent += count as u64;
-        if last_progress.elapsed() >= Duration::from_millis(100) {
-            let _ = out.tx.try_send(Event::FileProgress { sent, total });
-            last_progress = Instant::now();
-        }
+    Ok(ActiveFileTransfer {
+        file,
+        total,
+        sent: 0,
+        chunk_size: file_chunk_size_for_baud(baud),
+        last_progress: Instant::now(),
+    })
+}
+
+fn step_file_transfer(
+    transfer: &mut ActiveFileTransfer,
+    port: &mut Box<dyn SerialPort>,
+    stop: &AtomicBool,
+    cancelled: &AtomicBool,
+    is_hardware_flow: bool,
+    out: &mut Output,
+) -> FileStep {
+    if stop.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
+        return FileStep::Done {
+            cancelled: true,
+            error: None,
+        };
     }
-    let _ = out.tx.try_send(Event::FileProgress { sent, total });
-    Ok(false)
+    let mut buf = [0u8; 4096];
+    let limit = transfer.chunk_size.min(buf.len());
+    let count = match transfer.file.read(&mut buf[..limit]) {
+        Ok(n) => n,
+        Err(error) => {
+            return FileStep::Done {
+                cancelled: false,
+                error: Some(format!("读取文件失败：{error}")),
+            };
+        }
+    };
+    if count == 0 {
+        let _ = out.tx.try_send(Event::FileProgress {
+            sent: transfer.sent,
+            total: transfer.total,
+        });
+        return FileStep::Done {
+            cancelled: false,
+            error: None,
+        };
+    }
+    let chunk = &buf[..count];
+    match write_chunk(
+        port,
+        chunk,
+        stop,
+        Some(cancelled),
+        is_hardware_flow,
+        transfer.sent,
+        "文件发送",
+    ) {
+        Ok(true) => FileStep::Done {
+            cancelled: true,
+            error: None,
+        },
+        Ok(false) => {
+            out.data(true, chunk.to_vec());
+            transfer.sent += count as u64;
+            if transfer.last_progress.elapsed() >= Duration::from_millis(100)
+                || transfer.sent >= transfer.total
+            {
+                let _ = out.tx.try_send(Event::FileProgress {
+                    sent: transfer.sent,
+                    total: transfer.total,
+                });
+                transfer.last_progress = Instant::now();
+            }
+            if transfer.sent >= transfer.total {
+                FileStep::Done {
+                    cancelled: false,
+                    error: None,
+                }
+            } else {
+                FileStep::Continue
+            }
+        }
+        Err(error) => FileStep::Done {
+            cancelled: false,
+            error: Some(error),
+        },
+    }
 }
 
 fn start_capture(path: std::path::PathBuf, capture: &mut Option<std::fs::File>, out: &mut Output) {
@@ -608,13 +699,14 @@ fn run(
         return Ok(());
     }
     let mut capture = None;
+    let mut active_file: Option<ActiveFileTransfer> = None;
     let mut buf = [0; 4096];
     let mut assembler = RxAssembler::new(config.frame_mode, config.frame_timeout_ms);
     let mut last_lines = LineStates::default();
     let mut next_line_poll = Instant::now();
     while !stop.load(Ordering::Acquire) {
         out.report_loss();
-        if let Ok(command) = rx.try_recv() {
+        while let Ok(command) = rx.try_recv() {
             match command {
                 Command::Send(data) => {
                     // Flush any buffered RX bytes before transmitting so causal order is preserved.
@@ -638,19 +730,25 @@ fn run(
                 }
                 Command::SendFile(path) => {
                     assembler.flush(out);
-                    let result =
-                        send_file(path, &mut port, stop, file_cancelled, is_hardware_flow, out);
-                    let event = match result {
-                        Ok(cancelled) => Event::FileFinished {
-                            cancelled,
-                            error: None,
-                        },
-                        Err(error) => Event::FileFinished {
-                            cancelled: false,
-                            error: Some(error),
-                        },
-                    };
-                    let _ = out.tx.send(event);
+                    match open_file_transfer(path, config.baud) {
+                        Ok(transfer) => {
+                            if transfer.total == 0 {
+                                let _ = out.tx.try_send(Event::FileProgress { sent: 0, total: 0 });
+                                let _ = out.tx.send(Event::FileFinished {
+                                    cancelled: false,
+                                    error: None,
+                                });
+                            } else {
+                                active_file = Some(transfer);
+                            }
+                        }
+                        Err(error) => {
+                            let _ = out.tx.send(Event::FileFinished {
+                                cancelled: false,
+                                error: Some(error),
+                            });
+                        }
+                    }
                 }
                 Command::StartCapture(path) => start_capture(path, &mut capture, out),
                 Command::StopCapture => stop_capture(&mut capture, out),
@@ -662,6 +760,28 @@ fn run(
                     .map_err(|err| format!("设置 RTS 失败：{err}"))?,
                 Command::SetFraming { mode, timeout_ms } => {
                     assembler.set_framing(mode, timeout_ms, out)
+                }
+            }
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(transfer) = active_file.as_mut() {
+            match step_file_transfer(
+                transfer,
+                &mut port,
+                stop,
+                file_cancelled,
+                is_hardware_flow,
+                out,
+            ) {
+                FileStep::Continue => {}
+                FileStep::Done { cancelled, error } => {
+                    active_file = None;
+                    let _ = out.tx.send(Event::FileFinished { cancelled, error });
                 }
             }
         }
@@ -678,28 +798,35 @@ fn run(
             }
             next_line_poll = now + Duration::from_millis(250);
         }
-        match port.read(&mut buf) {
-            Ok(0) => {
-                assembler.flush(out);
-                return Err("串口已断开".into());
+        // During active file transfer, only call port.read() when bytes are already queued in
+        // the driver RX buffer so we interleave RX/capture without adding a 5ms poll stall per chunk.
+        let should_read = active_file.is_none() || port.bytes_to_read().unwrap_or(0) > 0;
+        if should_read {
+            match port.read(&mut buf) {
+                Ok(0) => {
+                    assembler.flush(out);
+                    return Err("串口已断开".into());
+                }
+                Ok(n) => {
+                    record_received(&mut capture, &buf[..n], out);
+                    assembler.push(&buf[..n], Instant::now(), Local::now(), out);
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
+                    ) =>
+                {
+                    assembler.flush_if_idle(Instant::now(), out);
+                }
+                Err(err) => {
+                    assembler.flush(out);
+                    let _ = port.clear(ClearBuffer::All);
+                    return Err(format!("串口读取失败：{err}"));
+                }
             }
-            Ok(n) => {
-                record_received(&mut capture, &buf[..n], out);
-                assembler.push(&buf[..n], Instant::now(), Local::now(), out);
-            }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    ErrorKind::TimedOut | ErrorKind::Interrupted | ErrorKind::WouldBlock
-                ) =>
-            {
-                assembler.flush_if_idle(Instant::now(), out);
-            }
-            Err(err) => {
-                assembler.flush(out);
-                let _ = port.clear(ClearBuffer::All);
-                return Err(format!("串口读取失败：{err}"));
-            }
+        } else {
+            assembler.flush_if_idle(Instant::now(), out);
         }
     }
     assembler.flush(out);
@@ -852,6 +979,7 @@ mod tests {
             commands,
             file_cancelled: Arc::new(AtomicBool::new(false)),
             closed: closed.clone(),
+            exited: Arc::new((Mutex::new(true), Condvar::new())),
         };
         assert!(link.send(vec![]).is_err());
         assert!(link.send(vec![0; MAX_SEND + 1]).is_err());
@@ -864,6 +992,29 @@ mod tests {
             rx.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn file_chunk_size_scales_with_baud_and_close_and_wait_wakes() {
+        assert_eq!(file_chunk_size_for_baud(1200), 256);
+        assert_eq!(file_chunk_size_for_baud(9600), 384);
+        assert_eq!(file_chunk_size_for_baud(115200), 4096);
+        assert_eq!(file_chunk_size_for_baud(921600), 4096);
+
+        let link = open(Config {
+            port: String::new(),
+            baud: 115200,
+            bits: 8,
+            stop: 1,
+            parity: 'N',
+            flow: 'N',
+            frame_mode: DEFAULT_FRAME_MODE,
+            frame_timeout_ms: DEFAULT_FRAME_TIMEOUT_MS,
+        });
+        let (handle, _events) = link.split();
+        let started = Instant::now();
+        handle.close_and_wait(Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 
     #[test]

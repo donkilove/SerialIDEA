@@ -17,14 +17,16 @@ import {
 } from "../lib/plotter";
 import { buildTimestampFilename } from "../lib/format";
 import * as ipc from "../lib/ipc";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const WINDOW_SIZES = [100, 300, 500, 1000, 2000] as const;
+const EMPTY_PLOT_SERIES: PlotSeries = { channels: [], samples: [] };
 
 export function PlotterView({ height }: { height: number }) {
-  const session = useWorkbenchStore(
-    (s) => s.sessions.find((candidate) => candidate.id === s.activeSessionId) ?? s.sessions[0]
-  );
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    packets: s.packets,
+  }));
   const setPlotterOpen = useWorkbenchStore((s) => s.setPlotterOpen);
   const showToast = useWorkbenchStore((s) => s.showToast);
 
@@ -39,13 +41,13 @@ export function PlotterView({ height }: { height: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [canvasSize, setCanvasSize] = useState({ w: 600, h: 180 });
   const frozenSeriesRef = useRef<PlotSeries | null>(null);
-  const [liveSeries, setLiveSeries] = useState<PlotSeries>({ channels: [], samples: [] });
+  const [liveSeries, setLiveSeries] = useState<PlotSeries>(EMPTY_PLOT_SERIES);
   const plotAccumulatorRef = useRef({
     sessionId: "",
     protocol: "auto" as PlotProtocol,
     clearedAtId: 0,
     processedThroughId: 0,
-    series: { channels: [], samples: [] } as PlotSeries,
+    series: EMPTY_PLOT_SERIES,
     decoder: new PlotStreamDecoder("auto"),
   });
 
@@ -68,18 +70,39 @@ export function PlotterView({ height }: { height: number }) {
     const accumulator = plotAccumulatorRef.current;
     const latestPacketId =
       session.packets.length > 0 ? session.packets[session.packets.length - 1].id : 0;
+
+    if (latestPacketId === 0) {
+      accumulator.sessionId = session.id;
+      accumulator.protocol = protocol;
+      accumulator.clearedAtId = 0;
+      accumulator.processedThroughId = 0;
+      accumulator.series = EMPTY_PLOT_SERIES;
+      accumulator.decoder = new PlotStreamDecoder(protocol);
+      if (clearedAtId !== 0) setClearedAtId(0);
+      setLiveSeries((prev) =>
+        prev === EMPTY_PLOT_SERIES ? prev : EMPTY_PLOT_SERIES
+      );
+      return;
+    }
+
+    const effectiveClearedAtId =
+      clearedAtId > latestPacketId ? 0 : clearedAtId;
+    if (effectiveClearedAtId !== clearedAtId) {
+      setClearedAtId(effectiveClearedAtId);
+    }
+
     const reset =
       accumulator.sessionId !== session.id ||
       accumulator.protocol !== protocol ||
-      accumulator.clearedAtId !== clearedAtId ||
+      accumulator.clearedAtId !== effectiveClearedAtId ||
       latestPacketId < accumulator.processedThroughId;
 
     if (reset) {
       accumulator.sessionId = session.id;
       accumulator.protocol = protocol;
-      accumulator.clearedAtId = clearedAtId;
-      accumulator.processedThroughId = clearedAtId;
-      accumulator.series = { channels: [], samples: [] };
+      accumulator.clearedAtId = effectiveClearedAtId;
+      accumulator.processedThroughId = effectiveClearedAtId;
+      accumulator.series = EMPTY_PLOT_SERIES;
       accumulator.decoder = new PlotStreamDecoder(protocol);
     }
 
@@ -93,10 +116,8 @@ export function PlotterView({ height }: { height: number }) {
     accumulator.series = next.series;
     accumulator.processedThroughId = next.processedThroughId;
 
-    if (reset || next.series !== liveSeries) {
-      setLiveSeries(next.series);
-    }
-  }, [session.id, session.packets, protocol, clearedAtId, liveSeries]);
+    setLiveSeries((prev) => (prev === next.series ? prev : next.series));
+  }, [session.id, session.packets, protocol, clearedAtId]);
 
   const series = paused && frozenSeriesRef.current ? frozenSeriesRef.current : liveSeries;
 

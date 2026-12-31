@@ -37,6 +37,12 @@ const JUSTFLOAT_TAIL = [0x00, 0x00, 0x80, 0x7f];
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
+function pushBytes(target: number[], source: readonly number[]): void {
+  for (let i = 0; i < source.length; i++) {
+    target.push(source[i]);
+  }
+}
+
 function isJustFloatTail(bytes: number[], offset: number): boolean {
   return (
     bytes[offset] === JUSTFLOAT_TAIL[0] &&
@@ -191,35 +197,61 @@ function findAutoJustFloatFrames(
     }
   }
 
-  // Resynchronize only when the frame boundary is unambiguous. A single
-  // candidate is safe; multiple candidates require consecutive frames with a
-  // consistent channel count. Otherwise wait for more data instead of
-  // inventing channels from leading noise.
-  for (let tail = 4; tail <= bytes.length - 4; tail++) {
-    if (!isJustFloatTail(bytes, tail)) continue;
-    for (let start = tail - 4; start >= 0; start -= 4) {
-      const frames = parseJustFloatFramesFrom(bytes, start);
-      if (
-        frames.length === 0 ||
-        frames[0].start !== start ||
-        frames[0].channels.length !== 1
-      ) {
-        continue;
-      }
-      const consistent =
-        frames.length >= 2 &&
-        frames.every((frame) => frame.channels.length === 1);
-      if (consistent) return { frames, start };
-      for (let earlier = start - 4; earlier >= 0; earlier -= 4) {
-        const competing = parseJustFloatFramesFrom(bytes, earlier);
-        if (competing.length > 0 && competing[0].start === earlier) {
-          return null;
-        }
-      }
-      return { frames, start };
+  // Resynchronize only when the frame boundary is unambiguous. With two or more
+  // tails, the gap between consecutive tails uniquely defines the channel count
+  // for both single- and multi-channel JustFloat streams. With a single tail,
+  // accept only when there is exactly one valid frame-start candidate.
+  const tails: number[] = [];
+  for (let i = 4; i <= bytes.length - 4; i++) {
+    if (isJustFloatTail(bytes, i)) {
+      tails.push(i);
+      i += 3;
     }
   }
-  return null;
+  if (tails.length === 0) return null;
+
+  if (tails.length >= 2) {
+    for (let t = 0; t < tails.length - 1; t++) {
+      const firstTail = tails[t];
+      const secondTail = tails[t + 1];
+      const payloadLen = secondTail - (firstTail + 4);
+      if (payloadLen < 4 || payloadLen % 4 !== 0) continue;
+      const expectedChannels = payloadLen / 4;
+
+      const candidateStart = firstTail - payloadLen;
+      if (candidateStart >= 0) {
+        const frames = parseJustFloatFramesFrom(bytes, candidateStart);
+        if (
+          frames.length >= 2 &&
+          frames[0].start === candidateStart &&
+          frames.every((frame) => frame.channels.length === expectedChannels)
+        ) {
+          return { frames, start: candidateStart };
+        }
+      }
+
+      const secondStart = firstTail + 4;
+      const framesFromSecond = parseJustFloatFramesFrom(bytes, secondStart);
+      if (
+        framesFromSecond.length >= 1 &&
+        framesFromSecond[0].start === secondStart &&
+        framesFromSecond.every((frame) => frame.channels.length === expectedChannels)
+      ) {
+        return { frames: framesFromSecond, start: secondStart };
+      }
+    }
+    return null;
+  }
+
+  const tail = tails[0];
+  let uniqueMatch: { frames: ParsedJustFloatFrame[]; start: number } | null = null;
+  for (let start = tail - 4; start >= 0; start -= 4) {
+    const frames = parseJustFloatFramesFrom(bytes, start);
+    if (frames.length === 0 || frames[0].start !== start) continue;
+    if (uniqueMatch !== null) return null;
+    uniqueMatch = { frames, start };
+  }
+  return uniqueMatch;
 }
 
 function hasIncompleteUtf8Suffix(bytes: number[]): boolean {
@@ -401,7 +433,7 @@ export class PlotStreamDecoder {
     if (this.mode === "text") return this.appendText(packet.time, packet.bytes);
     if (this.mode === "justfloat") return this.appendBinary(packet.time, packet.bytes);
 
-    this.autoBuffer.push(...packet.bytes);
+    pushBytes(this.autoBuffer, packet.bytes);
     this.autoSegments.push({ bytes: [...packet.bytes], time: packet.time });
 
     while (this.autoBuffer.length > 0) {
@@ -449,7 +481,7 @@ export class PlotStreamDecoder {
       }
 
       if (!printable) {
-        if (this.autoBuffer.length < 64) return [];
+        if (this.autoBuffer.length < 256) return [];
         this.mode = "justfloat";
         return this.takeAutoSegments().flatMap((segment) =>
           this.appendBinary(segment.time, segment.bytes)
@@ -557,7 +589,7 @@ export class PlotStreamDecoder {
     if (bytes.length === 0) return [];
     if (!this.binaryTime) this.binaryTime = time;
     let previousLength = this.binaryBuffer.length;
-    this.binaryBuffer.push(...bytes);
+    pushBytes(this.binaryBuffer, bytes);
     if (this.binaryBuffer.length > 64 * 1024) {
       this.binaryBuffer.splice(0, this.binaryBuffer.length - 64 * 1024);
       this.binaryTime = time;

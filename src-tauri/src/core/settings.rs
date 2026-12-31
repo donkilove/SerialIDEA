@@ -714,19 +714,23 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Sanitized<CommandSeque
                         limit_string(step.expect_pattern, MAX_PATTERN_CHARS);
                     lossy |= pattern_truncated;
                     step.expect_pattern = pattern;
-                    if step.expect_pattern.trim().is_empty() {
+                    let has_expect = !step.expect_pattern.is_empty();
+                    if has_expect && step.expect_pattern.trim().is_empty() {
                         lossy = true;
                         step.enabled = false;
                     } else if pattern_truncated {
                         step.enabled = false;
                     }
-                    if step.expect_mode == "hex"
-                        && !step.expect_pattern.is_empty()
+                    if has_expect
+                        && step.expect_mode == "hex"
                         && codec::parse_hex_bytes(&step.expect_pattern, "invalid").is_err()
                     {
                         step.enabled = false;
                     }
-                    if step.expect_mode == "regex" && !valid_regex(&step.expect_pattern) {
+                    if has_expect
+                        && step.expect_mode == "regex"
+                        && !valid_regex(&step.expect_pattern)
+                    {
                         step.enabled = false;
                     }
                     let timeout = step.timeout_ms.clamp(50, MAX_SEQUENCE_TIMEOUT_MS);
@@ -987,6 +991,8 @@ fn valid_match_mode(mode: &str) -> bool {
 fn supported_regex_subset(pattern: &str) -> bool {
     let chars: Vec<char> = pattern.chars().collect();
     let mut in_class = false;
+    let mut class_has_content = false;
+    let mut class_after_caret = false;
     let mut repeat_budget = 0usize;
     let mut index = 0usize;
 
@@ -1002,28 +1008,46 @@ fn supported_regex_subset(pattern: &str) -> bool {
             if matches!(escaped, 'b' | 'B') && chars.get(index + 2) == Some(&'{') {
                 return false;
             }
+            if in_class {
+                class_has_content = true;
+                class_after_caret = false;
+            }
             index += 2;
             continue;
         }
 
-        if in_class
-            && matches!(
-                (ch, chars.get(index + 1).copied()),
-                ('&', Some('&')) | ('-', Some('-')) | ('~', Some('~'))
-            )
-        {
-            return false;
-        }
-        if ch == '[' {
-            if in_class {
+        if in_class {
+            if !class_has_content && !class_after_caret && ch == '^' {
+                class_after_caret = true;
+                index += 1;
+                continue;
+            }
+            if ch == ']' && class_has_content {
+                in_class = false;
+                class_has_content = false;
+                class_after_caret = false;
+                index += 1;
+                continue;
+            }
+            if ch == '[' {
                 return false;
             }
-            in_class = true;
+            if matches!(
+                (ch, chars.get(index + 1).copied()),
+                ('&', Some('&')) | ('-', Some('-')) | ('~', Some('~'))
+            ) {
+                return false;
+            }
+            class_has_content = true;
+            class_after_caret = false;
             index += 1;
             continue;
         }
-        if ch == ']' && in_class {
-            in_class = false;
+
+        if ch == '[' {
+            in_class = true;
+            class_has_content = false;
+            class_after_caret = false;
             index += 1;
             continue;
         }
@@ -1091,8 +1115,8 @@ fn valid_regex(pattern: &str) -> bool {
     pattern.len() <= MAX_PATTERN_CHARS
         && supported_regex_subset(pattern)
         && regex::RegexBuilder::new(pattern)
-            .size_limit(20 * 1024)
-            .dfa_size_limit(20 * 1024)
+            .case_insensitive(true)
+            .size_limit(256 * 1024)
             .build()
             .is_ok()
 }
@@ -1576,6 +1600,30 @@ mod tests {
             whitespace_expectation.items[0].steps[0].expect_pattern,
             "   "
         );
+
+        let no_expectation = vec![CommandSequence {
+            id: "seq-fire-and-wait".into(),
+            name: "delay-only".into(),
+            loops: 1,
+            stop_on_fail: true,
+            steps: vec![SequenceStep {
+                id: "step-1".into(),
+                name: "send-only".into(),
+                enabled: true,
+                payload: "AT+RST".into(),
+                mode: 'T',
+                checksum: 'N',
+                ending: 1,
+                delay_ms: 500,
+                expect_mode: "text".into(),
+                expect_pattern: String::new(),
+                timeout_ms: 1000,
+            }],
+        }];
+        let sanitized_no_expect = sanitize_sequences(no_expectation.clone());
+        assert!(!sanitized_no_expect.lossy);
+        assert!(sanitized_no_expect.items[0].steps[0].enabled);
+        assert!(ensure_unchanged("配置", &no_expectation, &sanitized_no_expect.items).is_ok());
     }
 
     #[test]
@@ -2046,9 +2094,16 @@ mod tests {
         assert!(!valid_regex("a{1,256}b{1,256}"));
         assert!(!valid_regex("a{1,128}b{1,128}"));
         assert!(!valid_regex("[[a]&&[b]]"));
+        assert!(!valid_regex("[]a&&b]"));
+        assert!(!valid_regex("[^]a&&b]"));
         assert!(!valid_regex(&"中".repeat(1366)));
         assert!(!valid_regex("("));
         assert!(valid_regex(r"\bOK\b"));
+        assert!(valid_regex(r"\w+"));
+        assert!(valid_regex(r"\w+\s*=\s*\d+"));
+        assert!(valid_regex(r"[\w.-]+=\d+"));
+        assert!(valid_regex("[]a]"));
+        assert!(valid_regex("[^]a]"));
         assert!(valid_regex("a{128}"));
         assert!(valid_regex("(a){128}"));
 

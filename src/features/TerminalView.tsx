@@ -26,13 +26,28 @@ import {
   splitHighlightedText,
   validateHighlightPattern,
 } from "../lib/highlight";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 import type { DirectionFilter, HighlightColor, ViewMode } from "../types/serial";
 
 export function TerminalView() {
-  const session = useWorkbenchStore(
-    (s) => s.sessions.find((candidate) => candidate.id === s.activeSessionId) ?? s.sessions[0]
-  );
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    port: s.port,
+    status: s.status,
+    packets: s.packets,
+    frozenPackets: s.frozenPackets,
+    selectedPacketId: s.selectedPacketId,
+    viewMode: s.viewMode,
+    directionFilter: s.directionFilter,
+    textEncoding: s.textEncoding,
+    showTime: s.showTime,
+    follow: s.follow,
+    searchQuery: s.searchQuery,
+    searchOpen: s.searchOpen,
+    frameMode: s.frameMode,
+    frameTimeoutMs: s.frameTimeoutMs,
+    captureActive: s.captureActive,
+  }));
   const updateSession = useWorkbenchStore((s) => s.updateSession);
   const clearLog = useWorkbenchStore((s) => s.clearLog);
   const toggleFreeze = useWorkbenchStore((s) => s.toggleFreeze);
@@ -73,19 +88,7 @@ export function TerminalView() {
     session.textEncoding,
   ].join("\0");
   const filterCacheRef = useRef<PacketFilterCache | null>(null);
-  const [rows, setRows] = useState(() => {
-    const cache = updateFilteredPackets(null, rawRows, {
-      key: filterKey,
-      direction: session.directionFilter,
-      searchQuery: session.searchQuery,
-      viewMode: session.viewMode,
-      textEncoding: session.textEncoding,
-    });
-    filterCacheRef.current = cache;
-    return cache.rows;
-  });
-
-  useEffect(() => {
+  const rows = useMemo(() => {
     const cache = updateFilteredPackets(filterCacheRef.current, rawRows, {
       key: filterKey,
       direction: session.directionFilter,
@@ -94,7 +97,7 @@ export function TerminalView() {
       textEncoding: session.textEncoding,
     });
     filterCacheRef.current = cache;
-    setRows((current) => (current === cache.rows ? current : cache.rows));
+    return cache.rows;
   }, [
     rawRows,
     filterKey,
@@ -393,20 +396,22 @@ export function TerminalView() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           const err = validateHighlightPattern(newPattern, newIsRegex);
                           if (err) {
                             setRuleError(err);
                             return;
                           }
-                          void addHighlightRule({
+                          const saved = await addHighlightRule({
                             pattern: newPattern.trim(),
                             isRegex: newIsRegex,
                             color: newColor,
                             enabled: true,
                           });
-                          setNewPattern("");
-                          setRuleError(null);
+                          if (saved) {
+                            setNewPattern("");
+                            setRuleError(null);
+                          }
                         }}
                         className="h-[26px] px-2.5 rounded-[5px] bg-[#4582f7] hover:bg-[#5991ff] text-white text-[12px] font-medium flex items-center gap-1 cursor-pointer"
                       >

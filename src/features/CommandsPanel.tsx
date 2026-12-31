@@ -8,6 +8,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
+import { previewPayload } from "../lib/ipc";
 import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const MODE_TAG = { T: "UTF-8", H: "HEX", D: "DEC" } as const;
@@ -33,6 +34,7 @@ export function CommandsPanel() {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [group, setGroup] = useState("常用指令");
+  const [formError, setFormError] = useState<string | null>(null);
 
   const grouped = useMemo(() => {
     const map = new Map<string, typeof commands>();
@@ -48,7 +50,18 @@ export function CommandsPanel() {
   const handleAdd = async () => {
     const trimmed = name.trim();
     if (!trimmed || !session.input.trim()) return;
-    await addCommandPreset({
+    try {
+      await previewPayload(
+        session.input,
+        session.sendMode,
+        session.checksum,
+        session.ending
+      );
+    } catch (err) {
+      setFormError(String(err));
+      return;
+    }
+    const saved = await addCommandPreset({
       group: group.trim() || "常用指令",
       name: trimmed,
       payload: session.input,
@@ -56,8 +69,11 @@ export function CommandsPanel() {
       checksum: session.checksum,
       ending: session.ending,
     });
-    setName("");
-    setAdding(false);
+    if (saved) {
+      setName("");
+      setFormError(null);
+      setAdding(false);
+    }
   };
 
   return (
@@ -116,6 +132,7 @@ export function CommandsPanel() {
               保存
             </button>
           </div>
+          {formError && <div className="text-[11.5px] text-[#ff9aa4]">{formError}</div>}
         </div>
       )}
 

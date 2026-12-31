@@ -92,7 +92,15 @@ export function validateHighlightPattern(
   isRegex: boolean
 ): string | null {
   if (!pattern.trim()) return "请输入关键字或正则表达式";
-  if (!isRegex) return null;
+  if (new TextEncoder().encode(pattern).length > 4096) {
+    return "匹配条件不能超过 4096 个 UTF-8 字节";
+  }
+  if (!isRegex) {
+    if (!compileSafeRegex(quoteSafeRegex(pattern))) {
+      return "关键字转义后超出匹配引擎限制，请缩短关键字";
+    }
+    return null;
+  }
   return validateSafeRegex(pattern);
 }
 

@@ -53,9 +53,18 @@ pub struct SessionBatch {
     pub events: Vec<SessionEvent>,
 }
 
+const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_millis(2000);
+
 struct ActiveConnection {
     link: LinkHandle,
     stop_pump: Arc<AtomicBool>,
+}
+
+impl ActiveConnection {
+    fn stop_and_wait(self) {
+        self.stop_pump.store(true, Ordering::Release);
+        self.link.close_and_wait(CLOSE_WAIT_TIMEOUT);
+    }
 }
 
 struct SessionRecord {
@@ -79,29 +88,47 @@ impl SessionManager {
         preserve_log: bool,
         channel: Channel<SessionBatch>,
     ) -> Result<(), String> {
-        let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
-        let record = sessions
-            .entry(session_id.clone())
-            .or_insert_with(|| SessionRecord {
-                log: Arc::new(Mutex::new(Log::default())),
-                active: None,
-            });
+        // Step 1: Mark the new generation and detach any prior connection while holding the lock.
+        let (prev_active, log) = {
+            let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+            let record = sessions
+                .entry(session_id.clone())
+                .or_insert_with(|| SessionRecord {
+                    log: Arc::new(Mutex::new(Log::default())),
+                    active: None,
+                });
+            record
+                .log
+                .lock()
+                .map_err(|_| "日志锁异常")?
+                .set_connection_generation(generation);
+            (record.active.take(), record.log.clone())
+        };
 
-        record
+        // Step 2: Wait for the old serial-io thread to drop its exclusive OS COM port handle
+        // outside the sessions lock so rapid disconnect/reconnect cannot race with ERROR_ACCESS_DENIED.
+        if let Some(prev) = prev_active {
+            prev.stop_and_wait();
+        }
+
+        // Step 3: Re-check that no disconnect or newer connect superseded this generation
+        // while we were waiting for the prior port handle to close.
+        let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        let Some(record) = sessions.get_mut(&session_id) else {
+            return Ok(());
+        };
+        let still_current = record
             .log
             .lock()
             .map_err(|_| "日志锁异常")?
-            .set_connection_generation(generation);
-
-        // Tear down any prior connection on this session ID before opening a new one.
-        if let Some(prev) = record.active.take() {
-            prev.stop_pump.store(true, Ordering::Release);
-            prev.link.close();
+            .connection_generation()
+            == generation;
+        if !still_current {
+            return Ok(());
         }
 
         let (handle, events) = link::open(config).split();
         let stop_pump = Arc::new(AtomicBool::new(false));
-        let log = record.log.clone();
 
         record.active = Some(ActiveConnection {
             link: handle,
@@ -130,23 +157,35 @@ impl SessionManager {
     }
 
     pub fn disconnect(&self, session_id: &str) -> Result<(), String> {
-        let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
-        if let Some(record) = sessions.get_mut(session_id)
-            && let Some(active) = record.active.take()
-        {
-            active.stop_pump.store(true, Ordering::Release);
-            active.link.close();
+        let prev = {
+            let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+            if let Some(record) = sessions.get_mut(session_id) {
+                if let Ok(mut log) = record.log.lock() {
+                    log.set_connection_generation(0);
+                }
+                record.active.take()
+            } else {
+                None
+            }
+        };
+        if let Some(active) = prev {
+            active.stop_and_wait();
         }
         Ok(())
     }
 
     pub fn remove_session(&self, session_id: &str) -> Result<(), String> {
-        let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
-        if let Some(mut record) = sessions.remove(session_id)
-            && let Some(active) = record.active.take()
-        {
-            active.stop_pump.store(true, Ordering::Release);
-            active.link.close();
+        let prev = {
+            let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+            sessions.remove(session_id).and_then(|mut record| {
+                if let Ok(mut log) = record.log.lock() {
+                    log.set_connection_generation(0);
+                }
+                record.active.take()
+            })
+        };
+        if let Some(active) = prev {
+            active.stop_and_wait();
         }
         Ok(())
     }
@@ -244,23 +283,33 @@ fn pump_events(
     let flush = |packets: &mut Vec<PendingPacket>,
                  events: &mut Vec<SessionEvent>,
                  log: &Arc<Mutex<Log>>,
-                 force_stats: bool| {
+                 force_stats: bool|
+     -> bool {
         let mut clear_epoch = 0;
         let mut batch_event = None;
+        let mut still_current = false;
         if let Ok(guard) = log.lock() {
-            clear_epoch = guard.clear_epoch();
-            if !packets.is_empty() || force_stats {
-                let (display_packets, analysis_packets) =
-                    packets_for_clear_epoch(packets, clear_epoch);
-                batch_event = Some(SessionEvent::Packets {
-                    packets: display_packets,
-                    analysis_packets,
-                    rx: guard.rx,
-                    tx: guard.tx,
-                    lost: guard.lost,
-                    expired: guard.expired,
-                });
+            still_current = guard.connection_generation() == generation;
+            if still_current {
+                clear_epoch = guard.clear_epoch();
+                if !packets.is_empty() || force_stats {
+                    let (display_packets, analysis_packets) =
+                        packets_for_clear_epoch(packets, clear_epoch);
+                    batch_event = Some(SessionEvent::Packets {
+                        packets: display_packets,
+                        analysis_packets,
+                        rx: guard.rx,
+                        tx: guard.tx,
+                        lost: guard.lost,
+                        expired: guard.expired,
+                    });
+                }
             }
+        }
+        if !still_current {
+            packets.clear();
+            events.clear();
+            return false;
         }
         if let Some(event) = batch_event {
             events.push(event);
@@ -274,6 +323,7 @@ fn pump_events(
             };
             let _ = channel.send(batch);
         }
+        true
     };
 
     let mut had_loss_update = false;
@@ -296,11 +346,12 @@ fn pump_events(
                                 true
                             })
                             .unwrap_or(false);
-                        if current {
-                            pending_packets.clear();
-                            pending_events.push(SessionEvent::Opened);
-                            urgent = true;
+                        if !current {
+                            return;
                         }
+                        pending_packets.clear();
+                        pending_events.push(SessionEvent::Opened);
+                        urgent = true;
                     }
                     Event::Data(tx, time, bytes) => {
                         let pending = log.lock().ok().and_then(|mut guard| {
@@ -314,16 +365,26 @@ fn pump_events(
                         });
                         if let Some(packet) = pending {
                             pending_packets.push(packet);
+                        } else {
+                            return;
                         }
                         if pending_packets.len() >= 128 {
                             urgent = true;
                         }
                     }
                     Event::Lost(n) => {
-                        if let Ok(mut guard) = log.lock()
-                            && guard.connection_generation() == generation
-                        {
-                            guard.lost = guard.lost.saturating_add(n as u64);
+                        let accepted = log
+                            .lock()
+                            .map(|mut guard| {
+                                if guard.connection_generation() != generation {
+                                    return false;
+                                }
+                                guard.lost = guard.lost.saturating_add(n as u64);
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !accepted {
+                            return;
                         }
                         had_loss_update = true;
                     }
@@ -345,7 +406,7 @@ fn pump_events(
                     }
                     Event::Error(message) => {
                         pending_events.push(SessionEvent::Error { message });
-                        flush(
+                        let _ = flush(
                             &mut pending_packets,
                             &mut pending_events,
                             &log,
@@ -355,47 +416,53 @@ fn pump_events(
                     }
                 }
                 if urgent || last_flush.elapsed() >= FLUSH_INTERVAL {
-                    flush(
+                    if !flush(
                         &mut pending_packets,
                         &mut pending_events,
                         &log,
                         had_loss_update,
-                    );
+                    ) {
+                        return;
+                    }
                     had_loss_update = false;
                     last_flush = Instant::now();
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
                 if !pending_packets.is_empty() || !pending_events.is_empty() || had_loss_update {
-                    flush(
+                    if !flush(
                         &mut pending_packets,
                         &mut pending_events,
                         &log,
                         had_loss_update,
-                    );
+                    ) {
+                        return;
+                    }
                     had_loss_update = false;
                     last_flush = Instant::now();
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
-                flush(
+                let still_current = flush(
                     &mut pending_packets,
                     &mut pending_events,
                     &log,
                     had_loss_update,
                 );
-                let _ = channel.send(SessionBatch {
-                    session_id: session_id.clone(),
-                    generation,
-                    clear_epoch: log.lock().map(|guard| guard.clear_epoch()).unwrap_or(0),
-                    events: vec![SessionEvent::Closed],
-                });
+                if still_current {
+                    let _ = channel.send(SessionBatch {
+                        session_id: session_id.clone(),
+                        generation,
+                        clear_epoch: log.lock().map(|guard| guard.clear_epoch()).unwrap_or(0),
+                        events: vec![SessionEvent::Closed],
+                    });
+                }
                 return;
             }
         }
     }
 
-    flush(
+    let _ = flush(
         &mut pending_packets,
         &mut pending_events,
         &log,

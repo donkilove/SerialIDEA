@@ -97,12 +97,21 @@ export class RxAnalysisStream {
   append(chunk: readonly number[]): void {
     if (chunk.length === 0) return;
 
-    this.byteData.push(...chunk);
-    this.byteEnd += chunk.length;
-    if (this.byteData.length > MAX_STREAM_BYTES) {
-      const dropped = this.byteData.length - MAX_STREAM_BYTES;
-      this.byteData.splice(0, dropped);
-      this.byteBase += dropped;
+    if (chunk.length >= MAX_STREAM_BYTES) {
+      const start = chunk.length - MAX_STREAM_BYTES;
+      this.byteData = Array.from(chunk.slice(start));
+      this.byteEnd += chunk.length;
+      this.byteBase = this.byteEnd - this.byteData.length;
+    } else {
+      for (let i = 0; i < chunk.length; i++) {
+        this.byteData.push(chunk[i]);
+      }
+      this.byteEnd += chunk.length;
+      if (this.byteData.length > MAX_STREAM_BYTES) {
+        const dropped = this.byteData.length - MAX_STREAM_BYTES;
+        this.byteData.splice(0, dropped);
+        this.byteBase += dropped;
+      }
     }
 
     this.textData += this.decoder.decode(new Uint8Array(chunk), { stream: true });
@@ -117,6 +126,25 @@ export class RxAnalysisStream {
       this.textBase += trimmed.dropped;
       this.textEnd = this.textBase + this.textData.length;
     }
+  }
+
+  appendMany(chunks: readonly (readonly number[])[]): void {
+    let total = 0;
+    for (let i = 0; i < chunks.length; i++) total += chunks[i].length;
+    if (total === 0) return;
+    if (chunks.length === 1) {
+      this.append(chunks[0]);
+      return;
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      for (let j = 0; j < chunk.length; j++) {
+        merged[offset++] = chunk[j];
+      }
+    }
+    this.append(merged as unknown as readonly number[]);
   }
 
   snapshot(): StreamSnapshot {

@@ -112,7 +112,9 @@ export function quoteSafeRegex(literal: string): string {
 
 function isSupportedRegexSubset(pattern: string): boolean {
   const chars = Array.from(pattern);
-  let classDepth = 0;
+  let inClass = false;
+  let classHasContent = false;
+  let classAfterCaret = false;
   let repeatBudget = 0;
 
   for (let i = 0; i < chars.length; i++) {
@@ -128,26 +130,46 @@ function isSupportedRegexSubset(pattern: string): boolean {
       if ((escaped === "b" || escaped === "B") && chars[i + 2] === "{") {
         return false;
       }
+      if (inClass) {
+        classHasContent = true;
+        classAfterCaret = false;
+      }
       i += 1;
       continue;
     }
 
-    if (classDepth > 0) {
+    if (inClass) {
+      if (!classHasContent && !classAfterCaret && char === "^") {
+        classAfterCaret = true;
+        continue;
+      }
+      if (char === "]" && classHasContent) {
+        inClass = false;
+        classHasContent = false;
+        classAfterCaret = false;
+        continue;
+      }
+      if (char === "[") return false;
       const next = chars[i + 1];
-      if ((char === "&" && next === "&") || (char === "-" && next === "-") || (char === "~" && next === "~")) {
+      if (
+        (char === "&" && next === "&") ||
+        (char === "-" && next === "-") ||
+        (char === "~" && next === "~")
+      ) {
         return false;
       }
+      classHasContent = true;
+      classAfterCaret = false;
+      continue;
     }
+
     if (char === "[") {
-      classDepth += 1;
-      if (classDepth > 1) return false;
+      inClass = true;
+      classHasContent = false;
+      classAfterCaret = false;
       continue;
     }
-    if (char === "]" && classDepth > 0) {
-      classDepth -= 1;
-      continue;
-    }
-    if (classDepth === 0 && char === "{") {
+    if (char === "{") {
       let cursor = i + 1;
       const minStart = cursor;
       while (cursor < chars.length && /[0-9]/.test(chars[cursor])) cursor += 1;
@@ -172,7 +194,7 @@ function isSupportedRegexSubset(pattern: string): boolean {
         }
       }
     }
-    if (classDepth === 0 && char === "(" && chars[i + 1] === "?") {
+    if (char === "(" && chars[i + 1] === "?") {
       const flag = chars[i + 2];
       if (flag && "imsUx-".includes(flag)) return false;
     }

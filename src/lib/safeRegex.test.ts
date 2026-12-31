@@ -45,5 +45,15 @@ describe("linear-time user regex", () => {
     expect(compileSafeRegex("\\Qa.b\\E")).toBeNull();
     expect(compileSafeRegex("(?x)a b")).toBeNull();
     expect(compileSafeRegex("中".repeat(1366))).toBeNull();
+    expect(compileSafeRegex("[]a&&b]")).toBeNull();
+    expect(compileSafeRegex("[^]a&&b]")).toBeNull();
+  });
+
+  it("accepts common word-class and leading-bracket character-class patterns", () => {
+    expect(compileSafeRegex("\\w+")).not.toBeNull();
+    expect(compileSafeRegex("\\w+\\s*=\\s*\\d+")).not.toBeNull();
+    expect(compileSafeRegex("[\\w.-]+=\\d+")).not.toBeNull();
+    expect(compileSafeRegex("[]a]")).not.toBeNull();
+    expect(compileSafeRegex("[^]a]")).not.toBeNull();
   });
 });

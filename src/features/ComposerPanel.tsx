@@ -292,8 +292,9 @@ export function ComposerPanel({ height }: { height: number }) {
               type="text"
               value={session.frameHeader}
               onChange={(e) =>
-                updateSession(session.id, { frameHeader: e.target.value }, true)
+                updateSession(session.id, { frameHeader: e.target.value }, false)
               }
+              onBlur={() => updateSession(session.id, {}, true)}
               placeholder="如 AA 55"
               className="w-[104px] h-[25px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[12px] text-[#f0f2f6] focus:border-[#5590ff] focus:outline-none"
             />
@@ -304,8 +305,9 @@ export function ComposerPanel({ height }: { height: number }) {
               type="text"
               value={session.frameFooter}
               onChange={(e) =>
-                updateSession(session.id, { frameFooter: e.target.value }, true)
+                updateSession(session.id, { frameFooter: e.target.value }, false)
               }
+              onBlur={() => updateSession(session.id, {}, true)}
               placeholder="如 EE FF"
               className="w-[104px] h-[25px] px-2 rounded-[5px] bg-[#1b1d22] border border-[#464b58] font-mono-ide text-[12px] text-[#f0f2f6] focus:border-[#5590ff] focus:outline-none"
             />

@@ -75,6 +75,7 @@ describe("format and checksum helpers", () => {
       viewMode: "H",
       textEncoding: "utf-8",
     });
+    expect(cache.rows).toBe(live);
     expect(cache.rows.map((packet) => packet.id)).toEqual(
       filterPackets(live, "all", "", "H", "utf-8").map((packet) => packet.id)
     );

@@ -1,15 +1,37 @@
 import { AlertTriangle, Radio } from "lucide-react";
 import { formatBytes, formatRate } from "../lib/format";
-import { useWorkbenchStore } from "../store/useWorkbenchStore";
+import { useActiveSession, useWorkbenchStore } from "../store/useWorkbenchStore";
 
 const ENDINGS = ["无", "CRLF", "LF", "CR"] as const;
 const FLOW_LABEL = { N: "无流控", H: "RTS/CTS", S: "XON/XOFF" } as const;
 const VIEW_LABEL = { T: "UTF-8", H: "HEX", S: "HEX+ASCII", D: "DEC" } as const;
 
 export function StatusBar() {
-  const session = useWorkbenchStore(
-    (s) => s.sessions.find((candidate) => candidate.id === s.activeSessionId) ?? s.sessions[0]
-  );
+  const session = useActiveSession((s) => ({
+    id: s.id,
+    port: s.port,
+    baud: s.baud,
+    bits: s.bits,
+    stop: s.stop,
+    parity: s.parity,
+    flow: s.flow,
+    status: s.status,
+    captureActive: s.captureActive,
+    autoReplyEnabled: s.autoReplyEnabled,
+    sequenceRunning: s.sequenceRunning,
+    lost: s.lost,
+    expired: s.expired,
+    rx: s.rx,
+    tx: s.tx,
+    rxRate: s.rxRate,
+    txRate: s.txRate,
+    follow: s.follow,
+    viewMode: s.viewMode,
+    textEncoding: s.textEncoding,
+    ending: s.ending,
+    frameMode: s.frameMode,
+    frameTimeoutMs: s.frameTimeoutMs,
+  }));
   const updateSession = useWorkbenchStore((s) => s.updateSession);
   const toast = useWorkbenchStore((s) => s.toast);
 

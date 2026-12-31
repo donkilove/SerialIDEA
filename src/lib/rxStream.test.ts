@@ -173,4 +173,14 @@ describe("RX cross-packet stream", () => {
     stream.append(bytes("X"));
     expect(findNewStreamMatch(stream, state)).toBe(false);
   });
+
+  it("handles appendMany and oversized chunks without losing subsequent appendability", () => {
+    const stream = new RxAnalysisStream(1, "utf-8");
+    const state = createStreamPatternState(stream, "hex", "AA 55");
+    const big = new Array<number>(70_000).fill(0x01);
+    stream.appendMany([big, [0xaa]]);
+    expect(findNewStreamMatch(stream, state)).toBe(false);
+    stream.append([0x55]);
+    expect(findNewStreamMatch(stream, state)).toBe(true);
+  });
 });

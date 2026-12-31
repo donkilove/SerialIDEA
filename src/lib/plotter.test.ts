@@ -278,6 +278,40 @@ describe("plotter parsers", () => {
     ]);
   });
 
+  it("resynchronizes multi-channel JustFloat after leading zeros or non-printable noise", () => {
+    const f1 = justFloatBytes([1.5, -2.25]);
+    const f2 = justFloatBytes([3.0, 4.5]);
+
+    // 4 leading zero bytes before 2-channel frames must not be absorbed as CH1=0
+    expect(extractPlotFrames([0, 0, 0, 0, ...f1, ...f2], "auto")).toEqual([
+      { channels: ["CH1", "CH2"], values: [1.5, -2.25] },
+      { channels: ["CH1", "CH2"], values: [3.0, 4.5] },
+    ]);
+
+    const zeroDecoder = new PlotStreamDecoder("auto");
+    expect(
+      zeroDecoder.append({ id: 1, time: "t1", tx: false, bytes: [0, 0, 0, 0, ...f1] })
+    ).toEqual([]);
+    expect(
+      zeroDecoder.append({ id: 2, time: "t2", tx: false, bytes: f2 })
+    ).toEqual([
+      { channels: ["CH1", "CH2"], values: [1.5, -2.25], time: "t1" },
+      { channels: ["CH1", "CH2"], values: [3.0, 4.5], time: "t2" },
+    ]);
+
+    // Single non-printable byte before 2-channel frames
+    expect(extractPlotFrames([0xff, ...f1, ...f2], "auto")).toEqual([
+      { channels: ["CH1", "CH2"], values: [1.5, -2.25] },
+      { channels: ["CH1", "CH2"], values: [3.0, 4.5] },
+    ]);
+
+    // Truncated first frame (only 2 bytes before first tail) recovers cleanly on frame 2
+    expect(extractPlotFrames([0xaa, 0xbb, 0x00, 0x00, 0x80, 0x7f, ...f1, ...f2], "auto")).toEqual([
+      { channels: ["CH1", "CH2"], values: [1.5, -2.25] },
+      { channels: ["CH1", "CH2"], values: [3.0, 4.5] },
+    ]);
+  });
+
   it("keeps the current packet timestamp for a partial UTF-8 line after a complete line", () => {
     const decoder = new PlotStreamDecoder("text");
     const textPayload = textBytes("温度:1,2\n");
