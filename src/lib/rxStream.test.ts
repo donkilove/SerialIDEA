@@ -128,6 +128,28 @@ describe("RX cross-packet stream", () => {
     expect(findNewStreamMatch(stream, state)).toBe(true);
   });
 
+  it("does not let a trimmed stream start satisfy a start anchor", () => {
+    const stream = new RxAnalysisStream(1, "utf-8");
+    const state = createStreamPatternState(stream, "regex", "^A.*B$");
+    stream.append(bytes("X"));
+    stream.append(bytes("A".repeat(65_536)));
+    expect(findNewStreamMatch(stream, state)).toBe(false);
+    stream.append(bytes("B"));
+    expect(findNewStreamMatch(stream, state)).toBe(false);
+  });
+
+  it("does not rescan dense historical regex matches for every packet", () => {
+    const stream = new RxAnalysisStream(1, "utf-8");
+    const state = createStreamPatternState(stream, "regex", "A");
+    stream.append(bytes("A".repeat(65_535)));
+    expect(findNewStreamMatch(stream, state)).toBe(true);
+
+    const started = performance.now();
+    stream.append(bytes("A"));
+    expect(findNewStreamMatch(stream, state)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(20);
+  });
+
   it("finds a new dense regex hit after more than 512 historical matches", () => {
     const stream = new RxAnalysisStream(1, "utf-8");
     const state = createStreamPatternState(stream, "regex", "A");

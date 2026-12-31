@@ -25,6 +25,13 @@ const MAX_SEQUENCE_DELAY_MS: u64 = 3_600_000;
 const MAX_SEQUENCE_TIMEOUT_MS: u64 = 3_600_000;
 const SETTINGS_FORMAT_VERSION: u64 = 1;
 
+struct Sanitized<T> {
+    items: Vec<T>,
+    // True when an entry was dropped or truncated rather than merely repaired
+    // in place (for example, a regex rule disabled without losing the rule).
+    destructive: bool,
+}
+
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -438,9 +445,10 @@ pub fn load_commands() -> Vec<CommandPreset> {
     load_json_vec("commands.json", sanitize_commands, default_commands)
 }
 
-fn sanitize_commands(commands: Vec<CommandPreset>) -> Vec<CommandPreset> {
+fn sanitize_commands(commands: Vec<CommandPreset>) -> Sanitized<CommandPreset> {
+    let input_len = commands.len();
     let mut ids = HashSet::new();
-    commands
+    let items = commands
         .into_iter()
         .take(MAX_CONFIG_ITEMS)
         .filter_map(|mut command| {
@@ -469,7 +477,11 @@ fn sanitize_commands(commands: Vec<CommandPreset>) -> Vec<CommandPreset> {
             ids.insert(command.id.clone());
             Some(command)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    Sanitized {
+        destructive: items.len() < input_len,
+        items,
+    }
 }
 
 pub fn save_commands(commands: &[CommandPreset]) -> io::Result<()> {
@@ -480,9 +492,10 @@ pub fn load_highlights() -> Vec<HighlightRule> {
     load_json_vec("highlights.json", sanitize_highlights, default_highlights)
 }
 
-fn sanitize_highlights(rules: Vec<HighlightRule>) -> Vec<HighlightRule> {
+fn sanitize_highlights(rules: Vec<HighlightRule>) -> Sanitized<HighlightRule> {
+    let input_len = rules.len();
     let mut ids = HashSet::new();
-    rules
+    let items = rules
         .into_iter()
         .take(MAX_CONFIG_ITEMS)
         .filter_map(|mut rule| {
@@ -505,7 +518,11 @@ fn sanitize_highlights(rules: Vec<HighlightRule>) -> Vec<HighlightRule> {
             ids.insert(rule.id.clone());
             Some(rule)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    Sanitized {
+        destructive: items.len() < input_len,
+        items,
+    }
 }
 
 pub fn save_highlights(rules: &[HighlightRule]) -> io::Result<()> {
@@ -520,9 +537,10 @@ pub fn load_auto_replies() -> Vec<AutoReplyRule> {
     )
 }
 
-fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Vec<AutoReplyRule> {
+fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Sanitized<AutoReplyRule> {
+    let input_len = rules.len();
     let mut ids = HashSet::new();
-    rules
+    let items = rules
         .into_iter()
         .take(MAX_CONFIG_ITEMS)
         .filter_map(|mut rule| {
@@ -559,7 +577,11 @@ fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Vec<AutoReplyRule> {
             ids.insert(rule.id.clone());
             Some(rule)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    Sanitized {
+        destructive: items.len() < input_len,
+        items,
+    }
 }
 
 pub fn save_auto_replies(rules: &[AutoReplyRule]) -> io::Result<()> {
@@ -570,9 +592,11 @@ pub fn load_sequences() -> Vec<CommandSequence> {
     load_json_vec("sequences.json", sanitize_sequences, default_sequences)
 }
 
-fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Vec<CommandSequence> {
+fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Sanitized<CommandSequence> {
+    let input_len = sequences.len();
+    let mut destructive = false;
     let mut sequence_ids = HashSet::new();
-    sequences
+    let items = sequences
         .into_iter()
         .take(MAX_CONFIG_ITEMS)
         .filter_map(|mut sequence| {
@@ -588,6 +612,7 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Vec<CommandSequence> {
                 sequence.name = "测试序列".into();
             }
             sequence.loops = sequence.loops.min(MAX_SEQUENCE_LOOPS);
+            let input_steps = sequence.steps.len();
             sequence.steps.truncate(MAX_SEQUENCE_STEPS);
 
             let mut step_ids = HashSet::new();
@@ -632,10 +657,15 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Vec<CommandSequence> {
                     Some(step)
                 })
                 .collect();
+            if sequence.steps.len() < input_steps {
+                destructive = true;
+            }
             sequence_ids.insert(sequence.id.clone());
             Some(sequence)
         })
-        .collect()
+        .collect::<Vec<_>>();
+    destructive |= items.len() < input_len;
+    Sanitized { items, destructive }
 }
 
 pub fn save_sequences(sequences: &[CommandSequence]) -> io::Result<()> {
@@ -644,7 +674,7 @@ pub fn save_sequences(sequences: &[CommandSequence]) -> io::Result<()> {
 
 fn load_json_vec<T>(
     filename: &str,
-    sanitize: fn(Vec<T>) -> Vec<T>,
+    sanitize: fn(Vec<T>) -> Sanitized<T>,
     defaults: fn() -> Vec<T>,
 ) -> Vec<T>
 where
@@ -655,31 +685,37 @@ where
 
 fn parse_json_vec_contents<T>(
     contents: Vec<String>,
-    sanitize: fn(Vec<T>) -> Vec<T>,
+    sanitize: fn(Vec<T>) -> Sanitized<T>,
     defaults: fn() -> Vec<T>,
 ) -> Vec<T>
 where
     T: DeserializeOwned,
 {
+    let mut destructive_fallback = None;
     for text in contents {
         if let Ok(items) = serde_json::from_str::<Vec<T>>(&text) {
-            // Parsing plus the type-specific sanitizer is the migration
-            // boundary. Semantic repairs (for example disabling an unsupported
-            // regex) are safer than discarding the whole document.
-            return sanitize(items);
+            let sanitized = sanitize(items);
+            if !sanitized.destructive {
+                // Same-length repairs (for example disabling an unsupported
+                // regex) are safe migrations and win immediately.
+                return sanitized.items;
+            }
+            // A document that would lose entries may be a damaged primary.
+            // Keep it only as a last resort and try the next backup candidate.
+            destructive_fallback.get_or_insert(sanitized.items);
         }
     }
-    defaults()
+    destructive_fallback.unwrap_or_else(defaults)
 }
 
 fn save_json_config<T: Clone + Serialize + DeserializeOwned>(
     path: Option<PathBuf>,
     value: &[T],
-    sanitize: fn(Vec<T>) -> Vec<T>,
+    sanitize: fn(Vec<T>) -> Sanitized<T>,
 ) -> io::Result<()> {
     let path =
         path.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?;
-    let sanitized = sanitize(value.to_vec());
+    let sanitized = sanitize(value.to_vec()).items;
     ensure_unchanged("配置", value, &sanitized)?;
     let data = serde_json::to_vec_pretty(&sanitized).map_err(io::Error::other)?;
     ensure_config_size(data.len())?;
@@ -866,6 +902,51 @@ fn valid_match_mode(mode: &str) -> bool {
     matches!(mode, "text" | "hex" | "regex")
 }
 
+fn supported_regex_subset(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut in_class = false;
+    let mut index = 0usize;
+
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '\\' {
+            let Some(escaped) = chars.get(index + 1).copied() else {
+                return false;
+            };
+            if escaped.is_ascii_digit() || matches!(escaped, 'Q' | 'E' | 'p' | 'P') {
+                return false;
+            }
+            if matches!(escaped, 'b' | 'B') && chars.get(index + 2) == Some(&'{') {
+                return false;
+            }
+            index += 2;
+            continue;
+        }
+
+        if ch == '[' && !in_class {
+            in_class = true;
+            index += 1;
+            continue;
+        }
+        if ch == ']' && in_class {
+            in_class = false;
+            index += 1;
+            continue;
+        }
+        if !in_class
+            && ch == '('
+            && chars.get(index + 1) == Some(&'?')
+            && chars
+                .get(index + 2)
+                .is_some_and(|flag| matches!(flag, 'i' | 'm' | 's' | 'U' | 'x' | '-'))
+        {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 fn valid_regex(pattern: &str) -> bool {
     pattern.len() <= MAX_PATTERN_CHARS
         && supported_regex_subset(pattern)
@@ -874,18 +955,6 @@ fn valid_regex(pattern: &str) -> bool {
             .dfa_size_limit(20 * 1024)
             .build()
             .is_ok()
-}
-
-fn supported_regex_subset(pattern: &str) -> bool {
-    if pattern.contains("\\Q") || pattern.contains("\\E") {
-        return false;
-    }
-    let chars: Vec<char> = pattern.chars().collect();
-    !chars.windows(3).any(|window| {
-        window[0] == '('
-            && window[1] == '?'
-            && matches!(window[2], 'i' | 'm' | 's' | 'U' | 'x' | '-')
-    })
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -927,20 +996,19 @@ fn ensure_unchanged<T: Serialize + ?Sized, U: Serialize + ?Sized>(
 
 fn normalized_json_matches<T: DeserializeOwned + Serialize>(
     existing: &[u8],
-    sanitize: fn(Vec<T>) -> Vec<T>,
+    sanitize: fn(Vec<T>) -> Sanitized<T>,
 ) -> bool {
-    let Ok(original) = serde_json::from_slice::<serde_json::Value>(existing) else {
-        return false;
-    };
     let Ok(items) = serde_json::from_slice::<Vec<T>>(existing) else {
         return false;
     };
-    serde_json::to_value(sanitize(items)).is_ok_and(|normalized| normalized == original)
+    // Loading and backup promotion use the same migration rule: in-place
+    // repairs keep the document as a valid backup, while dropped or truncated
+    // entries do not.
+    !sanitize(items).destructive
 }
 
 fn settings_ini_is_complete(contents: &str) -> bool {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
-    let (_, recognized) = Settings::parse_ini(contents);
     let required = [
         "baud",
         "bits",
@@ -970,28 +1038,42 @@ fn settings_ini_is_complete(contents: &str) -> bool {
         "preset_6",
         "preset_7",
     ];
-    if recognized < required.len() {
-        return false;
-    }
-
     let mut seen = HashSet::new();
+    let mut recognized_required = HashSet::new();
+
     for line in contents.lines() {
         let Some((key, _)) = line.split_once('=') else {
             continue;
         };
-        let Some(group) = (match key {
-            "send_mode" | "hex_send" => Some("send_mode"),
-            "view_mode" | "hex_view" => Some("view_mode"),
-            key if required.contains(&key) => Some(key),
-            _ => None,
-        }) else {
-            continue;
+        let group = match key {
+            "port" => "port",
+            "send_mode" | "hex_send" => "send_mode",
+            "view_mode" | "hex_view" => "view_mode",
+            "schema_version" => "schema_version",
+            key if required.contains(&key) => key,
+            _ => continue,
         };
         if !seen.insert(group) {
             return false;
         }
+        let (_, recognized) = Settings::parse_ini(line);
+        if group == "schema_version" {
+            if recognized != 1 {
+                return false;
+            }
+            continue;
+        }
+        if required.contains(&group) {
+            if recognized != 1 {
+                return false;
+            }
+            recognized_required.insert(group);
+        }
     }
-    required.iter().all(|key| seen.contains(*key))
+
+    required
+        .iter()
+        .all(|key| recognized_required.contains(*key))
 }
 
 fn render_ini(settings: &Settings, include_version: bool) -> String {
@@ -1276,6 +1358,63 @@ mod tests {
     }
 
     #[test]
+    fn destructive_json_migrations_fall_back_to_the_next_candidate() {
+        let damaged = r#"[{"id":"bad","group":"g","name":"n","payload":"","mode":"T","checksum":"N","ending":0}]"#;
+        let valid = r#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
+        let parsed = parse_json_vec_contents(
+            vec![damaged.into(), valid.into()],
+            sanitize_commands,
+            default_commands,
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "ok");
+
+        let too_many_steps = (0..=MAX_SEQUENCE_STEPS)
+            .map(|index| format!(
+                r#"{{"id":"step-{index}","name":"s","enabled":true,"payload":"AT","mode":"T","checksum":"N","ending":0,"delayMs":0,"expectMode":"text","expectPattern":"AT","timeoutMs":1000}}"#
+            ))
+            .collect::<Vec<_>>()
+            .join(",");
+        let truncated = format!(
+            r#"[{{"id":"seq","name":"seq","loops":1,"stopOnFail":true,"steps":[{too_many_steps}]}}]"#
+        );
+        let backup = r#"[{"id":"backup","name":"backup","loops":1,"stopOnFail":true,"steps":[]}]"#;
+        let parsed = parse_json_vec_contents(
+            vec![truncated, backup.into()],
+            sanitize_sequences,
+            default_sequences,
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "backup");
+    }
+
+    #[test]
+    fn complete_ini_with_an_invalid_required_value_is_not_promoted() {
+        let canonical = render_ini(&Settings::default(), true);
+        assert!(settings_ini_is_complete(&canonical));
+        assert!(!settings_ini_is_complete(
+            &canonical.replace("baud=115200", "baud=x")
+        ));
+        assert!(!settings_ini_is_complete(
+            &canonical.replace("schema_version=1", "schema_version=2")
+        ));
+        assert!(!settings_ini_is_complete(&format!(
+            "{canonical}schema_version=1\n"
+        )));
+        let with_port = format!(
+            "port=COM1\n{}",
+            canonical.strip_prefix("port=\n").unwrap_or(&canonical)
+        );
+        assert!(settings_ini_is_complete(&with_port));
+        assert!(!settings_ini_is_complete(
+            &with_port.replace("baud=", "port=COM2\nbaud=")
+        ));
+        assert!(!settings_ini_is_complete(
+            &with_port.replace("send_mode=T", "send_mode=T\nhex_send=true")
+        ));
+    }
+
+    #[test]
     fn safe_json_migrations_are_accepted() {
         let legacy =
             r#"[{"id":"bad","pattern":"(?=OK)","isRegex":true,"color":"red","enabled":true}]"#;
@@ -1328,13 +1467,17 @@ mod tests {
     }
 
     #[test]
-    fn config_backup_validation_requires_an_unchanged_normalized_document() {
+    fn config_backup_validation_rejects_destructive_documents_and_accepts_safe_migrations() {
         let valid = br#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
-        let changed = br#"[{"id":" ok ","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
+        let normalized = br#"[{"id":" ok ","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
+        let duplicate = br#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0},{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
+        let legacy_regex =
+            br#"[{"id":"bad","pattern":"(?=OK)","isRegex":true,"color":"red","enabled":true}]"#;
         assert!(normalized_json_matches(valid, sanitize_commands));
-        assert!(!normalized_json_matches(changed, sanitize_commands));
+        assert!(normalized_json_matches(normalized, sanitize_commands));
+        assert!(!normalized_json_matches(duplicate, sanitize_commands));
+        assert!(normalized_json_matches(legacy_regex, sanitize_highlights));
     }
-
     #[test]
     fn settings_backup_validation_requires_a_complete_version_marker() {
         let settings = Settings::default();
@@ -1447,12 +1590,12 @@ mod tests {
             command("bad-hex", "01 0", 'H'),
         ]);
 
-        assert_eq!(commands.len(), 2);
-        assert_eq!(commands[0].id, "one");
-        assert_eq!(commands[0].mode, 'T');
-        assert_eq!(commands[0].group, "group");
-        assert_eq!(commands[1].id, "three");
-        assert_eq!(commands[1].mode, 'H');
+        assert_eq!(commands.items.len(), 2);
+        assert_eq!(commands.items[0].id, "one");
+        assert_eq!(commands.items[0].mode, 'T');
+        assert_eq!(commands.items[0].group, "group");
+        assert_eq!(commands.items[1].id, "three");
+        assert_eq!(commands.items[1].mode, 'H');
     }
 
     #[test]
@@ -1471,14 +1614,14 @@ mod tests {
         };
         let rules = sanitize_auto_replies(vec![rule("valid", "01 03"), rule("invalid", "01 0")]);
 
-        assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].name, "rule");
-        assert_eq!(rules[0].reply_mode, '?');
-        assert_eq!(rules[0].reply_checksum, '?');
-        assert_eq!(rules[0].reply_ending, 8);
-        assert!(!rules[0].enabled);
-        assert_eq!(rules[0].delay_ms, MAX_AUTO_REPLY_DELAY_MS);
-        assert!(!rules[1].enabled);
+        assert_eq!(rules.items.len(), 2);
+        assert_eq!(rules.items[0].name, "rule");
+        assert_eq!(rules.items[0].reply_mode, '?');
+        assert_eq!(rules.items[0].reply_checksum, '?');
+        assert_eq!(rules.items[0].reply_ending, 8);
+        assert!(!rules.items[0].enabled);
+        assert_eq!(rules.items[0].delay_ms, MAX_AUTO_REPLY_DELAY_MS);
+        assert!(!rules.items[1].enabled);
     }
 
     #[test]
@@ -1518,11 +1661,11 @@ mod tests {
             ],
         }]);
 
-        assert_eq!(sequences.len(), 1);
-        assert_eq!(sequences[0].id, "seq");
-        assert_eq!(sequences[0].loops, MAX_SEQUENCE_LOOPS);
-        assert_eq!(sequences[0].steps.len(), 1);
-        let step = &sequences[0].steps[0];
+        assert_eq!(sequences.items.len(), 1);
+        assert_eq!(sequences.items[0].id, "seq");
+        assert_eq!(sequences.items[0].loops, MAX_SEQUENCE_LOOPS);
+        assert_eq!(sequences.items[0].steps.len(), 1);
+        let step = &sequences.items[0].steps[0];
         assert_eq!(step.mode, '?');
         assert_eq!(step.checksum, '?');
         assert_eq!(step.ending, 8);
@@ -1588,8 +1731,8 @@ mod tests {
             },
         ]);
 
-        assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].id, "valid");
+        assert_eq!(rules.items.len(), 1);
+        assert_eq!(rules.items[0].id, "valid");
     }
 
     #[test]
@@ -1597,8 +1740,12 @@ mod tests {
         assert!(!valid_regex(r"(?<=TEMP=)\d+"));
         assert!(!valid_regex(r"\Qa.b\E"));
         assert!(!valid_regex(r"(?x)a b"));
+        assert!(!valid_regex(r"\123"));
+        assert!(!valid_regex(r"\B{start}"));
+        assert!(!valid_regex(r"\p{L}"));
         assert!(!valid_regex(&"中".repeat(1366)));
         assert!(!valid_regex("("));
+        assert!(valid_regex(r"\bOK\b"));
 
         let highlights = sanitize_highlights(vec![HighlightRule {
             id: "bad-regex".into(),
@@ -1607,8 +1754,8 @@ mod tests {
             color: "red".into(),
             enabled: true,
         }]);
-        assert_eq!(highlights.len(), 1);
-        assert!(!highlights[0].enabled);
+        assert_eq!(highlights.items.len(), 1);
+        assert!(!highlights.items[0].enabled);
 
         let replies = sanitize_auto_replies(vec![AutoReplyRule {
             id: "bad-regex".into(),
@@ -1622,8 +1769,8 @@ mod tests {
             reply_ending: 0,
             delay_ms: 0,
         }]);
-        assert_eq!(replies.len(), 1);
-        assert!(!replies[0].enabled);
+        assert_eq!(replies.items.len(), 1);
+        assert!(!replies.items[0].enabled);
 
         let sequences = sanitize_sequences(vec![CommandSequence {
             id: "seq".into(),
@@ -1644,8 +1791,8 @@ mod tests {
                 timeout_ms: 1000,
             }],
         }]);
-        assert_eq!(sequences.len(), 1);
-        assert!(!sequences[0].steps[0].enabled);
+        assert_eq!(sequences.items.len(), 1);
+        assert!(!sequences.items[0].steps[0].enabled);
     }
 
     #[test]

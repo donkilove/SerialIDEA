@@ -28,7 +28,7 @@ export function compileSafeRegex(pattern: string): SafeRegex | null {
 export function validateSafeRegex(pattern: string): string | null {
   if (!pattern.trim()) return "请输入匹配条件";
   if (!isSupportedRegexSubset(pattern)) {
-    return "正则表达式包含不受支持的语法（例如 \\Q...\\E 或内联 x 标志）";
+    return "正则表达式包含不受支持的语法（例如八进制/反向引用、\\p 属性、\\Q...\\E、\\B{...} 或内联标志）";
   }
   if (new TextEncoder().encode(pattern).length > MAX_REGEX_LENGTH) {
     return `正则表达式不能超过 ${MAX_REGEX_LENGTH} 个 UTF-8 字节`;
@@ -109,11 +109,38 @@ export function quoteSafeRegex(literal: string): string {
 }
 
 function isSupportedRegexSubset(pattern: string): boolean {
-  if (pattern.includes("\\Q") || pattern.includes("\\E")) return false;
-  for (let i = 0; i < pattern.length - 2; i++) {
-    if (pattern[i] !== "(" || pattern[i + 1] !== "?") continue;
-    const flag = pattern[i + 2];
-    if ("imsUx-".includes(flag)) return false;
+  const chars = Array.from(pattern);
+  let inClass = false;
+
+  for (let i = 0; i < chars.length; i++) {
+    const char = chars[i];
+    if (char === "\\") {
+      const escaped = chars[i + 1];
+      if (!escaped) return false;
+      // RE2JS accepts octal escapes and ICU word-boundary extensions, while
+      // Rust regex does not. Unicode properties also exceed the backend's
+      // bounded compiled-program size for otherwise valid patterns.
+      if (/[0-9]/.test(escaped)) return false;
+      if ("QEpP".includes(escaped)) return false;
+      if ((escaped === "b" || escaped === "B") && chars[i + 2] === "{") {
+        return false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (char === "[" && !inClass) {
+      inClass = true;
+      continue;
+    }
+    if (char === "]" && inClass) {
+      inClass = false;
+      continue;
+    }
+    if (!inClass && char === "(" && chars[i + 1] === "?") {
+      const flag = chars[i + 2];
+      if (flag && "imsUx-".includes(flag)) return false;
+    }
   }
   return true;
 }

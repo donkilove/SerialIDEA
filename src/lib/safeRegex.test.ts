@@ -20,6 +20,14 @@ describe("linear-time user regex", () => {
     ]);
   });
 
+  it("rejects known RE2JS extensions that the Rust backend does not accept", () => {
+    expect(compileSafeRegex("\\123")).toBeNull();
+    expect(compileSafeRegex("\\B{start}")).toBeNull();
+    expect(compileSafeRegex("\\p{L}")).toBeNull();
+    expect(compileSafeRegex("\\P{L}")).toBeNull();
+    expect(compileSafeRegex("[\\d]")).not.toBeNull();
+  });
+
   it("rejects regex syntax that differs from the backend subset", () => {
     expect(compileSafeRegex("\\Qa.b\\E")).toBeNull();
     expect(compileSafeRegex("(?x)a b")).toBeNull();

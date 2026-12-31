@@ -7,9 +7,6 @@ import {
 
 const MAX_STREAM_BYTES = 64 * 1024;
 const MAX_STREAM_TEXT = 64 * 1024;
-// Keep the complete bounded text window. A regex can legitimately start near
-// the beginning of one packet and finish many packets later.
-const REGEX_OVERLAP_CHARS = MAX_STREAM_TEXT;
 
 let streamTokenSeq = 0;
 
@@ -235,29 +232,37 @@ function matchRegex(
   const regex = state.regex;
   if (!regex || !state.pattern) return false;
 
-  const relativeFloor = Math.max(
-    0,
-    state.textCursor - REGEX_OVERLAP_CHARS - snapshot.textStart
-  );
-  const span = findRegexSpan(regex, snapshot.text, relativeFloor, (candidate) => {
-    const absoluteStart = snapshot.textStart + candidate.start;
-    const absoluteEnd = snapshot.textStart + candidate.end;
+  // A trim makes the retained window look like the start of the stream. A
+  // newline sentinel cannot satisfy ^, \A, or dot, so we can preserve real
+  // start-anchor semantics while still finding unanchored matches later in the
+  // window.
+  const sentinel = snapshot.textStart > 0 ? "\n" : "";
+  const matchText = sentinel + snapshot.text;
+  const textOffset = sentinel.length;
+  const relativeFloor =
+    textOffset + Math.max(0, state.textCursor - snapshot.textStart);
+  const span = findRegexSpan(regex, matchText, relativeFloor, (candidate) => {
+    const localStart = candidate.start - textOffset;
+    const localEnd = candidate.end - textOffset;
+    if (localStart < 0 || localEnd < 0) return false;
+    const absoluteStart = snapshot.textStart + localStart;
+    const absoluteEnd = snapshot.textStart + localEnd;
     const isNew = candidate.end === candidate.start
       ? absoluteStart >= state.textCursor
       : absoluteEnd > state.textCursor;
     return isNew && absoluteStart > state.lastMatchStart;
   });
   if (span) {
-    const absoluteStart = snapshot.textStart + span.start;
+    const absoluteStart = snapshot.textStart + span.start - textOffset;
     state.textCursor = snapshot.textEnd;
     state.lastMatchStart = absoluteStart;
     return true;
   }
 
-  state.textCursor = Math.max(
-    state.textCursor,
-    snapshot.textEnd - Math.min(REGEX_OVERLAP_CHARS, snapshot.text.length)
-  );
+  // Do not walk historical matches again on every packet. The cursor remains
+  // at the earliest possible start of an unfinished cross-packet match, and
+  // advances to the packet end only after a hit.
+  state.textCursor = Math.max(state.textCursor, snapshot.textStart);
   return false;
 }
 

@@ -179,6 +179,45 @@ describe("plotter parsers", () => {
     ).toEqual([{ channels: ["CH1"], values: [3.5], time: "t1" }]);
   });
 
+  it("does not reinterpret an aligned printable prefix as JustFloat", () => {
+    const payload = [...textBytes("ABC\n"), ...justFloatBytes([1.25, -2.5])];
+    const decoder = new PlotStreamDecoder("auto");
+    expect(decoder.append({ id: 1, time: "t1", tx: false, bytes: payload })).toEqual([
+      { channels: ["CH1", "CH2"], values: [1.25, -2.5], time: "t1" },
+    ]);
+
+    expect(extractPlotFrames([...textBytes("ABC\n"), ...justFloatBytes([1.25])], "auto")).toEqual([
+      { channels: ["CH1"], values: [1.25] },
+    ]);
+  });
+
+  it("resynchronizes after an unaligned printable prefix before JustFloat", () => {
+    const firstFrame = justFloatBytes([1]);
+    const secondFrame = justFloatBytes([2]);
+    const prefix = textBytes("READY");
+    const decoder = new PlotStreamDecoder("auto");
+    expect(
+      decoder.append({
+        id: 1,
+        time: "t1",
+        tx: false,
+        bytes: [...prefix, ...firstFrame, ...secondFrame],
+      })
+    ).toEqual([
+      { channels: ["CH1"], values: [1], time: "t1" },
+      { channels: ["CH1"], values: [2], time: "t1" },
+    ]);
+  });
+
+  it("keeps the first packet timestamp when only a partial UTF-8 character arrived", () => {
+    const decoder = new PlotStreamDecoder("text");
+    const payload = textBytes("温度:1,2\n");
+    expect(decoder.append({ id: 1, time: "t1", tx: false, bytes: payload.slice(0, 1) })).toEqual([]);
+    expect(
+      decoder.append({ id: 2, time: "t2", tx: false, bytes: payload.slice(1) })
+    ).toEqual([{ channels: ["温度1", "温度2"], values: [1, 2], time: "t1" }]);
+  });
+
   it("keeps probing after a printable startup banner and then locks JustFloat", () => {
     const decoder = new PlotStreamDecoder("auto");
     expect(

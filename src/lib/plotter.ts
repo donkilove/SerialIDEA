@@ -97,6 +97,42 @@ function parseJustFloat(bytes: number[]): { channels: string[]; values: number[]
   return parseJustFloatFrames(bytes).map(({ channels, values }) => ({ channels, values }));
 }
 
+/**
+ * Strip printable banner/log bytes before probing JustFloat. A valid frame
+ * starts at a JustFloat boundary, so blindly parsing offset 0 can reinterpret
+ * an aligned banner (for example "ABC\n") as floating-point channel data.
+ */
+function printablePrefixLength(bytes: number[]): number {
+  let end = 0;
+  while (end < bytes.length) {
+    const byte = bytes[end];
+    if (byte === 0x0a || byte === 0x0d || byte === 0x09) {
+      end += 1;
+      continue;
+    }
+    if (byte < 0x20) break;
+    if (byte >= 0x80) {
+      let width = 0;
+      if ((byte & 0xe0) === 0xc0) width = 2;
+      else if ((byte & 0xf0) === 0xe0) width = 3;
+      else if ((byte & 0xf8) === 0xf0) width = 4;
+      if (width === 0 || end + width > bytes.length) break;
+      let valid = true;
+      for (let offset = 1; offset < width; offset++) {
+        if ((bytes[end + offset] & 0xc0) !== 0x80) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) break;
+      end += width;
+      continue;
+    }
+    end += 1;
+  }
+  return end;
+}
+
 const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const KV_RE = /([A-Za-z_][\w.-]*)\s*[:=]\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/g;
 
@@ -173,7 +209,8 @@ export function extractPlotFrames(
   }
 
   if (protocol === "auto") {
-    const jf = parseJustFloat(bytes);
+    const prefix = printablePrefixLength(bytes);
+    const jf = parseJustFloat(bytes.slice(prefix));
     if (jf.length > 0) return jf;
   }
 
@@ -230,6 +267,7 @@ export class PlotStreamDecoder {
   private textDecoder = new TextDecoder("utf-8", { fatal: false });
   private textLine = "";
   private textLineTime = "";
+  private pendingDecoderTime = "";
   private binaryBuffer: number[] = [];
   private binaryTime = "";
   private autoBuffer: number[] = [];
@@ -254,11 +292,22 @@ export class PlotStreamDecoder {
     this.autoSegments.push({ bytes: [...packet.bytes], time: packet.time });
 
     while (this.autoBuffer.length > 0) {
-      if (parseJustFloatFrames(this.autoBuffer).length > 0) {
-        this.mode = "justfloat";
-        return this.takeAutoSegments().flatMap((segment) =>
-          this.appendBinary(segment.time, segment.bytes)
-        );
+      // In auto mode, only treat bytes after a printable banner as a
+      // JustFloat candidate. Trying raw offset 0 would let aligned text
+      // ("ABC\n") masquerade as one 8-byte frame.
+      const printablePrefix = printablePrefixLength(this.autoBuffer);
+      if (printablePrefix < this.autoBuffer.length) {
+        const candidate = this.autoBuffer.slice(printablePrefix);
+        const probe = parseJustFloatFrames(candidate);
+        if (probe.length > 0) {
+          if (printablePrefix > 0) {
+            this.dropAutoPrefix(printablePrefix);
+          }
+          this.mode = "justfloat";
+          return this.takeAutoSegments().flatMap((segment) =>
+            this.appendBinary(segment.time, segment.bytes)
+          );
+        }
       }
 
       const lastNewline = this.autoBuffer.lastIndexOf(0x0a);
@@ -342,9 +391,18 @@ export class PlotStreamDecoder {
 
   private appendText(time: string, bytes: number[]): PlotFrame[] {
     if (bytes.length === 0) return [];
-    const hadPartialLine = this.textLine.length > 0;
-    const lineStartTime = this.textLineTime || time;
+    const hadFullPartialLine = this.textLine.length > 0;
+    const hadPendingDecoder = !hadFullPartialLine && this.pendingDecoderTime !== "";
+    const lineStartTime =
+      this.textLineTime || this.pendingDecoderTime || time;
     const decoded = this.textDecoder.decode(new Uint8Array(bytes), { stream: true });
+    if (!decoded) {
+      if (!hadFullPartialLine) {
+        this.pendingDecoderTime ||= time;
+      }
+      return [];
+    }
+    this.pendingDecoderTime = "";
     const combined = this.textLine + decoded;
     const lines = combined.split("\n");
     const tail = lines.pop() ?? "";
@@ -356,7 +414,10 @@ export class PlotStreamDecoder {
       completeLength += line.length + 1;
       const parsed = parseTextLine(line);
       if (parsed) {
-        const frameTime = index === 0 && hadPartialLine ? lineStartTime : time;
+        const frameTime =
+          index === 0 && (hadFullPartialLine || hadPendingDecoder)
+            ? lineStartTime
+            : time;
         frames.push({ ...parsed, time: frameTime });
       }
     }
@@ -364,8 +425,8 @@ export class PlotStreamDecoder {
     this.textLine = tail;
     if (tail.length > 0) {
       const remainingText = combined.slice(completeLength);
-      if (!hadPartialLine && completeLength === 0) {
-        this.textLineTime = time;
+      if (!hadFullPartialLine && completeLength === 0) {
+        this.textLineTime = hadPendingDecoder ? lineStartTime : time;
       } else if (remainingText.length === decoded.length) {
         // All decoded text belongs to a partial line that started in this packet.
         this.textLineTime = time;
