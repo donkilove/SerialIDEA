@@ -218,6 +218,43 @@ describe("plotter parsers", () => {
     ).toEqual([{ channels: ["温度1", "温度2"], values: [1, 2], time: "t1" }]);
   });
 
+  it("does not strip printable bytes that are part of a JustFloat payload", () => {
+    const payload = [0x41, 0x42, 0x43, 0x44, ...justFloatBytes([2])];
+    const frames = extractPlotFrames(payload, "auto");
+    expect(frames).toHaveLength(1);
+    expect(frames[0].channels).toEqual(["CH1", "CH2"]);
+    expect(frames[0].values[0]).toBeCloseTo(781.0352, 3);
+    expect(frames[0].values[1]).toBe(2);
+  });
+
+  it("resynchronizes after a non-printable byte before JustFloat", () => {
+    const payload = [0x00, ...justFloatBytes([1])];
+    expect(extractPlotFrames(payload, "auto")).toEqual([
+      { channels: ["CH1"], values: [1] },
+    ]);
+
+    const decoder = new PlotStreamDecoder("auto");
+    expect(decoder.append({ id: 1, time: "t1", tx: false, bytes: payload })).toEqual([
+      { channels: ["CH1"], values: [1], time: "t1" },
+    ]);
+  });
+
+  it("keeps the current packet timestamp for a partial UTF-8 line after a complete line", () => {
+    const decoder = new PlotStreamDecoder("text");
+    const textPayload = textBytes("温度:1,2\n");
+    expect(
+      decoder.append({
+        id: 1,
+        time: "t1",
+        tx: false,
+        bytes: [...textBytes("1\n"), textPayload[0]],
+      })
+    ).toEqual([{ channels: ["CH1"], values: [1], time: "t1" }]);
+    expect(
+      decoder.append({ id: 2, time: "t2", tx: false, bytes: textPayload.slice(1) })
+    ).toEqual([{ channels: ["温度1", "温度2"], values: [1, 2], time: "t1" }]);
+  });
+
   it("keeps probing after a printable startup banner and then locks JustFloat", () => {
     const decoder = new PlotStreamDecoder("auto");
     expect(

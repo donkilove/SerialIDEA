@@ -15,6 +15,7 @@ const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONFIG_ITEMS: usize = 512;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_PATTERN_CHARS: usize = 4096;
+const MAX_REGEX_REPEAT: usize = 256;
 const MAX_ID_BYTES: usize = 128;
 const MAX_NAME_CHARS: usize = 256;
 const MAX_PRESET_BYTES: usize = 64 * 1024;
@@ -24,18 +25,53 @@ const MAX_AUTO_REPLY_DELAY_MS: u64 = 10_000;
 const MAX_SEQUENCE_DELAY_MS: u64 = 3_600_000;
 const MAX_SEQUENCE_TIMEOUT_MS: u64 = 3_600_000;
 const SETTINGS_FORMAT_VERSION: u64 = 1;
+const SETTINGS_REQUIRED_INI_KEYS: [&str; 27] = [
+    "baud",
+    "bits",
+    "stop",
+    "parity",
+    "flow",
+    "checksum",
+    "text_encoding",
+    "ending",
+    "follow",
+    "show_time",
+    "auto_reconnect",
+    "interval_ms",
+    "frame_mode",
+    "frame_timeout_ms",
+    "frame_header",
+    "frame_footer",
+    "escape_text",
+    "send_mode",
+    "view_mode",
+    "preset_0",
+    "preset_1",
+    "preset_2",
+    "preset_3",
+    "preset_4",
+    "preset_5",
+    "preset_6",
+    "preset_7",
+];
 
 struct Sanitized<T> {
     items: Vec<T>,
-    // True when an entry was dropped or truncated rather than merely repaired
-    // in place (for example, a regex rule disabled without losing the rule).
-    destructive: bool,
+    // True when entries or field semantics were changed in a way that should
+    // not replace a known-good backup candidate.
+    lossy: bool,
 }
 
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+enum IniInspection {
+    Complete(Settings),
+    LegacyPartial(Settings),
+    Invalid,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
     pub port: String,
     pub baud: String,
@@ -215,20 +251,17 @@ impl WorkbenchLayout {
 
 impl Settings {
     pub fn load() -> Self {
-        let candidates = read_config_contents("settings.ini");
-        for contents in &candidates {
-            if settings_ini_is_complete(contents) {
-                let (settings, _) = Self::parse_ini(contents);
-                return settings.normalized();
+        let mut legacy = None;
+        for contents in read_config_contents("settings.ini") {
+            match inspect_settings_ini(&contents) {
+                IniInspection::Complete(settings) => return settings,
+                IniInspection::LegacyPartial(settings) => {
+                    legacy.get_or_insert(settings);
+                }
+                IniInspection::Invalid => {}
             }
         }
-        for contents in &candidates {
-            let (settings, recognized) = Self::parse_ini(contents);
-            if recognized > 0 {
-                return settings.normalized();
-            }
-        }
-        Self::default()
+        legacy.unwrap_or_default()
     }
 
     fn parse_ini(contents: &str) -> (Self, usize) {
@@ -447,6 +480,7 @@ pub fn load_commands() -> Vec<CommandPreset> {
 
 fn sanitize_commands(commands: Vec<CommandPreset>) -> Sanitized<CommandPreset> {
     let input_len = commands.len();
+    let mut lossy = input_len > MAX_CONFIG_ITEMS;
     let mut ids = HashSet::new();
     let items = commands
         .into_iter()
@@ -457,11 +491,17 @@ fn sanitize_commands(commands: Vec<CommandPreset>) -> Sanitized<CommandPreset> {
             {
                 return None;
             }
-            command.group = truncate_string(single_line(command.group.trim()), MAX_NAME_CHARS);
+            let (group, group_truncated) =
+                limit_string(single_line(command.group.trim()), MAX_NAME_CHARS);
+            lossy |= group_truncated;
+            command.group = group;
             if command.group.is_empty() {
                 command.group = "未分组".into();
             }
-            command.name = truncate_string(single_line(command.name.trim()), MAX_NAME_CHARS);
+            let (name, name_truncated) =
+                limit_string(single_line(command.name.trim()), MAX_NAME_CHARS);
+            lossy |= name_truncated;
+            command.name = name;
             if command.name.is_empty()
                 || command.payload.trim().is_empty()
                 || command.payload.len() > MAX_PAYLOAD_BYTES
@@ -479,7 +519,7 @@ fn sanitize_commands(commands: Vec<CommandPreset>) -> Sanitized<CommandPreset> {
         })
         .collect::<Vec<_>>();
     Sanitized {
-        destructive: items.len() < input_len,
+        lossy: lossy || items.len() < input_len,
         items,
     }
 }
@@ -494,16 +534,19 @@ pub fn load_highlights() -> Vec<HighlightRule> {
 
 fn sanitize_highlights(rules: Vec<HighlightRule>) -> Sanitized<HighlightRule> {
     let input_len = rules.len();
+    let mut lossy = input_len > MAX_CONFIG_ITEMS;
     let mut ids = HashSet::new();
     let items = rules
         .into_iter()
         .take(MAX_CONFIG_ITEMS)
         .filter_map(|mut rule| {
             rule.id = single_line(rule.id.trim());
-            rule.pattern = truncate_string(rule.pattern.trim().to_string(), MAX_PATTERN_CHARS);
+            let (pattern, pattern_truncated) = limit_string(rule.pattern, MAX_PATTERN_CHARS);
+            lossy |= pattern_truncated;
+            rule.pattern = pattern;
             if rule.id.is_empty()
                 || rule.id.len() > MAX_ID_BYTES
-                || rule.pattern.is_empty()
+                || rule.pattern.trim().is_empty()
                 || ids.contains(&rule.id)
                 || !matches!(
                     rule.color.as_str(),
@@ -512,7 +555,7 @@ fn sanitize_highlights(rules: Vec<HighlightRule>) -> Sanitized<HighlightRule> {
             {
                 return None;
             }
-            if rule.is_regex && !valid_regex(&rule.pattern) {
+            if pattern_truncated || (rule.is_regex && !valid_regex(&rule.pattern)) {
                 rule.enabled = false;
             }
             ids.insert(rule.id.clone());
@@ -520,7 +563,7 @@ fn sanitize_highlights(rules: Vec<HighlightRule>) -> Sanitized<HighlightRule> {
         })
         .collect::<Vec<_>>();
     Sanitized {
-        destructive: items.len() < input_len,
+        lossy: lossy || items.len() < input_len,
         items,
     }
 }
@@ -539,6 +582,7 @@ pub fn load_auto_replies() -> Vec<AutoReplyRule> {
 
 fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Sanitized<AutoReplyRule> {
     let input_len = rules.len();
+    let mut lossy = input_len > MAX_CONFIG_ITEMS;
     let mut ids = HashSet::new();
     let items = rules
         .into_iter()
@@ -548,19 +592,24 @@ fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Sanitized<AutoReplyRule> 
             if rule.id.is_empty() || rule.id.len() > MAX_ID_BYTES || ids.contains(&rule.id) {
                 return None;
             }
-            rule.name = truncate_string(single_line(rule.name.trim()), MAX_NAME_CHARS);
+            let (name, name_truncated) =
+                limit_string(single_line(rule.name.trim()), MAX_NAME_CHARS);
+            lossy |= name_truncated;
+            rule.name = name;
             if rule.name.is_empty() {
                 rule.name = "自动应答".into();
             }
-            rule.match_pattern =
-                truncate_string(rule.match_pattern.trim().to_string(), MAX_PATTERN_CHARS);
-            if rule.match_pattern.is_empty()
+            let (pattern, pattern_truncated) = limit_string(rule.match_pattern, MAX_PATTERN_CHARS);
+            lossy |= pattern_truncated;
+            rule.match_pattern = pattern;
+            if rule.match_pattern.trim().is_empty()
                 || rule.reply_payload.trim().is_empty()
                 || rule.reply_payload.len() > MAX_PAYLOAD_BYTES
             {
                 return None;
             }
-            if !valid_match_mode(&rule.match_mode)
+            if pattern_truncated
+                || !valid_match_mode(&rule.match_mode)
                 || (rule.match_mode == "hex"
                     && codec::parse_hex_bytes(&rule.match_pattern, "invalid").is_err())
                 || (rule.match_mode == "regex" && !valid_regex(&rule.match_pattern))
@@ -573,13 +622,16 @@ fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Sanitized<AutoReplyRule> 
             {
                 rule.enabled = false;
             }
-            rule.delay_ms = rule.delay_ms.min(MAX_AUTO_REPLY_DELAY_MS);
+            if rule.delay_ms > MAX_AUTO_REPLY_DELAY_MS {
+                lossy = true;
+                rule.delay_ms = MAX_AUTO_REPLY_DELAY_MS;
+            }
             ids.insert(rule.id.clone());
             Some(rule)
         })
         .collect::<Vec<_>>();
     Sanitized {
-        destructive: items.len() < input_len,
+        lossy: lossy || items.len() < input_len,
         items,
     }
 }
@@ -594,7 +646,7 @@ pub fn load_sequences() -> Vec<CommandSequence> {
 
 fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Sanitized<CommandSequence> {
     let input_len = sequences.len();
-    let mut destructive = false;
+    let mut lossy = input_len > MAX_CONFIG_ITEMS;
     let mut sequence_ids = HashSet::new();
     let items = sequences
         .into_iter()
@@ -607,11 +659,17 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Sanitized<CommandSeque
             {
                 return None;
             }
-            sequence.name = truncate_string(single_line(sequence.name.trim()), MAX_NAME_CHARS);
+            let (name, name_truncated) =
+                limit_string(single_line(sequence.name.trim()), MAX_NAME_CHARS);
+            lossy |= name_truncated;
+            sequence.name = name;
             if sequence.name.is_empty() {
                 sequence.name = "测试序列".into();
             }
-            sequence.loops = sequence.loops.min(MAX_SEQUENCE_LOOPS);
+            if sequence.loops > MAX_SEQUENCE_LOOPS {
+                lossy = true;
+                sequence.loops = MAX_SEQUENCE_LOOPS;
+            }
             let input_steps = sequence.steps.len();
             sequence.steps.truncate(MAX_SEQUENCE_STEPS);
 
@@ -627,7 +685,10 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Sanitized<CommandSeque
                     {
                         return None;
                     }
-                    step.name = truncate_string(single_line(step.name.trim()), MAX_NAME_CHARS);
+                    let (name, name_truncated) =
+                        limit_string(single_line(step.name.trim()), MAX_NAME_CHARS);
+                    lossy |= name_truncated;
+                    step.name = name;
                     if step.name.is_empty() {
                         step.name = "步骤".into();
                     }
@@ -637,12 +698,23 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Sanitized<CommandSeque
                     {
                         step.enabled = false;
                     }
-                    step.delay_ms = step.delay_ms.min(MAX_SEQUENCE_DELAY_MS);
+                    if step.delay_ms > MAX_SEQUENCE_DELAY_MS {
+                        lossy = true;
+                        step.delay_ms = MAX_SEQUENCE_DELAY_MS;
+                    }
                     if !valid_match_mode(&step.expect_mode) {
                         step.enabled = false;
                     }
-                    step.expect_pattern =
-                        truncate_string(step.expect_pattern.trim().to_string(), MAX_PATTERN_CHARS);
+                    let (pattern, pattern_truncated) =
+                        limit_string(step.expect_pattern, MAX_PATTERN_CHARS);
+                    lossy |= pattern_truncated;
+                    step.expect_pattern = pattern;
+                    if step.expect_pattern.trim().is_empty() {
+                        lossy = true;
+                        step.enabled = false;
+                    } else if pattern_truncated {
+                        step.enabled = false;
+                    }
                     if step.expect_mode == "hex"
                         && !step.expect_pattern.is_empty()
                         && codec::parse_hex_bytes(&step.expect_pattern, "invalid").is_err()
@@ -652,20 +724,24 @@ fn sanitize_sequences(sequences: Vec<CommandSequence>) -> Sanitized<CommandSeque
                     if step.expect_mode == "regex" && !valid_regex(&step.expect_pattern) {
                         step.enabled = false;
                     }
-                    step.timeout_ms = step.timeout_ms.clamp(50, MAX_SEQUENCE_TIMEOUT_MS);
+                    let timeout = step.timeout_ms.clamp(50, MAX_SEQUENCE_TIMEOUT_MS);
+                    if timeout != step.timeout_ms {
+                        lossy = true;
+                    }
+                    step.timeout_ms = timeout;
                     step_ids.insert(step.id.clone());
                     Some(step)
                 })
                 .collect();
             if sequence.steps.len() < input_steps {
-                destructive = true;
+                lossy = true;
             }
             sequence_ids.insert(sequence.id.clone());
             Some(sequence)
         })
         .collect::<Vec<_>>();
-    destructive |= items.len() < input_len;
-    Sanitized { items, destructive }
+    lossy |= items.len() < input_len;
+    Sanitized { items, lossy }
 }
 
 pub fn save_sequences(sequences: &[CommandSequence]) -> io::Result<()> {
@@ -691,21 +767,22 @@ fn parse_json_vec_contents<T>(
 where
     T: DeserializeOwned,
 {
-    let mut destructive_fallback = None;
+    let mut lossy_fallback = None;
     for text in contents {
         if let Ok(items) = serde_json::from_str::<Vec<T>>(&text) {
             let sanitized = sanitize(items);
-            if !sanitized.destructive {
+            if !sanitized.lossy {
                 // Same-length repairs (for example disabling an unsupported
                 // regex) are safe migrations and win immediately.
                 return sanitized.items;
             }
-            // A document that would lose entries may be a damaged primary.
-            // Keep it only as a last resort and try the next backup candidate.
-            destructive_fallback.get_or_insert(sanitized.items);
+            // A document with lost entries or field semantics may be a
+            // damaged primary. Keep it only as a last resort and try the next
+            // backup candidate.
+            lossy_fallback.get_or_insert(sanitized.items);
         }
     }
-    destructive_fallback.unwrap_or_else(defaults)
+    lossy_fallback.unwrap_or_else(defaults)
 }
 
 fn save_json_config<T: Clone + Serialize + DeserializeOwned>(
@@ -923,6 +1000,14 @@ fn supported_regex_subset(pattern: &str) -> bool {
             continue;
         }
 
+        if in_class
+            && matches!(
+                (ch, chars.get(index + 1).copied()),
+                ('&', Some('&')) | ('-', Some('-')) | ('~', Some('~'))
+            )
+        {
+            return false;
+        }
         if ch == '[' && !in_class {
             in_class = true;
             index += 1;
@@ -932,6 +1017,48 @@ fn supported_regex_subset(pattern: &str) -> bool {
             in_class = false;
             index += 1;
             continue;
+        }
+        if !in_class && ch == '{' {
+            let mut cursor = index + 1;
+            let min_start = cursor;
+            while chars
+                .get(cursor)
+                .is_some_and(|character| character.is_ascii_digit())
+            {
+                cursor += 1;
+            }
+            if cursor > min_start {
+                let min = chars[min_start..cursor]
+                    .iter()
+                    .collect::<String>()
+                    .parse::<usize>()
+                    .unwrap_or(usize::MAX);
+                let mut max = min;
+                let mut has_max = false;
+                if chars.get(cursor) == Some(&',') {
+                    cursor += 1;
+                    let max_start = cursor;
+                    while chars
+                        .get(cursor)
+                        .is_some_and(|character| character.is_ascii_digit())
+                    {
+                        cursor += 1;
+                    }
+                    if cursor > max_start {
+                        max = chars[max_start..cursor]
+                            .iter()
+                            .collect::<String>()
+                            .parse::<usize>()
+                            .unwrap_or(usize::MAX);
+                        has_max = true;
+                    }
+                }
+                if chars.get(cursor) == Some(&'}')
+                    && (min > MAX_REGEX_REPEAT || (has_max && max > MAX_REGEX_REPEAT))
+                {
+                    return false;
+                }
+            }
         }
         if !in_class
             && ch == '('
@@ -1004,76 +1131,84 @@ fn normalized_json_matches<T: DeserializeOwned + Serialize>(
     // Loading and backup promotion use the same migration rule: in-place
     // repairs keep the document as a valid backup, while dropped or truncated
     // entries do not.
-    !sanitize(items).destructive
+    !sanitize(items).lossy
 }
 
-fn settings_ini_is_complete(contents: &str) -> bool {
+fn canonical_settings_ini_key(key: &str) -> Option<String> {
+    if let Some(slot) = key
+        .strip_prefix("preset_")
+        .and_then(|slot| slot.parse::<usize>().ok())
+        .filter(|slot| *slot < 8)
+    {
+        return Some(format!("preset_{slot}"));
+    }
+    let group = match key {
+        "port" | "schema_version" => key,
+        "send_mode" | "hex_send" => "send_mode",
+        "view_mode" | "hex_view" => "view_mode",
+        key if SETTINGS_REQUIRED_INI_KEYS.contains(&key) => key,
+        _ => return None,
+    };
+    Some(group.into())
+}
+
+fn inspect_settings_ini(contents: &str) -> IniInspection {
     let contents = contents.strip_prefix('\u{feff}').unwrap_or(contents);
-    let required = [
-        "baud",
-        "bits",
-        "stop",
-        "parity",
-        "flow",
-        "checksum",
-        "text_encoding",
-        "ending",
-        "follow",
-        "show_time",
-        "auto_reconnect",
-        "interval_ms",
-        "frame_mode",
-        "frame_timeout_ms",
-        "frame_header",
-        "frame_footer",
-        "escape_text",
-        "send_mode",
-        "view_mode",
-        "preset_0",
-        "preset_1",
-        "preset_2",
-        "preset_3",
-        "preset_4",
-        "preset_5",
-        "preset_6",
-        "preset_7",
-    ];
+    let (settings, _) = Settings::parse_ini(contents);
     let mut seen = HashSet::new();
     let mut recognized_required = HashSet::new();
+    let mut recognized_any = false;
+    let mut version_seen = false;
 
     for line in contents.lines() {
         let Some((key, _)) = line.split_once('=') else {
             continue;
         };
-        let group = match key {
-            "port" => "port",
-            "send_mode" | "hex_send" => "send_mode",
-            "view_mode" | "hex_view" => "view_mode",
-            "schema_version" => "schema_version",
-            key if required.contains(&key) => key,
-            _ => continue,
+        let Some(group) = canonical_settings_ini_key(key) else {
+            continue;
         };
-        if !seen.insert(group) {
-            return false;
+        if !seen.insert(group.clone()) {
+            return IniInspection::Invalid;
         }
         let (_, recognized) = Settings::parse_ini(line);
         if group == "schema_version" {
             if recognized != 1 {
-                return false;
+                return IniInspection::Invalid;
             }
+            version_seen = true;
+            recognized_any = true;
             continue;
         }
-        if required.contains(&group) {
-            if recognized != 1 {
-                return false;
-            }
+        if group == "port" {
+            recognized_any = true;
+            continue;
+        }
+        if recognized != 1 {
+            return IniInspection::Invalid;
+        }
+        recognized_any = true;
+        if SETTINGS_REQUIRED_INI_KEYS.contains(&group.as_str()) {
             recognized_required.insert(group);
         }
     }
 
-    required
+    if settings.clone().normalized() != settings {
+        return IniInspection::Invalid;
+    }
+    if SETTINGS_REQUIRED_INI_KEYS
         .iter()
         .all(|key| recognized_required.contains(*key))
+    {
+        IniInspection::Complete(settings)
+    } else if !version_seen && recognized_any {
+        IniInspection::LegacyPartial(settings)
+    } else {
+        IniInspection::Invalid
+    }
+}
+
+fn settings_ini_is_complete(contents: &str) -> bool {
+    matches!(inspect_settings_ini(contents), IniInspection::Complete(_))
 }
 
 fn render_ini(settings: &Settings, include_version: bool) -> String {
@@ -1131,6 +1266,11 @@ fn truncate_utf8(value: &mut String, max_bytes: usize) {
 fn truncate_string(mut value: String, max_bytes: usize) -> String {
     truncate_utf8(&mut value, max_bytes);
     value
+}
+
+fn limit_string(value: String, max_bytes: usize) -> (String, bool) {
+    let truncated = value.len() > max_bytes;
+    (truncate_string(value, max_bytes), truncated)
 }
 
 fn normalize_hex_field(value: &str) -> String {
@@ -1358,7 +1498,66 @@ mod tests {
     }
 
     #[test]
-    fn destructive_json_migrations_fall_back_to_the_next_candidate() {
+    fn lossy_json_field_changes_fall_back_to_the_next_candidate() {
+        let long_pattern = "A".repeat(MAX_PATTERN_CHARS + 1);
+        let damaged = serde_json::to_string(&vec![HighlightRule {
+            id: "long".into(),
+            pattern: long_pattern,
+            is_regex: false,
+            color: "red".into(),
+            enabled: true,
+        }])
+        .unwrap();
+        let damaged_bytes = damaged.as_bytes().to_vec();
+        let backup = serde_json::to_string(&vec![HighlightRule {
+            id: "backup".into(),
+            pattern: "OK".into(),
+            is_regex: false,
+            color: "green".into(),
+            enabled: true,
+        }])
+        .unwrap();
+        let parsed = parse_json_vec_contents(
+            vec![damaged, backup],
+            sanitize_highlights,
+            default_highlights,
+        );
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "backup");
+        assert!(!normalized_json_matches(
+            &damaged_bytes,
+            sanitize_highlights
+        ));
+
+        let whitespace_expectation = sanitize_sequences(vec![CommandSequence {
+            id: "seq".into(),
+            name: "seq".into(),
+            loops: 1,
+            stop_on_fail: true,
+            steps: vec![SequenceStep {
+                id: "step".into(),
+                name: "step".into(),
+                enabled: true,
+                payload: "AT".into(),
+                mode: 'T',
+                checksum: 'N',
+                ending: 0,
+                delay_ms: 0,
+                expect_mode: "text".into(),
+                expect_pattern: "   ".into(),
+                timeout_ms: 1000,
+            }],
+        }]);
+        assert!(whitespace_expectation.lossy);
+        assert!(!whitespace_expectation.items[0].steps[0].enabled);
+        assert_eq!(
+            whitespace_expectation.items[0].steps[0].expect_pattern,
+            "   "
+        );
+    }
+
+    #[test]
+    fn item_loss_json_migrations_fall_back_to_the_next_candidate() {
         let damaged = r#"[{"id":"bad","group":"g","name":"n","payload":"","mode":"T","checksum":"N","ending":0}]"#;
         let valid = r#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
         let parsed = parse_json_vec_contents(
@@ -1467,7 +1666,7 @@ mod tests {
     }
 
     #[test]
-    fn config_backup_validation_rejects_destructive_documents_and_accepts_safe_migrations() {
+    fn config_backup_validation_rejects_lossy_documents_and_accepts_safe_migrations() {
         let valid = br#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
         let normalized = br#"[{"id":" ok ","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
         let duplicate = br#"[{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0},{"id":"ok","group":"g","name":"n","payload":"AT","mode":"T","checksum":"N","ending":0}]"#;
@@ -1478,6 +1677,49 @@ mod tests {
         assert!(!normalized_json_matches(duplicate, sanitize_commands));
         assert!(normalized_json_matches(legacy_regex, sanitize_highlights));
     }
+    #[test]
+    fn ini_field_truncation_and_invalid_versions_are_not_complete() {
+        let long_port = Settings {
+            port: "P".repeat(MAX_NAME_CHARS + 1),
+            ..Settings::default()
+        };
+        assert!(!settings_ini_is_complete(&render_ini(&long_port, true)));
+        assert!(matches!(
+            inspect_settings_ini(&render_ini(&long_port, true)),
+            IniInspection::Invalid
+        ));
+
+        let long_preset = Settings {
+            presets: {
+                let mut presets = vec![String::new(); 8];
+                presets[0] = "A".repeat(MAX_PRESET_BYTES + 1);
+                presets
+            },
+            ..Settings::default()
+        };
+        assert!(!settings_ini_is_complete(&render_ini(&long_preset, true)));
+
+        let canonical = render_ini(&Settings::default(), true);
+        assert!(matches!(
+            inspect_settings_ini("baud=115200\n"),
+            IniInspection::LegacyPartial(_)
+        ));
+        assert!(matches!(
+            inspect_settings_ini(&canonical.replace("schema_version=1", "schema_version=2")),
+            IniInspection::Invalid
+        ));
+        let with_port = canonical.replace("port=\n", "port=COM1\n");
+        assert!(matches!(
+            inspect_settings_ini(&format!("{with_port}port=COM2\n")),
+            IniInspection::Invalid
+        ));
+        let duplicate_preset = canonical.replace("preset_0=\n", "preset_00=41\n") + "preset_0=42\n";
+        assert!(matches!(
+            inspect_settings_ini(&duplicate_preset),
+            IniInspection::Invalid
+        ));
+    }
+
     #[test]
     fn settings_backup_validation_requires_a_complete_version_marker() {
         let settings = Settings::default();
@@ -1743,9 +1985,12 @@ mod tests {
         assert!(!valid_regex(r"\123"));
         assert!(!valid_regex(r"\B{start}"));
         assert!(!valid_regex(r"\p{L}"));
+        assert!(!valid_regex("[a&&b]"));
+        assert!(!valid_regex("a{1000}"));
         assert!(!valid_regex(&"中".repeat(1366)));
         assert!(!valid_regex("("));
         assert!(valid_regex(r"\bOK\b"));
+        assert!(valid_regex("a{256}"));
 
         let highlights = sanitize_highlights(vec![HighlightRule {
             id: "bad-regex".into(),

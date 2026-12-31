@@ -56,11 +56,14 @@ interface ParsedJustFloatFrame {
   end: number;
 }
 
-function parseJustFloatFrames(bytes: number[]): ParsedJustFloatFrame[] {
+function parseJustFloatFramesFrom(
+  bytes: number[],
+  start: number
+): ParsedJustFloatFrame[] {
   const frames: ParsedJustFloatFrame[] = [];
-  let frameStart = 0;
+  let frameStart = start;
 
-  for (let i = 0; i <= bytes.length - 4; i++) {
+  for (let i = start; i <= bytes.length - 4; i++) {
     if (isJustFloatTail(bytes, i)) {
       const payloadLen = i - frameStart;
       if (payloadLen >= 4 && payloadLen % 4 === 0) {
@@ -93,6 +96,10 @@ function parseJustFloatFrames(bytes: number[]): ParsedJustFloatFrame[] {
   return frames;
 }
 
+function parseJustFloatFrames(bytes: number[]): ParsedJustFloatFrame[] {
+  return parseJustFloatFramesFrom(bytes, 0);
+}
+
 function parseJustFloat(bytes: number[]): { channels: string[]; values: number[] }[] {
   return parseJustFloatFrames(bytes).map(({ channels, values }) => ({ channels, values }));
 }
@@ -102,6 +109,23 @@ function parseJustFloat(bytes: number[]): { channels: string[]; values: number[]
  * starts at a JustFloat boundary, so blindly parsing offset 0 can reinterpret
  * an aligned banner (for example "ABC\n") as floating-point channel data.
  */
+function completeNonNumericLinePrefixLength(bytes: number[]): number {
+  const lastNewline = bytes.lastIndexOf(0x0a);
+  if (lastNewline < 0) return 0;
+  const completeBytes = bytes.slice(0, lastNewline + 1);
+  let completeText: string;
+  try {
+    completeText = strictUtf8Decoder.decode(new Uint8Array(completeBytes));
+  } catch {
+    return 0;
+  }
+  if (!isPrintableText(completeText)) return 0;
+  if (completeText.split("\n").some((line) => parseTextLine(line) !== null)) {
+    return 0;
+  }
+  return completeBytes.length;
+}
+
 function printablePrefixLength(bytes: number[]): number {
   let end = 0;
   while (end < bytes.length) {
@@ -131,6 +155,69 @@ function printablePrefixLength(bytes: number[]): number {
     end += 1;
   }
   return end;
+}
+
+function findAutoJustFloatFrames(
+  bytes: number[]
+): { frames: ParsedJustFloatFrame[]; start: number } | null {
+  const linePrefix = completeNonNumericLinePrefixLength(bytes);
+  if (linePrefix > 0) {
+    const frames = parseJustFloatFramesFrom(bytes, linePrefix);
+    if (frames.length > 0 && frames[0].start === linePrefix) {
+      return { frames, start: linePrefix };
+    }
+  }
+
+  // A printable prefix can also be part of a real float payload. Prefer a
+  // validated frame at offset 0 before stripping anything.
+  const direct = parseJustFloatFramesFrom(bytes, 0);
+  if (direct.length > 0 && direct[0].start === 0) {
+    return { frames: direct, start: 0 };
+  }
+
+  const printablePrefix = printablePrefixLength(bytes);
+  if (printablePrefix > 0) {
+    const frames = parseJustFloatFramesFrom(bytes, printablePrefix);
+    if (frames.length > 0 && frames[0].start === printablePrefix) {
+      return { frames, start: printablePrefix };
+    }
+  }
+
+  // Resynchronize after a short non-printable prefix, such as a stray NUL.
+  for (let tail = 4; tail <= bytes.length - 4; tail++) {
+    if (!isJustFloatTail(bytes, tail)) continue;
+    let start = tail - 4 * Math.floor((tail - 1) / 4);
+    for (; start <= tail - 4; start += 4) {
+      const frames = parseJustFloatFramesFrom(bytes, start);
+      if (frames.length > 0 && frames[0].start === start) {
+        return { frames, start };
+      }
+    }
+  }
+  return null;
+}
+
+function hasIncompleteUtf8Suffix(bytes: number[]): boolean {
+  if (bytes.length === 0) return false;
+  let leadIndex = bytes.length - 1;
+  let continuations = 0;
+  while (
+    leadIndex >= 0 &&
+    bytes[leadIndex] >= 0x80 &&
+    bytes[leadIndex] <= 0xbf &&
+    continuations < 3
+  ) {
+    leadIndex -= 1;
+    continuations += 1;
+  }
+  if (leadIndex < 0) return false;
+  const lead = bytes[leadIndex];
+  let width = 0;
+  if ((lead & 0xe0) === 0xc0) width = 2;
+  else if ((lead & 0xf0) === 0xe0) width = 3;
+  else if ((lead & 0xf8) === 0xf0) width = 4;
+  if (width === 0) return false;
+  return continuations + 1 < width;
 }
 
 const NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -209,9 +296,10 @@ export function extractPlotFrames(
   }
 
   if (protocol === "auto") {
-    const prefix = printablePrefixLength(bytes);
-    const jf = parseJustFloat(bytes.slice(prefix));
-    if (jf.length > 0) return jf;
+    const detected = findAutoJustFloatFrames(bytes);
+    if (detected) {
+      return detected.frames.map(({ channels, values }) => ({ channels, values }));
+    }
   }
 
   const text = utf8Decoder.decode(new Uint8Array(bytes));
@@ -292,24 +380,6 @@ export class PlotStreamDecoder {
     this.autoSegments.push({ bytes: [...packet.bytes], time: packet.time });
 
     while (this.autoBuffer.length > 0) {
-      // In auto mode, only treat bytes after a printable banner as a
-      // JustFloat candidate. Trying raw offset 0 would let aligned text
-      // ("ABC\n") masquerade as one 8-byte frame.
-      const printablePrefix = printablePrefixLength(this.autoBuffer);
-      if (printablePrefix < this.autoBuffer.length) {
-        const candidate = this.autoBuffer.slice(printablePrefix);
-        const probe = parseJustFloatFrames(candidate);
-        if (probe.length > 0) {
-          if (printablePrefix > 0) {
-            this.dropAutoPrefix(printablePrefix);
-          }
-          this.mode = "justfloat";
-          return this.takeAutoSegments().flatMap((segment) =>
-            this.appendBinary(segment.time, segment.bytes)
-          );
-        }
-      }
-
       const lastNewline = this.autoBuffer.lastIndexOf(0x0a);
       if (lastNewline >= 0) {
         const completeBytes = this.autoBuffer.slice(0, lastNewline + 1);
@@ -317,13 +387,10 @@ export class PlotStreamDecoder {
         try {
           completeText = strictUtf8Decoder.decode(new Uint8Array(completeBytes));
         } catch {
-          this.mode = "justfloat";
-          return this.takeAutoSegments().flatMap((segment) =>
-            this.appendBinary(segment.time, segment.bytes)
-          );
+          completeText = "";
         }
 
-        if (isPrintableText(completeText)) {
+        if (isPrintableText(completeText) && completeText.length > 0) {
           if (completeText.split("\n").some((line) => parseTextLine(line) !== null)) {
             this.mode = "text";
             return this.takeAutoSegments().flatMap((segment) =>
@@ -331,11 +398,20 @@ export class PlotStreamDecoder {
             );
           }
 
-          // A banner or log line is not valid telemetry. Drop complete
-          // non-numeric lines and keep probing the remaining bytes.
+          // A banner or log line is not valid telemetry. Drop it before any
+          // JustFloat probe so aligned text cannot masquerade as float data.
           this.dropAutoPrefix(completeBytes.length);
           continue;
         }
+      }
+
+      const detected = findAutoJustFloatFrames(this.autoBuffer);
+      if (detected) {
+        if (detected.start > 0) this.dropAutoPrefix(detected.start);
+        this.mode = "justfloat";
+        return this.takeAutoSegments().flatMap((segment) =>
+          this.appendBinary(segment.time, segment.bytes)
+        );
       }
 
       let decoded = "";
@@ -396,6 +472,7 @@ export class PlotStreamDecoder {
     const lineStartTime =
       this.textLineTime || this.pendingDecoderTime || time;
     const decoded = this.textDecoder.decode(new Uint8Array(bytes), { stream: true });
+    const endedWithIncompleteUtf8 = hasIncompleteUtf8Suffix(bytes);
     if (!decoded) {
       if (!hadFullPartialLine) {
         this.pendingDecoderTime ||= time;
@@ -444,6 +521,9 @@ export class PlotStreamDecoder {
       if (code >= 0xd800 && code <= 0xdbff) start += 1;
       this.textLine = this.textLine.slice(start);
       this.textLineTime = time;
+    }
+    if (this.textLine.length === 0 && endedWithIncompleteUtf8) {
+      this.pendingDecoderTime = time;
     }
     return frames;
   }

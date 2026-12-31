@@ -23,6 +23,7 @@ export interface StreamSnapshot {
   byteStart: number;
   byteEnd: number;
   text: string;
+  textPrefix: string;
   textStart: number;
   textEnd: number;
 }
@@ -46,6 +47,20 @@ function createDecoder(encoding: TextEncoding): TextDecoder {
   }
 }
 
+function lastCodePoint(text: string): string {
+  if (!text) return "";
+  const last = text.charCodeAt(text.length - 1);
+  if (
+    last >= 0xdc00 &&
+    last <= 0xdfff &&
+    text.length > 1
+  ) {
+    const previous = text.charCodeAt(text.length - 2);
+    if (previous >= 0xd800 && previous <= 0xdbff) return text.slice(-2);
+  }
+  return text.slice(-1);
+}
+
 function trimTextBuffer(text: string, excess: number): { text: string; dropped: number } {
   let dropped = Math.min(excess, text.length);
   if (dropped > 0 && dropped < text.length) {
@@ -65,6 +80,7 @@ export class RxAnalysisStream {
   private byteBase = 0;
   private byteEnd = 0;
   private textData = "";
+  private textPrefix = "";
   private textBase = 0;
   private textEnd = 0;
 
@@ -96,6 +112,7 @@ export class RxAnalysisStream {
         this.textData,
         this.textData.length - MAX_STREAM_TEXT
       );
+      this.textPrefix = lastCodePoint(this.textData.slice(0, trimmed.dropped));
       this.textData = trimmed.text;
       this.textBase += trimmed.dropped;
       this.textEnd = this.textBase + this.textData.length;
@@ -111,6 +128,7 @@ export class RxAnalysisStream {
       byteStart: this.byteBase,
       byteEnd: this.byteEnd,
       text: this.textData,
+      textPrefix: this.textPrefix,
       textStart: this.textBase,
       textEnd: this.textEnd,
     };
@@ -232,13 +250,12 @@ function matchRegex(
   const regex = state.regex;
   if (!regex || !state.pattern) return false;
 
-  // A trim makes the retained window look like the start of the stream. A
-  // newline sentinel cannot satisfy ^, \A, or dot, so we can preserve real
-  // start-anchor semantics while still finding unanchored matches later in the
-  // window.
-  const sentinel = snapshot.textStart > 0 ? "\n" : "";
-  const matchText = sentinel + snapshot.text;
-  const textOffset = sentinel.length;
+  // A trim makes the retained window look like the start of the stream. Keep
+  // the preceding real code point as context so start anchors cannot match a
+  // fake boundary and \b / \B still observe the actual adjacent character.
+  const prefix = snapshot.textStart > 0 ? snapshot.textPrefix : "";
+  const matchText = prefix + snapshot.text;
+  const textOffset = prefix.length;
   const relativeFloor =
     textOffset + Math.max(0, state.textCursor - snapshot.textStart);
   const span = findRegexSpan(regex, matchText, relativeFloor, (candidate) => {

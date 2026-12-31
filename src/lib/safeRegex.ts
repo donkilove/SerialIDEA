@@ -2,6 +2,7 @@ import { RE2JS, type Matcher } from "re2js";
 
 const MAX_REGEX_LENGTH = 4096;
 const MAX_REGEX_PROGRAM_SIZE = 20_000;
+const MAX_REGEX_REPEAT = 256;
 const MAX_MATCHES_PER_SCAN = 512;
 
 export type SafeRegex = RE2JS;
@@ -28,7 +29,7 @@ export function compileSafeRegex(pattern: string): SafeRegex | null {
 export function validateSafeRegex(pattern: string): string | null {
   if (!pattern.trim()) return "请输入匹配条件";
   if (!isSupportedRegexSubset(pattern)) {
-    return "正则表达式包含不受支持的语法（例如八进制/反向引用、\\p 属性、\\Q...\\E、\\B{...} 或内联标志）";
+    return "正则表达式包含不受支持的语法（例如八进制/反向引用、\\p 属性、\\Q...\\E、\\B{...}、字符类集合运算或超大重复次数）";
   }
   if (new TextEncoder().encode(pattern).length > MAX_REGEX_LENGTH) {
     return `正则表达式不能超过 ${MAX_REGEX_LENGTH} 个 UTF-8 字节`;
@@ -129,6 +130,12 @@ function isSupportedRegexSubset(pattern: string): boolean {
       continue;
     }
 
+    if (inClass) {
+      const next = chars[i + 1];
+      if ((char === "&" && next === "&") || (char === "-" && next === "-") || (char === "~" && next === "~")) {
+        return false;
+      }
+    }
     if (char === "[" && !inClass) {
       inClass = true;
       continue;
@@ -136,6 +143,27 @@ function isSupportedRegexSubset(pattern: string): boolean {
     if (char === "]" && inClass) {
       inClass = false;
       continue;
+    }
+    if (!inClass && char === "{") {
+      let cursor = i + 1;
+      const minStart = cursor;
+      while (cursor < chars.length && /[0-9]/.test(chars[cursor])) cursor += 1;
+      if (cursor > minStart) {
+        const min = Number(chars.slice(minStart, cursor).join(""));
+        let max = min;
+        let hasMax = false;
+        if (chars[cursor] === ",") {
+          const maxStart = ++cursor;
+          while (cursor < chars.length && /[0-9]/.test(chars[cursor])) cursor += 1;
+          if (cursor > maxStart) {
+            max = Number(chars.slice(maxStart, cursor).join(""));
+            hasMax = true;
+          }
+        }
+        if (chars[cursor] === "}" && (min > MAX_REGEX_REPEAT || (hasMax && max > MAX_REGEX_REPEAT))) {
+          return false;
+        }
+      }
     }
     if (!inClass && char === "(" && chars[i + 1] === "?") {
       const flag = chars[i + 2];

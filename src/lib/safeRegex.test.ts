@@ -28,6 +28,14 @@ describe("linear-time user regex", () => {
     expect(compileSafeRegex("[\\d]")).not.toBeNull();
   });
 
+  it("rejects Rust-specific character classes and oversized repetitions", () => {
+    expect(compileSafeRegex("[a&&b]")).toBeNull();
+    expect(compileSafeRegex("[a--b]")).toBeNull();
+    expect(compileSafeRegex("a{1000}")).toBeNull();
+    expect(compileSafeRegex("a{257,}")).toBeNull();
+    expect(compileSafeRegex("a{256}")).not.toBeNull();
+  });
+
   it("rejects regex syntax that differs from the backend subset", () => {
     expect(compileSafeRegex("\\Qa.b\\E")).toBeNull();
     expect(compileSafeRegex("(?x)a b")).toBeNull();

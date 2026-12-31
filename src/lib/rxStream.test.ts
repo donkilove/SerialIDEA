@@ -138,6 +138,19 @@ describe("RX cross-packet stream", () => {
     expect(findNewStreamMatch(stream, state)).toBe(false);
   });
 
+  it("preserves word-boundary context at a trimmed stream boundary", () => {
+    const boundaryMatches = new RxAnalysisStream(1, "utf-8");
+    const boundaryState = createStreamPatternState(boundaryMatches, "regex", "\\bOK\\b");
+    boundaryMatches.append(bytes("XOK " + "a".repeat(65_533)));
+    expect(boundaryMatches.snapshot().textStart).toBe(1);
+    expect(findNewStreamMatch(boundaryMatches, boundaryState)).toBe(false);
+
+    const nonBoundaryMatches = new RxAnalysisStream(2, "utf-8");
+    const nonBoundaryState = createStreamPatternState(nonBoundaryMatches, "regex", "\\BOK");
+    nonBoundaryMatches.append(bytes("XOK " + "a".repeat(65_533)));
+    expect(findNewStreamMatch(nonBoundaryMatches, nonBoundaryState)).toBe(true);
+  });
+
   it("does not rescan dense historical regex matches for every packet", () => {
     const stream = new RxAnalysisStream(1, "utf-8");
     const state = createStreamPatternState(stream, "regex", "A");
