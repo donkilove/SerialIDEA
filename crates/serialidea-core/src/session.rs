@@ -1,11 +1,14 @@
+use crate::automation::{ReadyAutoReply, RxAutomationEngine, SequenceRunState, run_sequence_loop};
 use crate::codec::{Log, Packet};
 use crate::link::{self, Config, Event, LineStates, LinkHandle};
 use crate::plotter::{PlotProtocol, PlotSample, PlotterSnapshot, PlotterState};
+use crate::rx_stream::TextEncoding;
+use crate::settings::{self, AutoReplyRule, CommandSequence};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
     mpsc::{Receiver, RecvTimeoutError, Sender},
 };
@@ -68,6 +71,13 @@ pub enum SessionEvent {
         samples: Vec<PlotSample>,
         plot_epoch: u64,
     },
+    AutoReplyHits {
+        hits: HashMap<String, u64>,
+    },
+    SequenceStatus {
+        running: bool,
+        state: Option<SequenceRunState>,
+    },
     Error {
         message: String,
     },
@@ -84,9 +94,19 @@ pub struct SessionBatch {
 
 const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_millis(2000);
 
+type SharedSink = Arc<Mutex<Box<dyn BatchSink>>>;
+
+fn send_to_sink(sink: &SharedSink, batch: SessionBatch) {
+    if let Ok(guard) = sink.lock() {
+        let _ = guard.send(batch);
+    }
+}
+
 struct ActiveConnection {
+    generation: u64,
     link: LinkHandle,
     stop_pump: Arc<AtomicBool>,
+    sink: SharedSink,
 }
 
 impl ActiveConnection {
@@ -99,18 +119,45 @@ impl ActiveConnection {
 struct SessionRecord {
     log: Arc<Mutex<Log>>,
     plotter: Arc<Mutex<PlotterState>>,
+    automation: Arc<(Mutex<RxAutomationEngine>, Condvar)>,
     active: Option<ActiveConnection>,
 }
 
 type PendingPacket = (u64, Packet);
 type PendingPlotSample = (u64, PlotSample);
 
-#[derive(Default)]
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionRecord>>,
+    auto_reply_rules: Mutex<Vec<AutoReplyRule>>,
+}
+
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+            auto_reply_rules: Mutex::new(settings::load_auto_replies()),
+        }
+    }
 }
 
 impl SessionManager {
+    fn new_record(&self) -> SessionRecord {
+        let rules = self
+            .auto_reply_rules
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        SessionRecord {
+            log: Arc::new(Mutex::new(Log::default())),
+            plotter: Arc::new(Mutex::new(PlotterState::default())),
+            automation: Arc::new((
+                Mutex::new(RxAutomationEngine::new(TextEncoding::Utf8, rules)),
+                Condvar::new(),
+            )),
+            active: None,
+        }
+    }
+
     pub fn connect(
         &self,
         session_id: String,
@@ -120,24 +167,25 @@ impl SessionManager {
         sink: impl BatchSink,
     ) -> Result<(), String> {
         // Step 1: Mark the new generation and detach any prior connection while holding the lock.
-        let (prev_active, log, plotter) = {
+        let (prev_active, log, plotter, automation) = {
             let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
             let record = sessions
                 .entry(session_id.clone())
-                .or_insert_with(|| SessionRecord {
-                    log: Arc::new(Mutex::new(Log::default())),
-                    plotter: Arc::new(Mutex::new(PlotterState::default())),
-                    active: None,
-                });
+                .or_insert_with(|| self.new_record());
             record
                 .log
                 .lock()
                 .map_err(|_| "日志锁异常")?
                 .set_connection_generation(generation);
+            if let Ok(mut auto) = record.automation.0.lock() {
+                auto.cancel_sequence();
+            }
+            record.automation.1.notify_all();
             (
                 record.active.take(),
                 record.log.clone(),
                 record.plotter.clone(),
+                record.automation.clone(),
             )
         };
 
@@ -165,10 +213,13 @@ impl SessionManager {
 
         let (handle, events) = link::open(config).split();
         let stop_pump = Arc::new(AtomicBool::new(false));
+        let shared_sink: SharedSink = Arc::new(Mutex::new(Box::new(sink)));
 
         record.active = Some(ActiveConnection {
-            link: handle,
+            generation,
+            link: handle.clone(),
             stop_pump: stop_pump.clone(),
+            sink: shared_sink.clone(),
         });
 
         let pump_stop = stop_pump;
@@ -181,11 +232,13 @@ impl SessionManager {
                     pump_session_id,
                     generation,
                     events,
+                    handle,
                     log,
                     plotter,
+                    automation,
                     preserve_log,
                     pump_stop,
-                    sink,
+                    shared_sink,
                 );
             })
             .map_err(|err| format!("无法启动事件推送线程：{err}"))?;
@@ -194,17 +247,23 @@ impl SessionManager {
     }
 
     pub fn disconnect(&self, session_id: &str) -> Result<(), String> {
-        let prev = {
+        let (prev, automation) = {
             let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
             if let Some(record) = sessions.get_mut(session_id) {
                 if let Ok(mut log) = record.log.lock() {
                     log.set_connection_generation(0);
                 }
-                record.active.take()
+                (record.active.take(), Some(record.automation.clone()))
             } else {
-                None
+                (None, None)
             }
         };
+        if let Some(auto) = automation {
+            if let Ok(mut guard) = auto.0.lock() {
+                guard.on_disconnect();
+            }
+            auto.1.notify_all();
+        }
         if let Some(active) = prev {
             active.stop_and_wait();
         }
@@ -212,15 +271,23 @@ impl SessionManager {
     }
 
     pub fn remove_session(&self, session_id: &str) -> Result<(), String> {
-        let prev = {
+        let (prev, automation) = {
             let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            sessions.remove(session_id).and_then(|mut record| {
-                if let Ok(mut log) = record.log.lock() {
-                    log.set_connection_generation(0);
-                }
-                record.active.take()
-            })
+            sessions
+                .remove(session_id)
+                .map_or((None, None), |mut record| {
+                    if let Ok(mut log) = record.log.lock() {
+                        log.set_connection_generation(0);
+                    }
+                    (record.active.take(), Some(record.automation))
+                })
         };
+        if let Some(auto) = automation {
+            if let Ok(mut guard) = auto.0.lock() {
+                guard.on_disconnect();
+            }
+            auto.1.notify_all();
+        }
         if let Some(active) = prev {
             active.stop_and_wait();
         }
@@ -241,7 +308,29 @@ impl SessionManager {
     }
 
     pub fn send_file(&self, session_id: &str, path: PathBuf) -> Result<(), String> {
-        self.get_link(session_id)?.send_file(path)
+        let (link, automation) = {
+            let sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+            let record = sessions
+                .get(session_id)
+                .ok_or_else(|| "请先连接串口".to_string())?;
+            let active = record
+                .active
+                .as_ref()
+                .ok_or_else(|| "请先连接串口".to_string())?;
+            (active.link.clone(), record.automation.clone())
+        };
+        if let Ok(mut guard) = automation.0.lock() {
+            guard.set_file_sending(true);
+            guard.cancel_sequence();
+        }
+        automation.1.notify_all();
+        if let Err(err) = link.send_file(path) {
+            if let Ok(mut guard) = automation.0.lock() {
+                guard.set_file_sending(false);
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub fn cancel_file(&self, session_id: &str) -> Result<(), String> {
@@ -297,11 +386,7 @@ impl SessionManager {
         let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
         let record = sessions
             .entry(session_id.to_string())
-            .or_insert_with(|| SessionRecord {
-                log: Arc::new(Mutex::new(Log::default())),
-                plotter: Arc::new(Mutex::new(PlotterState::default())),
-                active: None,
-            });
+            .or_insert_with(|| self.new_record());
         let log = record.log.lock().map_err(|_| "日志锁异常")?;
         let mut plotter = record.plotter.lock().map_err(|_| "波形状态锁异常")?;
         if !enabled {
@@ -341,6 +426,152 @@ impl SessionManager {
         }
     }
 
+    pub fn set_session_encoding(
+        &self,
+        session_id: &str,
+        encoding: TextEncoding,
+    ) -> Result<(), String> {
+        let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        let record = sessions
+            .entry(session_id.to_string())
+            .or_insert_with(|| self.new_record());
+        let mut guard = record.automation.0.lock().map_err(|_| "自动化状态锁异常")?;
+        guard.set_encoding(encoding);
+        Ok(())
+    }
+
+    pub fn set_session_auto_reply(&self, session_id: &str, enabled: bool) -> Result<(), String> {
+        let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        let record = sessions
+            .entry(session_id.to_string())
+            .or_insert_with(|| self.new_record());
+        let mut guard = record.automation.0.lock().map_err(|_| "自动化状态锁异常")?;
+        guard.set_auto_reply_enabled(enabled);
+        Ok(())
+    }
+
+    pub fn set_auto_reply_rules(&self, rules: Vec<AutoReplyRule>) -> Result<(), String> {
+        {
+            let mut global = self
+                .auto_reply_rules
+                .lock()
+                .map_err(|_| "自动应答规则锁异常")?;
+            *global = rules.clone();
+        }
+        let sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        for record in sessions.values() {
+            if let Ok(mut guard) = record.automation.0.lock() {
+                guard.set_auto_reply_rules(rules.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn reset_auto_reply_hits(&self, session_id: &str) -> Result<(), String> {
+        let sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        if let Some(record) = sessions.get(session_id)
+            && let Ok(mut guard) = record.automation.0.lock()
+        {
+            let _ = guard.reset_hits();
+        }
+        Ok(())
+    }
+
+    pub fn start_sequence(
+        &self,
+        session_id: &str,
+        sequence: CommandSequence,
+    ) -> Result<(), String> {
+        if !sequence.steps.iter().any(|s| s.enabled) {
+            return Err("该序列没有已启用的步骤".into());
+        }
+        let (generation, link, sink, log, automation) = {
+            let sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+            let record = sessions
+                .get(session_id)
+                .ok_or_else(|| "请先连接串口后再运行序列".to_string())?;
+            let active = record
+                .active
+                .as_ref()
+                .ok_or_else(|| "请先连接串口后再运行序列".to_string())?;
+            let file_sending = record
+                .automation
+                .0
+                .lock()
+                .map(|g| g.file_sending())
+                .unwrap_or(false);
+            if file_sending {
+                return Err("文件发送期间无法运行序列".into());
+            }
+            (
+                active.generation,
+                active.link.clone(),
+                active.sink.clone(),
+                record.log.clone(),
+                record.automation.clone(),
+            )
+        };
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = automation.0.lock().map_err(|_| "自动化状态锁异常")?;
+            guard.register_sequence_cancel(cancel.clone());
+        }
+        automation.1.notify_all();
+
+        let seq_session_id = session_id.to_string();
+        thread::Builder::new()
+            .name(format!("serial-seq-{session_id}"))
+            .spawn(move || {
+                run_sequence_loop(
+                    sequence,
+                    automation,
+                    cancel,
+                    move |bytes| link.send(bytes),
+                    move |running, state| {
+                        let (still_current, clear_epoch) = log
+                            .lock()
+                            .map(|g| (g.connection_generation() == generation, g.clear_epoch()))
+                            .unwrap_or((false, 0));
+                        if !still_current {
+                            return;
+                        }
+                        send_to_sink(
+                            &sink,
+                            SessionBatch {
+                                session_id: seq_session_id.clone(),
+                                generation,
+                                clear_epoch,
+                                events: vec![SessionEvent::SequenceStatus {
+                                    running,
+                                    state: Some(state),
+                                }],
+                            },
+                        );
+                    },
+                );
+            })
+            .map_err(|err| format!("无法启动序列线程：{err}"))?;
+
+        Ok(())
+    }
+
+    pub fn stop_sequence(&self, session_id: &str) -> Result<(), String> {
+        let automation = {
+            let sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
+            sessions
+                .get(session_id)
+                .map(|record| record.automation.clone())
+        };
+        if let Some(auto) = automation {
+            if let Ok(mut guard) = auto.0.lock() {
+                guard.cancel_sequence();
+            }
+            auto.1.notify_all();
+        }
+        Ok(())
+    }
+
     pub fn with_log<F, R>(&self, session_id: &str, f: F) -> Result<R, String>
     where
         F: FnOnce(&Log) -> R,
@@ -356,16 +587,37 @@ impl SessionManager {
     }
 }
 
+fn dispatch_ready_replies(
+    replies: Vec<ReadyAutoReply>,
+    link: &LinkHandle,
+    automation: &(Mutex<RxAutomationEngine>, Condvar),
+    pending_events: &mut Vec<SessionEvent>,
+) -> bool {
+    let mut dispatched = false;
+    for reply in replies {
+        if link.send(reply.wire_bytes).is_ok()
+            && let Ok(mut guard) = automation.0.lock()
+        {
+            let hits = guard.record_hit(&reply.rule_id);
+            pending_events.push(SessionEvent::AutoReplyHits { hits });
+            dispatched = true;
+        }
+    }
+    dispatched
+}
+
 #[allow(clippy::too_many_arguments)]
-fn pump_events<S: BatchSink>(
+fn pump_events(
     session_id: String,
     generation: u64,
     events_rx: Receiver<Event>,
+    link: LinkHandle,
     log: Arc<Mutex<Log>>,
     plotter: Arc<Mutex<PlotterState>>,
+    automation: Arc<(Mutex<RxAutomationEngine>, Condvar)>,
     preserve_log: bool,
     stop: Arc<AtomicBool>,
-    sink: S,
+    sink: SharedSink,
 ) {
     const FLUSH_INTERVAL: Duration = Duration::from_millis(20);
     let mut pending_packets: Vec<PendingPacket> = Vec::with_capacity(64);
@@ -435,7 +687,7 @@ fn pump_events<S: BatchSink>(
                 clear_epoch,
                 events: std::mem::take(events),
             };
-            let _ = sink.send(batch);
+            send_to_sink(&sink, batch);
         }
         true
     };
@@ -443,7 +695,13 @@ fn pump_events<S: BatchSink>(
     let mut had_loss_update = false;
 
     while !stop.load(Ordering::Acquire) {
-        match events_rx.recv_timeout(FLUSH_INTERVAL) {
+        let wait_timeout = automation
+            .0
+            .lock()
+            .map(|guard| guard.next_reply_wait(Instant::now(), FLUSH_INTERVAL))
+            .unwrap_or(FLUSH_INTERVAL);
+
+        match events_rx.recv_timeout(wait_timeout) {
             Ok(event) => {
                 let mut urgent = false;
                 match event {
@@ -466,6 +724,10 @@ fn pump_events<S: BatchSink>(
                         if !preserve_log && let Ok(mut p_guard) = plotter.lock() {
                             p_guard.clear();
                         }
+                        if let Ok(mut a_guard) = automation.0.lock() {
+                            a_guard.on_connect_opened(generation, preserve_log);
+                        }
+                        automation.1.notify_all();
                         pending_packets.clear();
                         pending_plot_samples.clear();
                         pending_events.push(SessionEvent::Opened);
@@ -482,15 +744,40 @@ fn pump_events<S: BatchSink>(
                             )
                         });
                         if let Some(packet_entry) = pending {
-                            if !tx
-                                && let Ok(mut p_guard) = plotter.lock()
-                                && p_guard.enabled()
-                            {
-                                let plot_epoch = p_guard.epoch();
-                                for sample in
-                                    p_guard.push_rx(&packet_entry.1.time, &packet_entry.1.bytes)
+                            if !tx {
+                                if let Ok(mut p_guard) = plotter.lock()
+                                    && p_guard.enabled()
                                 {
-                                    pending_plot_samples.push((plot_epoch, sample));
+                                    let plot_epoch = p_guard.epoch();
+                                    for sample in
+                                        p_guard.push_rx(&packet_entry.1.time, &packet_entry.1.bytes)
+                                    {
+                                        pending_plot_samples.push((plot_epoch, sample));
+                                    }
+                                }
+                                let (immediate, seq_matched) = automation
+                                    .0
+                                    .lock()
+                                    .map(|mut a_guard| {
+                                        a_guard.ingest_rx(
+                                            generation,
+                                            &packet_entry.1.bytes,
+                                            Instant::now(),
+                                        )
+                                    })
+                                    .unwrap_or_default();
+                                if seq_matched {
+                                    automation.1.notify_all();
+                                }
+                                if !immediate.is_empty()
+                                    && dispatch_ready_replies(
+                                        immediate,
+                                        &link,
+                                        &automation,
+                                        &mut pending_events,
+                                    )
+                                {
+                                    urgent = true;
                                 }
                             }
                             pending_packets.push(packet_entry);
@@ -526,6 +813,9 @@ fn pump_events<S: BatchSink>(
                         urgent = true;
                     }
                     Event::FileFinished { cancelled, error } => {
+                        if let Ok(mut a_guard) = automation.0.lock() {
+                            a_guard.set_file_sending(false);
+                        }
                         pending_events.push(SessionEvent::FileFinished { cancelled, error });
                         urgent = true;
                     }
@@ -534,6 +824,10 @@ fn pump_events<S: BatchSink>(
                         urgent = true;
                     }
                     Event::Error(message) => {
+                        if let Ok(mut a_guard) = automation.0.lock() {
+                            a_guard.on_disconnect();
+                        }
+                        automation.1.notify_all();
                         pending_events.push(SessionEvent::Error { message });
                         let _ = flush(
                             &mut pending_packets,
@@ -546,6 +840,18 @@ fn pump_events<S: BatchSink>(
                         return;
                     }
                 }
+
+                let due = automation
+                    .0
+                    .lock()
+                    .map(|mut a_guard| a_guard.take_due_replies(generation, Instant::now()))
+                    .unwrap_or_default();
+                if !due.is_empty()
+                    && dispatch_ready_replies(due, &link, &automation, &mut pending_events)
+                {
+                    urgent = true;
+                }
+
                 if urgent || last_flush.elapsed() >= FLUSH_INTERVAL {
                     if !flush(
                         &mut pending_packets,
@@ -562,7 +868,15 @@ fn pump_events<S: BatchSink>(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                if !pending_packets.is_empty()
+                let due = automation
+                    .0
+                    .lock()
+                    .map(|mut a_guard| a_guard.take_due_replies(generation, Instant::now()))
+                    .unwrap_or_default();
+                let dispatched = !due.is_empty()
+                    && dispatch_ready_replies(due, &link, &automation, &mut pending_events);
+                if dispatched
+                    || !pending_packets.is_empty()
                     || !pending_plot_samples.is_empty()
                     || !pending_events.is_empty()
                     || had_loss_update
@@ -582,6 +896,10 @@ fn pump_events<S: BatchSink>(
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
+                if let Ok(mut a_guard) = automation.0.lock() {
+                    a_guard.on_disconnect();
+                }
+                automation.1.notify_all();
                 let still_current = flush(
                     &mut pending_packets,
                     &mut pending_plot_samples,
@@ -591,12 +909,15 @@ fn pump_events<S: BatchSink>(
                     had_loss_update,
                 );
                 if still_current {
-                    let _ = sink.send(SessionBatch {
-                        session_id: session_id.clone(),
-                        generation,
-                        clear_epoch: log.lock().map(|guard| guard.clear_epoch()).unwrap_or(0),
-                        events: vec![SessionEvent::Closed],
-                    });
+                    send_to_sink(
+                        &sink,
+                        SessionBatch {
+                            session_id: session_id.clone(),
+                            generation,
+                            clear_epoch: log.lock().map(|guard| guard.clear_epoch()).unwrap_or(0),
+                            events: vec![SessionEvent::Closed],
+                        },
+                    );
                 }
                 return;
             }
@@ -730,6 +1051,17 @@ mod tests {
         assert!(!analysis[0].tx);
     }
 
+    fn test_sink(tx: Sender<SessionBatch>) -> SharedSink {
+        Arc::new(Mutex::new(Box::new(tx)))
+    }
+
+    fn test_automation(rules: Vec<AutoReplyRule>) -> Arc<(Mutex<RxAutomationEngine>, Condvar)> {
+        Arc::new((
+            Mutex::new(RxAutomationEngine::new(TextEncoding::Utf8, rules)),
+            Condvar::new(),
+        ))
+    }
+
     #[test]
     fn pump_events_batches_opened_data_and_closed_via_mpsc_sink() {
         use chrono::Local;
@@ -737,6 +1069,7 @@ mod tests {
 
         let (ev_tx, ev_rx) = mpsc::channel();
         let (batch_tx, batch_rx) = mpsc::channel();
+        let (mock_link, _sent_rx) = LinkHandle::mock_for_test();
         let log = Arc::new(Mutex::new(Log::default()));
         {
             let mut guard = log.lock().unwrap();
@@ -747,17 +1080,20 @@ mod tests {
 
         let pump_log = log.clone();
         let pump_plotter = Arc::new(Mutex::new(PlotterState::new(true, PlotProtocol::Auto)));
+        let pump_auto = test_automation(Vec::new());
         let pump_stop = stop.clone();
         let handle = thread::spawn(move || {
             pump_events(
                 "session-1".into(),
                 7,
                 ev_rx,
+                mock_link,
                 pump_log,
                 pump_plotter,
+                pump_auto,
                 false,
                 pump_stop,
-                batch_tx,
+                test_sink(batch_tx),
             );
         });
 
@@ -814,22 +1150,26 @@ mod tests {
 
         let (ev_tx, ev_rx) = mpsc::channel();
         let (batch_tx, batch_rx) = mpsc::channel();
+        let (mock_link, _sent_rx) = LinkHandle::mock_for_test();
         let log = Arc::new(Mutex::new(Log::default()));
         log.lock().unwrap().set_connection_generation(2);
         let stop = Arc::new(AtomicBool::new(false));
 
         let pump_log = log.clone();
         let pump_plotter = Arc::new(Mutex::new(PlotterState::default()));
+        let pump_auto = test_automation(Vec::new());
         let handle = thread::spawn(move || {
             pump_events(
                 "session-stale".into(),
                 1,
                 ev_rx,
+                mock_link,
                 pump_log,
                 pump_plotter,
+                pump_auto,
                 true,
                 stop,
-                batch_tx,
+                test_sink(batch_tx),
             );
         });
 
@@ -854,22 +1194,26 @@ mod tests {
 
         let (ev_tx, ev_rx) = mpsc::channel();
         let (batch_tx, batch_rx) = mpsc::channel();
+        let (mock_link, _sent_rx) = LinkHandle::mock_for_test();
         let log = Arc::new(Mutex::new(Log::default()));
         log.lock().unwrap().set_connection_generation(3);
         let stop = Arc::new(AtomicBool::new(false));
 
         let pump_log = log.clone();
         let pump_plotter = Arc::new(Mutex::new(PlotterState::default()));
+        let pump_auto = test_automation(Vec::new());
         let handle = thread::spawn(move || {
             pump_events(
                 "session-clear".into(),
                 3,
                 ev_rx,
+                mock_link,
                 pump_log,
                 pump_plotter,
+                pump_auto,
                 true,
                 stop,
-                batch_tx,
+                test_sink(batch_tx),
             );
         });
 
@@ -921,9 +1265,11 @@ mod tests {
         // 1) Live streaming emits PlotSamples in SessionBatch when plotter is enabled
         let (ev_tx, ev_rx) = mpsc::channel();
         let (batch_tx, batch_rx) = mpsc::channel();
+        let (mock_link, _sent_rx) = LinkHandle::mock_for_test();
         let log = Arc::new(Mutex::new(Log::default()));
         log.lock().unwrap().set_connection_generation(4);
         let plotter = Arc::new(Mutex::new(PlotterState::new(true, PlotProtocol::Text)));
+        let pump_auto = test_automation(Vec::new());
         let stop = Arc::new(AtomicBool::new(false));
 
         let pump_log = log.clone();
@@ -933,11 +1279,13 @@ mod tests {
                 "session-plot".into(),
                 4,
                 ev_rx,
+                mock_link,
                 pump_log,
                 pump_plotter,
+                pump_auto,
                 true,
                 stop,
-                batch_tx,
+                test_sink(batch_tx),
             );
         });
 
@@ -991,5 +1339,70 @@ mod tests {
             mgr.plotter_csv("late").unwrap(),
             "seq,time,CH1,CH2\n1,10:00:00.001,1.5,2.5\n"
         );
+    }
+
+    #[test]
+    fn pump_events_dispatches_auto_reply_and_reports_hits() {
+        use chrono::Local;
+        use std::sync::mpsc;
+
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (batch_tx, batch_rx) = mpsc::channel();
+        let (mock_link, sent_rx) = LinkHandle::mock_for_test();
+        let log = Arc::new(Mutex::new(Log::default()));
+        log.lock().unwrap().set_connection_generation(9);
+        let plotter = Arc::new(Mutex::new(PlotterState::default()));
+        let rule = AutoReplyRule {
+            id: "ar-1".into(),
+            name: "ping".into(),
+            enabled: true,
+            match_mode: "text".into(),
+            match_pattern: "PING".into(),
+            reply_payload: "PONG".into(),
+            reply_mode: 'T',
+            reply_checksum: 'N',
+            reply_ending: 1,
+            delay_ms: 0,
+        };
+        let auto = test_automation(vec![rule]);
+        {
+            let mut guard = auto.0.lock().unwrap();
+            guard.on_connect_opened(9, false);
+            guard.set_auto_reply_enabled(true);
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let pump_log = log.clone();
+        let handle = thread::spawn(move || {
+            pump_events(
+                "session-ar".into(),
+                9,
+                ev_rx,
+                mock_link,
+                pump_log,
+                plotter,
+                auto,
+                true,
+                stop,
+                test_sink(batch_tx),
+            );
+        });
+
+        ev_tx
+            .send(Event::Data(false, Local::now(), b"PI".to_vec()))
+            .unwrap();
+        ev_tx
+            .send(Event::Data(false, Local::now(), b"NG".to_vec()))
+            .unwrap();
+        let reply = sent_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(reply, b"PONG\r\n");
+
+        drop(ev_tx);
+        handle.join().unwrap();
+
+        let saw_hit = batch_rx.try_iter().flat_map(|b| b.events.into_iter()).any(
+            |ev| matches!(ev, SessionEvent::AutoReplyHits { hits } if hits.get("ar-1") == Some(&1)),
+        );
+        assert!(saw_hit);
     }
 }

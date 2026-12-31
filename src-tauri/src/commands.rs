@@ -2,6 +2,7 @@ use serde::Deserialize;
 use serialidea_core::codec;
 use serialidea_core::link::{self, Config, PortInfo};
 use serialidea_core::plotter::{PlotProtocol, PlotterSnapshot};
+use serialidea_core::rx_stream::TextEncoding;
 use serialidea_core::session::{BatchSink, SessionBatch, SessionManager};
 use serialidea_core::settings::{
     self, AutoReplyRule, CommandPreset, CommandSequence, HighlightRule, Settings, WorkbenchLayout,
@@ -41,6 +42,8 @@ pub struct ConnectConfig {
     pub frame_timeout_ms: u64,
     #[serde(default)]
     pub preserve_log: bool,
+    #[serde(default)]
+    pub text_encoding: TextEncoding,
 }
 
 #[tauri::command]
@@ -86,8 +89,12 @@ pub fn load_auto_replies() -> Vec<AutoReplyRule> {
 }
 
 #[tauri::command]
-pub fn save_auto_replies(rules: Vec<AutoReplyRule>) -> Result<(), String> {
-    settings::save_auto_replies(&rules).map_err(|err| format!("保存自动应答规则失败：{err}"))
+pub fn save_auto_replies(
+    rules: Vec<AutoReplyRule>,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    settings::save_auto_replies(&rules).map_err(|err| format!("保存自动应答规则失败：{err}"))?;
+    manager.set_auto_reply_rules(rules)
 }
 
 #[tauri::command]
@@ -150,6 +157,7 @@ pub fn connect_session(
     on_event: Channel<SessionBatch>,
     manager: State<'_, SessionManager>,
 ) -> Result<(), String> {
+    let _ = manager.set_session_encoding(&session_id, config.text_encoding);
     manager.connect(
         session_id,
         generation,
@@ -318,6 +326,46 @@ pub fn export_plotter_csv(
     let len = bytes.len();
     std::fs::write(&path, bytes).map_err(|err| format!("导出波形 CSV 失败：{err}"))?;
     Ok(len)
+}
+
+#[tauri::command]
+pub fn set_session_encoding(
+    session_id: String,
+    encoding: TextEncoding,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.set_session_encoding(&session_id, encoding)
+}
+
+#[tauri::command]
+pub fn set_session_auto_reply(
+    session_id: String,
+    enabled: bool,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.set_session_auto_reply(&session_id, enabled)
+}
+
+#[tauri::command]
+pub fn reset_auto_reply_hits(
+    session_id: String,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.reset_auto_reply_hits(&session_id)
+}
+
+#[tauri::command]
+pub fn start_sequence(
+    session_id: String,
+    sequence: CommandSequence,
+    manager: State<'_, SessionManager>,
+) -> Result<(), String> {
+    manager.start_sequence(&session_id, sequence)
+}
+
+#[tauri::command]
+pub fn stop_sequence(session_id: String, manager: State<'_, SessionManager>) -> Result<(), String> {
+    manager.stop_sequence(&session_id)
 }
 
 #[tauri::command]

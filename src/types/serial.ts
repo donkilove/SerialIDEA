@@ -76,6 +76,8 @@ export type SessionEvent =
       samples: PlotSample[];
       plot_epoch: number;
     }
+  | { kind: "autoReplyHits"; hits: Record<string, number> }
+  | { kind: "sequenceStatus"; running: boolean; state: SequenceRunState | null }
   | { kind: "error"; message: string }
   | { kind: "closed" };
 

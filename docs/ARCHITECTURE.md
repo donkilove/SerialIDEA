@@ -34,9 +34,11 @@ SerialIDEA/
 │   └── serialidea-core/         # 零 UI 框架依赖的无头串口核心 crate
 │       └── src/
 │           ├── lib.rs           # 导出核心模块
+│           ├── automation.rs    # 自动应答调度器与指令序列产测执行器
 │           ├── codec.rs         # UTF-8/HEX/DEC 编解码、XOR/SUM/CRC16、4096 帧日志缓冲
 │           ├── link.rs          # 独立串口 I/O 线程、有界队列、非阻塞文件发送与写盘抓包
 │           ├── plotter.rs       # 文本遥测 / 多通道 JustFloat 流式波形解码、采样缓冲与 CSV 导出
+│           ├── rx_stream.rs     # UTF-8/GB18030 流式解码与跨包文本/HEX/正则匹配
 │           ├── session.rs       # 多会话 SessionManager、BatchSink 抽象与 20 ms 批合并事件泵
 │           └── settings.rs      # 配置运行时校验、备份恢复与原子持久化
 └── src-tauri/                   # 极薄 Tauri 2 桌面宿主壳

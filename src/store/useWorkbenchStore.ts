@@ -3,20 +3,8 @@ import { useShallow } from "zustand/react/shallow";
 import * as ipc from "../lib/ipc";
 import { buildTimestampFilename, filterPackets, formatPacketText } from "../lib/format";
 import { DEFAULT_HIGHLIGHT_RULES } from "../lib/highlight";
-import { DEFAULT_AUTO_REPLY_RULES, validateMatchPattern } from "../lib/autoReply";
+import { DEFAULT_AUTO_REPLY_RULES } from "../lib/autoReply";
 import { EMPTY_PLOT_SERIES, MAX_PLOT_SAMPLES, mergePlotSamples } from "../lib/plotter";
-import {
-  analysisPacketsForEvent,
-  autoReplyRuleStillCurrent,
-  batchTerminatesConnection,
-  canDispatchAutoReply,
-} from "../lib/batchGuards";
-import {
-  RxAnalysisStream,
-  createStreamPatternState,
-  findNewStreamMatch,
-  type StreamPatternState,
-} from "../lib/rxStream";
 import type {
   AutoReplyRule,
   ChecksumMode,
@@ -26,16 +14,12 @@ import type {
   FrameMode,
   HighlightRule,
   LeftToolPanel,
-  Packet,
   PlotProtocol,
   PortInfo,
   RightToolPanel,
-  SequenceRunState,
-  SequenceStep,
   SessionBatch,
   SessionState,
   Settings,
-  TextEncoding,
 } from "../types/serial";
 
 const MAX_LOG_ROWS = 4096;
@@ -175,143 +159,6 @@ const autoSendTimers = new Map<string, number>();
 const rateSnapshots = new Map<string, { rx: number; tx: number; ts: number }>();
 const manualDisconnects = new Set<string>();
 const reconnectingInFlight = new Set<string>();
-const autoReplyTimers = new Map<string, Set<number>>();
-const autoReplyTimerRules = new Map<number, string>();
-const autoReplyCooldown = new Map<string, number>();
-const autoReplyMatchers = new Map<string, StreamPatternState>();
-const sequenceAborts = new Map<string, AbortController>();
-const rxStreams = new Map<string, RxAnalysisStream>();
-const rxListeners = new Map<string, Set<(stream: RxAnalysisStream) => void>>();
-
-function subscribeSessionRx(
-  sessionId: string,
-  fn: (stream: RxAnalysisStream) => void
-): () => void {
-  let set = rxListeners.get(sessionId);
-  if (!set) {
-    set = new Set();
-    rxListeners.set(sessionId, set);
-  }
-  set.add(fn);
-  return () => {
-    set?.delete(fn);
-    if (set && set.size === 0) rxListeners.delete(sessionId);
-  };
-}
-
-function abortSequence(sessionId: string) {
-  const ctrl = sequenceAborts.get(sessionId);
-  if (ctrl) {
-    ctrl.abort();
-    sequenceAborts.delete(sessionId);
-  }
-}
-
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
-  if (ms <= 0) return Promise.resolve(!signal.aborted);
-  return new Promise((resolve) => {
-    if (signal.aborted) {
-      resolve(false);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve(true);
-    }, ms);
-    const onAbort = () => {
-      window.clearTimeout(timer);
-      resolve(false);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function clearAutoReplyTimers(sessionId: string) {
-  const timers = autoReplyTimers.get(sessionId);
-  if (timers) {
-    for (const id of timers) {
-      window.clearTimeout(id);
-      autoReplyTimerRules.delete(id);
-    }
-    autoReplyTimers.delete(sessionId);
-  }
-  const prefix = `${sessionId}:`;
-  for (const key of autoReplyCooldown.keys()) {
-    if (key.startsWith(prefix)) autoReplyCooldown.delete(key);
-  }
-  for (const key of autoReplyMatchers.keys()) {
-    if (key.startsWith(prefix)) autoReplyMatchers.delete(key);
-  }
-}
-
-function resetAutoReplyRuleMatchers(ruleId: string) {
-  for (const [sessionId, timers] of autoReplyTimers) {
-    for (const timerId of timers) {
-      if (autoReplyTimerRules.get(timerId) !== ruleId) continue;
-      window.clearTimeout(timerId);
-      timers.delete(timerId);
-      autoReplyTimerRules.delete(timerId);
-    }
-    if (timers.size === 0) autoReplyTimers.delete(sessionId);
-  }
-  const suffix = `:${ruleId}`;
-  for (const key of autoReplyMatchers.keys()) {
-    if (key.endsWith(suffix)) autoReplyMatchers.delete(key);
-  }
-  for (const key of autoReplyCooldown.keys()) {
-    if (key.endsWith(suffix)) autoReplyCooldown.delete(key);
-  }
-}
-
-function resetSessionRxState(sessionId: string) {
-  rxStreams.delete(sessionId);
-  const prefix = `${sessionId}:`;
-  for (const key of autoReplyMatchers.keys()) {
-    if (key.startsWith(prefix)) autoReplyMatchers.delete(key);
-  }
-}
-
-function getSessionRxStream(
-  sessionId: string,
-  generation: number,
-  encoding: TextEncoding
-): RxAnalysisStream {
-  const current = rxStreams.get(sessionId);
-  if (
-    current &&
-    current.generation === generation &&
-    current.encoding === encoding
-  ) {
-    return current;
-  }
-  const stream = new RxAnalysisStream(generation, encoding);
-  rxStreams.set(sessionId, stream);
-  return stream;
-}
-
-function getAutoReplyMatcher(
-  sessionId: string,
-  stream: RxAnalysisStream,
-  rule: AutoReplyRule
-): StreamPatternState | null {
-  const key = `${sessionId}:${rule.id}`;
-  const current = autoReplyMatchers.get(key);
-  if (
-    current &&
-    current.token === stream.token &&
-    current.mode === rule.matchMode &&
-    current.pattern === rule.matchPattern
-  ) {
-    return current;
-  }
-  try {
-    const matcher = createStreamPatternState(stream, rule.matchMode, rule.matchPattern);
-    autoReplyMatchers.set(key, matcher);
-    return matcher;
-  } catch {
-    return null;
-  }
-}
 
 function stopAutoSendTimer(sessionId: string) {
   const handle = autoSendTimers.get(sessionId);
@@ -616,6 +463,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                 frame_mode: s.frameMode,
                 frame_timeout_ms: s.frameTimeoutMs,
                 preserve_log: true,
+                text_encoding: s.textEncoding,
               },
               (batch) => get().handleBatch(batch)
             )
@@ -714,9 +562,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
     closeSession: async (sessionId) => {
       stopAutoSendTimer(sessionId);
-      clearAutoReplyTimers(sessionId);
-      abortSequence(sessionId);
-      resetSessionRxState(sessionId);
       rateSnapshots.delete(sessionId);
       sessionClearEpochs.delete(sessionId);
       clearingSessionCounts.delete(sessionId);
@@ -727,7 +572,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       reconnectingInFlight.delete(sessionId);
       await ipc.closeSessionBackend(sessionId).catch(() => {});
       manualDisconnects.delete(sessionId);
-      rxListeners.delete(sessionId);
       const { sessions, activeSessionId, settings, ports } = get();
       if (sessions.length <= 1) {
         const fresh = createSession(settings, ports);
@@ -756,6 +600,9 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
           return next;
         }),
       }));
+      if (patch.textEncoding !== undefined) {
+        void ipc.setSessionEncoding(sessionId, patch.textEncoding).catch(() => {});
+      }
       if (persist && updated) {
         persistFromSession(updated);
       }
@@ -806,6 +653,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
             frame_mode: session.frameMode,
             frame_timeout_ms: session.frameTimeoutMs,
             preserve_log: false,
+            text_encoding: session.textEncoding,
           },
           (batch) => get().handleBatch(batch)
         );
@@ -819,9 +667,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
     disconnect: async (sessionId) => {
       stopAutoSendTimer(sessionId);
-      clearAutoReplyTimers(sessionId);
-      abortSequence(sessionId);
-      resetSessionRxState(sessionId);
       rateSnapshots.delete(sessionId);
       manualDisconnects.add(sessionId);
       reconnectingInFlight.delete(sessionId);
@@ -1194,7 +1039,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       const path = await ipc.pickOpenFile("选择要发送的文件");
       if (!path) return;
       stopAutoSendTimer(sessionId);
-      resetSessionRxState(sessionId);
       get().updateSession(sessionId, {
         fileSending: true,
         autoSend: false,
@@ -1412,13 +1256,10 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     setSessionAutoReply: (sessionId, enabled) => {
-      if (!enabled) {
-        clearAutoReplyTimers(sessionId);
-        if ((rxListeners.get(sessionId)?.size ?? 0) === 0) {
-          resetSessionRxState(sessionId);
-        }
-      }
       get().updateSession(sessionId, { autoReplyEnabled: enabled });
+      void ipc.setSessionAutoReply(sessionId, enabled).catch((err) => {
+        get().showToast(String(err), "error");
+      });
     },
 
     addAutoReplyRule: async (rule) => {
@@ -1447,7 +1288,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       set({ autoReplyRules });
       try {
         await ipc.saveAutoReplies(autoReplyRules);
-        resetAutoReplyRuleMatchers(id);
         return true;
       } catch (err) {
         if (get().autoReplyRules === autoReplyRules) set({ autoReplyRules: prev });
@@ -1462,7 +1302,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       set({ autoReplyRules });
       try {
         await ipc.saveAutoReplies(autoReplyRules);
-        resetAutoReplyRuleMatchers(id);
         return true;
       } catch (err) {
         if (get().autoReplyRules === autoReplyRules) set({ autoReplyRules: prev });
@@ -1473,6 +1312,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
 
     resetAutoReplyHits: (sessionId) => {
       get().updateSession(sessionId, { autoReplyHits: {} });
+      void ipc.resetAutoReplyHits(sessionId).catch(() => {});
     },
 
     saveSequencesList: async (sequences) => {
@@ -1489,7 +1329,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
     },
 
     stopSequence: (sessionId) => {
-      abortSequence(sessionId);
+      void ipc.stopSequence(sessionId).catch(() => {});
       const cur = get().sessions.find((s) => s.id === sessionId);
       if (cur && cur.sequenceRunning) {
         get().updateSession(sessionId, {
@@ -1513,205 +1353,17 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
         get().updateSession(sessionId, { error: "文件发送期间无法运行序列" });
         return;
       }
-      const enabledSteps = seq.steps.filter((st) => st.enabled);
-      if (enabledSteps.length === 0) {
+      if (!seq.steps.some((st) => st.enabled)) {
         get().showToast("该序列没有已启用的步骤", "error");
         return;
       }
-
-      abortSequence(sessionId);
       stopAutoSendTimer(sessionId);
-      const ctrl = new AbortController();
-      sequenceAborts.set(sessionId, ctrl);
-      const { signal } = ctrl;
-
-      const totalLoops = seq.loops; // 0 = infinite
-      let passCount = 0;
-      let failCount = 0;
-      let loop = 0;
-
-      const updateRun = (nextState: SequenceRunState, running = true) => {
-        get().updateSession(sessionId, {
-          sequenceRunning: running,
-          autoSend: false,
-          sequenceState: nextState,
-        });
-      };
-
-      const initStatuses = (): SequenceRunState["stepStatuses"] => {
-        const map: SequenceRunState["stepStatuses"] = {};
-        for (const st of seq.steps) map[st.id] = { status: "idle" };
-        return map;
-      };
-
-      let statuses = initStatuses();
-
-      const executeStep = async (
-        step: SequenceStep
-      ): Promise<{ ok: boolean; detail: string }> => {
-        const hasExpect = step.expectPattern.trim().length > 0;
-        const startTs = performance.now();
-
-        if (!hasExpect) {
-          const sent = await get().send(
-            sessionId,
-            {
-              input: step.payload,
-              mode: step.mode,
-              checksum: step.checksum,
-              ending: step.ending,
-            },
-            { recordHistory: false }
-          );
-          if (!sent) return { ok: false, detail: "发送失败" };
-          return { ok: true, detail: "已发送" };
-        }
-
-        const patternError = validateMatchPattern(step.expectMode, step.expectPattern);
-        if (patternError) return { ok: false, detail: patternError };
-
-        const currentSession = get().sessions.find((candidate) => candidate.id === sessionId);
-        if (!currentSession || currentSession.status !== "connected") {
-          return { ok: false, detail: "连接已断开" };
-        }
-        const stream = getSessionRxStream(
-          sessionId,
-          currentSession.connectionGeneration,
-          currentSession.textEncoding
-        );
-        const matcher = createStreamPatternState(
-          stream,
-          step.expectMode,
-          step.expectPattern
-        );
-
-        // Subscribe BEFORE sending so fast hardware loopback responses are never missed.
-        return new Promise<{ ok: boolean; detail: string }>((resolve) => {
-          let settled = false;
-          const cleanup = () => {
-            unsub();
-            window.clearTimeout(timer);
-            signal.removeEventListener("abort", onAbort);
-          };
-          const finish = (ok: boolean, detail: string) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            resolve({ ok, detail });
-          };
-          const onAbort = () => finish(false, "已停止");
-          const unsub = subscribeSessionRx(sessionId, (updatedStream) => {
-            if (findNewStreamMatch(updatedStream, matcher)) {
-              const elapsed = Math.max(1, Math.round(performance.now() - startTs));
-              finish(true, `${elapsed}ms`);
-            }
-          });
-          const timeoutMs = Math.max(50, step.timeoutMs || 1000);
-          const timer = window.setTimeout(
-            () => finish(false, `超时 ${timeoutMs}ms`),
-            timeoutMs
-          );
-          signal.addEventListener("abort", onAbort, { once: true });
-
-          void get()
-            .send(
-              sessionId,
-              {
-                input: step.payload,
-                mode: step.mode,
-                checksum: step.checksum,
-                ending: step.ending,
-              },
-              { recordHistory: false }
-            )
-            .then((sent) => {
-              if (!sent) finish(false, "发送失败");
-            });
-        });
-      };
-
-      let abortedOnFail = false;
-
-      while (!signal.aborted && (totalLoops === 0 || loop < totalLoops)) {
-        loop += 1;
-        statuses = initStatuses();
-
-        for (const step of enabledSteps) {
-          if (signal.aborted) break;
-          statuses = { ...statuses, [step.id]: { status: "running" } };
-          updateRun({
-            sequenceId: seq.id,
-            currentLoop: loop,
-            totalLoops,
-            passCount,
-            failCount,
-            stepStatuses: statuses,
-            summary: `执行中 · 第 ${loop}${totalLoops > 0 ? `/${totalLoops}` : ""} 轮`,
-          });
-
-          const result = await executeStep(step);
-          if (signal.aborted) break;
-
-          if (result.ok) {
-            passCount += 1;
-            statuses = {
-              ...statuses,
-              [step.id]: { status: "pass", detail: result.detail },
-            };
-          } else {
-            failCount += 1;
-            statuses = {
-              ...statuses,
-              [step.id]: { status: "fail", detail: result.detail },
-            };
-          }
-
-          updateRun({
-            sequenceId: seq.id,
-            currentLoop: loop,
-            totalLoops,
-            passCount,
-            failCount,
-            stepStatuses: statuses,
-            summary: `执行中 · 第 ${loop}${totalLoops > 0 ? `/${totalLoops}` : ""} 轮`,
-          });
-
-          if (!result.ok && seq.stopOnFail) {
-            abortedOnFail = true;
-            break;
-          }
-
-          if (step.delayMs > 0) {
-            const ok = await sleepAbortable(step.delayMs, signal);
-            if (!ok) break;
-          }
-        }
-
-        if (abortedOnFail) break;
+      get().updateSession(sessionId, { autoSend: false, error: null });
+      try {
+        await ipc.startSequence(sessionId, seq);
+      } catch (err) {
+        get().updateSession(sessionId, { error: String(err) });
       }
-
-      if (sequenceAborts.get(sessionId) === ctrl) {
-        sequenceAborts.delete(sessionId);
-      }
-
-      const finalSummary = signal.aborted
-        ? "已停止"
-        : abortedOnFail
-          ? `第 ${loop} 轮失败中止`
-          : `完成 ${loop} 轮（✓ ${passCount} / ✗ ${failCount}）`;
-
-      updateRun(
-        {
-          sequenceId: seq.id,
-          currentLoop: loop,
-          totalLoops,
-          passCount,
-          failCount,
-          stepStatuses: statuses,
-          summary: finalSummary,
-        },
-        false
-      );
     },
 
     configureSessionPlotter: async (sessionId, enabled, protocol) => {
@@ -1779,16 +1431,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       const acceptsDisplay = batch.clear_epoch >= (sessionClearEpochs.get(batch.session_id) ?? 0);
 
       let reconnectedPort: string | null = null;
-      let resetRxStream = false;
-      let fileTransferFinished = false;
-      const terminatesConnection = batchTerminatesConnection(batch.events);
-      const listeners = rxListeners.get(batch.session_id);
-      const shouldInspectRx =
-        (listeners?.size ?? 0) > 0 ||
-        (current.autoReplyEnabled &&
-          !current.fileSending &&
-          get().autoReplyRules.some((rule) => rule.enabled));
-      const rxReceived: { pkt: Packet; encoding: TextEncoding; autoReply: boolean }[] = [];
       set((state) => ({
         sessions: state.sessions.map((s) => {
           if (s.id !== batch.session_id) return s;
@@ -1811,7 +1453,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                     error: null,
                   };
                 } else {
-                  resetRxStream = true;
                   next = {
                     ...next,
                     status: "connected",
@@ -1838,17 +1479,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                       : [...next.packets, ...ev.packets];
                   next.packets = combined;
                 }
-                if (shouldInspectRx) {
-                  for (const pkt of analysisPacketsForEvent(ev)) {
-                    if (!pkt.tx) {
-                      rxReceived.push({
-                        pkt,
-                        encoding: next.textEncoding,
-                        autoReply: next.autoReplyEnabled && !next.fileSending,
-                      });
-                    }
-                  }
-                }
                 if (acceptsDisplay) {
                   next.rx = ev.rx;
                   next.tx = ev.tx;
@@ -1864,7 +1494,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                 next.fileProgress = { sent: ev.sent, total: ev.total };
                 break;
               case "fileFinished":
-                fileTransferFinished = true;
                 next.fileSending = false;
                 next.fileProgress = null;
                 if (ev.cancelled) {
@@ -1897,11 +1526,15 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
                   );
                 }
                 break;
+              case "autoReplyHits":
+                next.autoReplyHits = ev.hits;
+                break;
+              case "sequenceStatus":
+                next.sequenceRunning = ev.running;
+                next.sequenceState = ev.state;
+                break;
               case "error": {
                 stopAutoSendTimer(s.id);
-                clearAutoReplyTimers(s.id);
-                abortSequence(s.id);
-                resetSessionRxState(s.id);
                 rateSnapshots.delete(s.id);
                 reconnectingInFlight.delete(s.id);
                 const shouldReconnect =
@@ -1930,9 +1563,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
               }
               case "closed": {
                 stopAutoSendTimer(s.id);
-                clearAutoReplyTimers(s.id);
-                abortSequence(s.id);
-                resetSessionRxState(s.id);
                 rateSnapshots.delete(s.id);
                 reconnectingInFlight.delete(s.id);
                 const shouldReconnect =
@@ -1963,118 +1593,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => {
       }));
       if (reconnectedPort) {
         get().showToast(`${reconnectedPort} 已自动重连`, "success");
-      }
-
-      if (resetRxStream) {
-        resetSessionRxState(batch.session_id);
-      }
-
-      if (rxReceived.length > 0 && !terminatesConnection) {
-        const rules = get().autoReplyRules.filter((rule) => rule.enabled);
-        const now = performance.now();
-
-        // Coalesce contiguous packets with identical encoding/autoReply flags so
-        // stream decoding and regex scanning run once per batch instead of per packet.
-        const groups: {
-          encoding: TextEncoding;
-          autoReply: boolean;
-          chunks: number[][];
-        }[] = [];
-        for (const item of rxReceived) {
-          const prev = groups[groups.length - 1];
-          if (prev && prev.encoding === item.encoding && prev.autoReply === item.autoReply) {
-            prev.chunks.push(item.pkt.bytes);
-          } else {
-            groups.push({
-              encoding: item.encoding,
-              autoReply: item.autoReply,
-              chunks: [item.pkt.bytes],
-            });
-          }
-        }
-
-        for (const group of groups) {
-          const stream = getSessionRxStream(batch.session_id, batch.generation, group.encoding);
-          const matchers = group.autoReply
-            ? rules.flatMap((rule) => {
-                const matcher = getAutoReplyMatcher(batch.session_id, stream, rule);
-                return matcher ? [{ rule, matcher }] : [];
-              })
-            : [];
-
-          stream.appendMany(group.chunks);
-
-          // Notify active sequence step listeners with the reassembled stream.
-          if (listeners && listeners.size > 0) {
-            for (const fn of Array.from(listeners)) {
-              fn(stream);
-            }
-          }
-
-          for (const { rule, matcher } of matchers) {
-            if (!findNewStreamMatch(stream, matcher)) continue;
-
-            // Prevent runaway feedback storms on hardware loopback (min 40ms cooldown per rule).
-            const key = `${batch.session_id}:${rule.id}`;
-            const last = autoReplyCooldown.get(key) ?? 0;
-            if (now - last < Math.max(40, rule.delayMs)) continue;
-            autoReplyCooldown.set(key, now);
-
-            const dispatch = () => {
-              const cur = get().sessions.find((x) => x.id === batch.session_id);
-              if (!canDispatchAutoReply(cur, batch.generation)) return;
-              if (!autoReplyRuleStillCurrent(get().autoReplyRules, rule)) return;
-              void get()
-                .send(
-                  batch.session_id,
-                  {
-                    input: rule.replyPayload,
-                    mode: rule.replyMode,
-                    checksum: rule.replyChecksum,
-                    ending: rule.replyEnding,
-                  },
-                  { recordHistory: false }
-                )
-                .then((ok) => {
-                  if (!ok) return;
-                  set((st) => ({
-                    sessions: st.sessions.map((x) =>
-                      x.id === batch.session_id
-                        ? {
-                            ...x,
-                            autoReplyHits: {
-                              ...x.autoReplyHits,
-                              [rule.id]: (x.autoReplyHits[rule.id] ?? 0) + 1,
-                            },
-                          }
-                        : x
-                    ),
-                  }));
-                });
-            };
-
-            if (rule.delayMs > 0) {
-              let setRef = autoReplyTimers.get(batch.session_id);
-              if (!setRef) {
-                setRef = new Set();
-                autoReplyTimers.set(batch.session_id, setRef);
-              }
-              const timerId = window.setTimeout(() => {
-                setRef?.delete(timerId);
-                autoReplyTimerRules.delete(timerId);
-                dispatch();
-              }, rule.delayMs);
-              setRef.add(timerId);
-              autoReplyTimerRules.set(timerId, rule.id);
-            } else {
-              dispatch();
-            }
-          }
-        }
-      }
-
-      if (fileTransferFinished && !terminatesConnection) {
-        resetSessionRxState(batch.session_id);
       }
     },
   };

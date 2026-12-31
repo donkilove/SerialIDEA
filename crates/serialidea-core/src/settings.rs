@@ -1,4 +1,5 @@
 use crate::codec;
+use crate::rx_stream;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashSet,
@@ -15,8 +16,6 @@ const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CONFIG_ITEMS: usize = 512;
 const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_PATTERN_CHARS: usize = 4096;
-const MAX_REGEX_REPEAT: usize = 128;
-const MAX_REGEX_REPEAT_BUDGET: usize = 128;
 const MAX_ID_BYTES: usize = 128;
 const MAX_NAME_CHARS: usize = 256;
 const MAX_PRESET_BYTES: usize = 64 * 1024;
@@ -988,137 +987,8 @@ fn valid_match_mode(mode: &str) -> bool {
     matches!(mode, "text" | "hex" | "regex")
 }
 
-fn supported_regex_subset(pattern: &str) -> bool {
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut in_class = false;
-    let mut class_has_content = false;
-    let mut class_after_caret = false;
-    let mut repeat_budget = 0usize;
-    let mut index = 0usize;
-
-    while index < chars.len() {
-        let ch = chars[index];
-        if ch == '\\' {
-            let Some(escaped) = chars.get(index + 1).copied() else {
-                return false;
-            };
-            if escaped.is_ascii_digit() || matches!(escaped, 'Q' | 'E' | 'p' | 'P') {
-                return false;
-            }
-            if matches!(escaped, 'b' | 'B') && chars.get(index + 2) == Some(&'{') {
-                return false;
-            }
-            if in_class {
-                class_has_content = true;
-                class_after_caret = false;
-            }
-            index += 2;
-            continue;
-        }
-
-        if in_class {
-            if !class_has_content && !class_after_caret && ch == '^' {
-                class_after_caret = true;
-                index += 1;
-                continue;
-            }
-            if ch == ']' && class_has_content {
-                in_class = false;
-                class_has_content = false;
-                class_after_caret = false;
-                index += 1;
-                continue;
-            }
-            if ch == '[' {
-                return false;
-            }
-            if matches!(
-                (ch, chars.get(index + 1).copied()),
-                ('&', Some('&')) | ('-', Some('-')) | ('~', Some('~'))
-            ) {
-                return false;
-            }
-            class_has_content = true;
-            class_after_caret = false;
-            index += 1;
-            continue;
-        }
-
-        if ch == '[' {
-            in_class = true;
-            class_has_content = false;
-            class_after_caret = false;
-            index += 1;
-            continue;
-        }
-        if !in_class && ch == '{' {
-            let mut cursor = index + 1;
-            let min_start = cursor;
-            while chars
-                .get(cursor)
-                .is_some_and(|character| character.is_ascii_digit())
-            {
-                cursor += 1;
-            }
-            if cursor > min_start {
-                let min = chars[min_start..cursor]
-                    .iter()
-                    .collect::<String>()
-                    .parse::<usize>()
-                    .unwrap_or(usize::MAX);
-                let mut max = min;
-                let mut has_max = false;
-                if chars.get(cursor) == Some(&',') {
-                    cursor += 1;
-                    let max_start = cursor;
-                    while chars
-                        .get(cursor)
-                        .is_some_and(|character| character.is_ascii_digit())
-                    {
-                        cursor += 1;
-                    }
-                    if cursor > max_start {
-                        max = chars[max_start..cursor]
-                            .iter()
-                            .collect::<String>()
-                            .parse::<usize>()
-                            .unwrap_or(usize::MAX);
-                        has_max = true;
-                    }
-                }
-                if chars.get(cursor) == Some(&'}') {
-                    if min > MAX_REGEX_REPEAT || (has_max && max > MAX_REGEX_REPEAT) {
-                        return false;
-                    }
-                    repeat_budget = repeat_budget.saturating_add(if has_max { max } else { min });
-                    if repeat_budget > MAX_REGEX_REPEAT_BUDGET {
-                        return false;
-                    }
-                }
-            }
-        }
-        if !in_class
-            && ch == '('
-            && chars.get(index + 1) == Some(&'?')
-            && chars
-                .get(index + 2)
-                .is_some_and(|flag| matches!(flag, 'i' | 'm' | 's' | 'U' | 'x' | '-'))
-        {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
-
 fn valid_regex(pattern: &str) -> bool {
-    pattern.len() <= MAX_PATTERN_CHARS
-        && supported_regex_subset(pattern)
-        && regex::RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .size_limit(256 * 1024)
-            .build()
-            .is_ok()
+    rx_stream::is_valid_safe_regex(pattern)
 }
 
 fn parse_bool(value: &str) -> Option<bool> {

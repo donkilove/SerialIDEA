@@ -181,6 +181,26 @@ impl LinkHandle {
         };
         let _ = cvar.wait_timeout_while(guard, timeout, |done| !*done);
     }
+
+    #[cfg(test)]
+    pub(crate) fn mock_for_test() -> (Self, Receiver<Vec<u8>>) {
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<Command>(32);
+        let (sent_tx, sent_rx) = mpsc::channel::<Vec<u8>>();
+        let handle = Self {
+            commands: Arc::new(Mutex::new(cmd_tx)),
+            file_cancelled: Arc::new(AtomicBool::new(false)),
+            closed: Arc::new(AtomicBool::new(false)),
+            exited: Arc::new((Mutex::new(true), Condvar::new())),
+        };
+        thread::spawn(move || {
+            while let Ok(cmd) = cmd_rx.recv() {
+                if let Command::Send(bytes) = cmd {
+                    let _ = sent_tx.send(bytes);
+                }
+            }
+        });
+        (handle, sent_rx)
+    }
 }
 
 pub struct Link {

@@ -15,6 +15,7 @@ import type {
   PortInfo,
   SessionBatch,
   Settings,
+  TextEncoding,
   ViewMode,
   WorkbenchLayout,
 } from "../types/serial";
@@ -84,6 +85,7 @@ export async function connectSession(
     frame_mode: FrameMode;
     frame_timeout_ms: number;
     preserve_log?: boolean;
+    text_encoding?: TextEncoding;
   },
   onBatch: (batch: SessionBatch) => void
 ): Promise<void> {
@@ -200,6 +202,35 @@ export async function exportPlotterCsv(
   path: string
 ): Promise<number> {
   return invoke<number>("export_plotter_csv", { sessionId, path });
+}
+
+export async function setSessionEncoding(
+  sessionId: string,
+  encoding: TextEncoding
+): Promise<void> {
+  return invoke<void>("set_session_encoding", { sessionId, encoding });
+}
+
+export async function setSessionAutoReply(
+  sessionId: string,
+  enabled: boolean
+): Promise<void> {
+  return invoke<void>("set_session_auto_reply", { sessionId, enabled });
+}
+
+export async function resetAutoReplyHits(sessionId: string): Promise<void> {
+  return invoke<void>("reset_auto_reply_hits", { sessionId });
+}
+
+export async function startSequence(
+  sessionId: string,
+  sequence: CommandSequence
+): Promise<void> {
+  return invoke<void>("start_sequence", { sessionId, sequence });
+}
+
+export async function stopSequence(sessionId: string): Promise<void> {
+  return invoke<void>("stop_sequence", { sessionId });
 }
 
 export async function loadTextFile(path: string): Promise<string> {
