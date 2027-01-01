@@ -3,10 +3,33 @@ use crate::{
     components::{icons::*, *},
     theme::*,
 };
-use rune::{El, TextEdit, col};
+use rune::{El, ScrollSpec, TextEdit, col};
+use rune_kit::{ScrollBar, ScrollBarStyle};
+use serialidea_core::{link::PortInfo, simulator::Simulator};
 
 fn selector(key: &'static str, name: &str, val: &str, enabled: bool) -> El {
-    let btn = button(key, name, false)
+    let btn = if enabled {
+        button(
+            key,
+            if name.is_empty() {
+                "串口设备"
+            } else {
+                name
+            },
+            false,
+        )
+    } else {
+        rune::row()
+            .key(key)
+            .role("button")
+            .label(format!("{name} {val}"))
+            .center_y()
+            .px(8.)
+            .radius(5.)
+            .disabled(true)
+            .help("连接期间参数已锁定，断开后可修改")
+    };
+    let btn = btn
         .h(30.)
         .min_w(0.)
         .fill(c(INPUT))
@@ -30,7 +53,7 @@ fn selector(key: &'static str, name: &str, val: &str, enabled: bool) -> El {
 }
 
 fn alternatives(m: &Model, mut body: El, key: &'static str, options: &[(&str, &str)]) -> El {
-    if m.picker != Some(key) {
+    if m.tab().status != Status::Closed || m.picker != Some(key) {
         return body;
     }
     let mut list = col()
@@ -67,6 +90,96 @@ fn alternatives(m: &Model, mut body: El, key: &'static str, options: &[(&str, &s
     body
 }
 
+const ROW_HEIGHT: f32 = 31.;
+const ROW_GAP: f32 = 3.;
+const LIST_PADDING: f32 = 4.;
+const VISIBLE_ROWS: usize = 5;
+
+fn port_options(ports: &[PortInfo], selected: &str) -> El {
+    // Keep discovery order within each group and always list system ports first.
+    let mut rows = Vec::with_capacity(ports.len());
+    let mut system_count = 0;
+    for p in ports
+        .iter()
+        .filter(|p| !p.name.starts_with("SIM:"))
+        .chain(ports.iter().filter(|p| p.name.starts_with("SIM:")))
+    {
+        let name = p.name.clone();
+        if !name.starts_with("SIM:") {
+            system_count += 1;
+        }
+        rows.push(
+            button(format!("port-{name}"), &name, name == selected)
+                .w_full()
+                .h(ROW_HEIGHT)
+                .help(format!("{name}  {}", p.description))
+                .child(code(&name, TEXT).min_w(0.).shrink())
+                .child(spacer())
+                .child(small(&p.description, MUTED).min_w(0.).shrink())
+                .on_press(move |s: &mut Workbench| s.dispatch(Action::Choose(name.clone()))),
+        );
+    }
+    // Keep an unplugged simulator's original slot. Closing a tab must not
+    // move its restore control to the end of a long device list.
+    for (index, name) in Simulator::names().enumerate() {
+        if !ports.iter().any(|p| p.name == name) {
+            rows.insert(
+                (system_count + index).min(rows.len()),
+                act(
+                    &format!("restore-{name}"),
+                    &format!("重新插入  {name}"),
+                    true,
+                    Action::Restore(name),
+                )
+                .w_full()
+                .h(ROW_HEIGHT),
+            );
+        }
+    }
+    let visible = rows.len().min(VISIBLE_ROWS);
+    let height = 2. * LIST_PADDING
+        + ROW_HEIGHT * visible as f32
+        + ROW_GAP * visible.saturating_sub(1) as f32;
+    col()
+        .key("port-options")
+        .w_full()
+        .h(height)
+        .gap(ROW_GAP)
+        .padding(LIST_PADDING)
+        .fill(c(INPUT))
+        .radius(6.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .children(rows)
+        .scroll_bar_styled(
+            ScrollBarStyle::native(c(MUTED), c(SOFT))
+                .inside()
+                .always_visible(),
+        )
+}
+
+fn line_toggle(dtr: bool, on: bool, connected: bool, managed: bool) -> El {
+    let (key, name) = if dtr { ("dtr", "DTR") } else { ("rts", "RTS") };
+    if !connected || managed {
+        return rune::row()
+            .key(key)
+            .role("button")
+            .label(name)
+            .disabled(true)
+            .center()
+            .px(8.)
+            .h(27.)
+            .help(if managed {
+                "RTS 由硬件流控自动管理"
+            } else {
+                "连接后可控制线路"
+            })
+            .child(small(if managed { "RTS 自动" } else { name }, MUTED));
+    }
+    act(key, name, on, Action::Line(dtr)).checked(on)
+}
+
 pub fn view(m: &Model) -> El {
     let t = m.tab();
     let port = &t.cfg.port;
@@ -77,7 +190,14 @@ pub fn view(m: &Model) -> El {
         .gap(7.)
         .child(
             line()
-                .child(small("串口设备", SOFT))
+                .child(small(
+                    if unlocked {
+                        "串口设备"
+                    } else {
+                        "参数已锁定"
+                    },
+                    SOFT,
+                ))
                 .child(spacer())
                 .child(dot(status(t.status)))
                 .child(small(t.status.label(), status(t.status))),
@@ -93,40 +213,10 @@ pub fn view(m: &Model) -> El {
             unlocked,
         ));
     if m.picker == Some("port-picker") && unlocked {
-        let mut list = col()
-            .key("port-options")
-            .w_full()
-            .gap(3.)
-            .padding(4.)
-            .fill(c(INPUT))
-            .radius(6.);
-        for p in &m.ports {
-            let name = p.name.clone();
-            list = list.child(
-                button(format!("port-{}", p.name), &p.name, p.name == *port)
-                    .w_full()
-                    .h(31.)
-                    .child(code(&p.name, TEXT))
-                    .child(spacer())
-                    .child(small(&p.description, MUTED).min_w(0.).shrink())
-                    .on_press(move |s: &mut Workbench| s.dispatch(Action::Choose(name.clone()))),
-            );
+        if !m.isolated && !m.ports.iter().any(|p| !p.name.starts_with("SIM:")) {
+            body = body.child(small("未检测到系统串口，可选择模拟设备", MUTED).w_full());
         }
-        // A closed tab must not strand its unplugged device until the next launch.
-        for name in serialidea_core::simulator::Simulator::names()
-            .filter(|name| !m.ports.iter().any(|p| p.name == *name))
-        {
-            list = list.child(
-                act(
-                    &format!("restore-{name}"),
-                    &format!("重新插入  {name}"),
-                    true,
-                    Action::Restore(name),
-                )
-                .w_full(),
-            );
-        }
-        body = body.child(list);
+        body = body.child(port_options(&m.ports, port));
     }
     let mut detail = line().key("port-detail").child(
         small(
@@ -157,7 +247,10 @@ pub fn view(m: &Model) -> El {
             .min_w(0.)
             .on_edit(|s: &mut Workbench| &mut s.model.tab_mut().baud)
     } else {
-        code(&t.baud.text, MUTED).grow(1.)
+        code(&t.baud.text, MUTED)
+            .grow(1.)
+            .min_w(0.)
+            .help("断开后可修改波特率")
     };
     body = body.child(
         line()
@@ -250,10 +343,10 @@ pub fn view(m: &Model) -> El {
     } else {
         act(
             "connect",
-            if t.status == Status::Waiting {
-                "取消重连    F5"
-            } else {
-                "断开串口    F5"
+            match t.status {
+                Status::Waiting => "取消重连    F5",
+                Status::Opening => "取消连接    F5",
+                _ => "断开串口    F5",
             },
             false,
             Action::Connect,
@@ -263,7 +356,24 @@ pub fn view(m: &Model) -> El {
         .fill(c(0x573138))
         .border(1., c(0x85434c))
     };
-    body = body.child(connect).child(hline()).child(bold("接收分帧"));
+    body = body.child(connect);
+    if !t.error.is_empty() {
+        body = body.child(
+            rune::text(&t.error)
+                .key("port-error")
+                .font(SMALL)
+                .color(c(if t.status == Status::Waiting {
+                    YELLOW
+                } else {
+                    RED
+                }))
+                .w_full()
+                .wrap()
+                .wrap_anywhere()
+                .selectable(true),
+        );
+    }
+    body = body.child(hline()).child(bold("接收分帧"));
     let mut modes = line().gap(3.);
     for (ch, name) in [('I', "空闲"), ('N', "换行"), ('R', "原始")] {
         modes = modes.child(
@@ -299,26 +409,123 @@ pub fn view(m: &Model) -> El {
                 )),
         );
     }
-    let mut states = line().gap(5.);
+    let mut states = line().gap(4.);
     for (key, v) in [
         ("CTS", t.lines.cts),
         ("DSR", t.lines.dsr),
         ("RI", t.lines.ri),
         ("CD", t.lines.cd),
     ] {
-        states = states
-            .child(dot(if v == Some(true) { GREEN } else { BORDER }))
-            .child(code(key, MUTED));
+        let (level, color) = match v {
+            Some(true) => ("高", GREEN),
+            Some(false) => ("低", SOFT),
+            None => ("—", MUTED),
+        };
+        states = states.child(
+            col()
+                .key(format!("line-{key}"))
+                .grow(1.)
+                .min_w(0.)
+                .center()
+                .gap(2.)
+                .py(4.)
+                .radius(4.)
+                .fill(c(INPUT))
+                .child(code(key, MUTED))
+                .child(small(level, color)),
+        );
     }
-    body = body
-        .child(hline())
+    body.child(hline())
         .child(
             line()
                 .child(bold("线路状态"))
                 .child(spacer())
-                .child(act("dtr", "DTR", t.dtr, Action::Line(true)))
-                .child(act("rts", "RTS", t.rts, Action::Line(false))),
+                .child(line_toggle(true, t.dtr, t.connected(), false))
+                .child(line_toggle(false, t.rts, t.connected(), t.cfg.flow == 'H')),
         )
-        .child(states);
-    body
+        .child(states)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{AppSpec, Cx, Env};
+
+    fn twelve_ports() -> Vec<PortInfo> {
+        let mut ports = Simulator::default().virtual_ports();
+        for device in ["MODBUS", "GBK", "NOISE", "BURST", "FLAKY", "LONG", "REPLAY"] {
+            let name = format!("SIM:{device}");
+            if !ports.iter().any(|p| p.name == name) {
+                ports.push(PortInfo {
+                    name,
+                    description: "模拟设备".into(),
+                });
+            }
+        }
+        ports
+    }
+
+    fn menu(ports: Vec<PortInfo>) -> rune::Runtime<Vec<PortInfo>> {
+        let mut rt = AppSpec::without_init(
+            "ports",
+            (260., 300.),
+            |ports: &Vec<PortInfo>, _: &mut Cx<Vec<PortInfo>>| {
+                col().w_full().h_full().child(port_options(ports, ""))
+            },
+        )
+        .with_state(ports)
+        .headless_runtime(
+            (260., 300.),
+            Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        rt.frame(0.);
+        rt
+    }
+
+    #[test]
+    fn first_five_virtual_ports_and_their_restore_actions_stay_in_view() {
+        let mut ports = twelve_ports();
+        let rt = menu(ports.clone());
+        let (_, y) = rt.find("port-options").unwrap();
+        for name in ["WAVE", "FAST", "AT", "LOOP", "FLOAT"] {
+            let (_, row) = rt.find(&format!("port-SIM:{name}")).unwrap();
+            assert!((row - y).abs() + ROW_HEIGHT / 2. <= 87.5, "{name} clipped");
+        }
+        ports.remove(0);
+        let restored = menu(ports);
+        assert_eq!(restored.find("restore-SIM:WAVE"), rt.find("port-SIM:WAVE"));
+        assert_eq!(restored.find("port-SIM:FLOAT"), rt.find("port-SIM:FLOAT"));
+    }
+
+    #[test]
+    fn system_ports_come_first_and_a_wheel_reaches_the_last_virtual_port() {
+        let mut ports = twelve_ports();
+        let last = format!("port-{}", ports.last().unwrap().name);
+        for name in ["TEST-A", "TEST-B"] {
+            ports.push(PortInfo {
+                name: name.into(),
+                description: "系统设备夹具".into(),
+            });
+        }
+        let mut rt = menu(ports);
+        let (x, y) = rt.find("port-options").unwrap();
+        // With two fixture system devices, the first page contains them
+        // and the first three virtual devices, in their original order.
+        let first = rt.find("port-TEST-A").unwrap().1;
+        assert!(first < rt.find("port-TEST-B").unwrap().1);
+        assert!(rt.find("port-TEST-B").unwrap().1 < rt.find("port-SIM:WAVE").unwrap().1);
+        assert!(rt.find(&last).is_none_or(|(_, row)| row > y + 88.));
+        rt.wheel(x, y, -1000.);
+        for _ in 0..45 {
+            rt.frame(1. / 60.);
+        }
+        let (_, last_y) = rt.find(&last).unwrap();
+        assert!(
+            (last_y - y).abs() < 88.,
+            "last row {last_y}, list centre {y}"
+        );
+    }
 }
