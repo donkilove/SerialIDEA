@@ -1,6 +1,8 @@
 //! Run with cargo test -p serialidea-app. These drive real Rune input routing,
 //! through the same controller and serial driver as the interactive binary.
 use super::*;
+#[path = "sources.rs"]
+mod sources;
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 use serialidea_core::session::{SessionBatch, SessionEvent};
 use serialidea_ui::{Status, Tab};

@@ -51,7 +51,15 @@ fn until(rx: &Receiver<SessionBatch>, mut check: impl FnMut(&SessionEvent) -> bo
 fn isolated_bus_never_opens_a_system_port_or_double_opens_a_virtual_port() {
     let bus = Simulator::default();
     let manager = SessionManager::with_simulator(bus.clone());
-    assert_eq!(manager.refresh_ports_now().len(), 5);
+    let ports = manager.refresh_ports_now();
+    assert!(ports.iter().map(|p| p.name.as_str()).eq(Simulator::names()));
+    assert!(Simulator::standard_names().eq([
+        "SIM:WAVE",
+        "SIM:FAST",
+        "SIM:AT",
+        "SIM:LOOP",
+        "SIM:FLOAT"
+    ]));
     assert!(bus.inject("SIM:LOOP", b"not connected").is_err());
     let blocked = connect(&manager, "blocked", "COM1", 'R');
     until(

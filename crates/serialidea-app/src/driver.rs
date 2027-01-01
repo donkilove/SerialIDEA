@@ -1,6 +1,6 @@
 use crate::{
     events::{self, Sender},
-    files, library, preferences,
+    files, library, preferences, replay,
 };
 use rune::{TextEdit, Tx, Waker};
 use serialidea_core::{
@@ -22,6 +22,7 @@ pub struct Driver {
     connected: Vec<String>,
     remember: Settings,
     preferences: Option<preferences::Store>,
+    replay: Option<replay::Job>,
 }
 
 pub fn workbench(isolated: bool) -> Workbench {
@@ -72,6 +73,8 @@ pub fn workbench(isolated: bool) -> Workbench {
         settings::NativePreferences::load()
     };
     let mut model = Model {
+        replay_name: None,
+        replay_loading: false,
         inspection: Default::default(),
         shell: Default::default(),
         skipped_batches: 0,
@@ -105,6 +108,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         connected: Vec::new(),
         remember,
         preferences: None,
+        replay: None,
     };
     Workbench {
         model,
@@ -138,14 +142,37 @@ impl Driver {
     }
 
     fn choose(t: &mut Tab, port: String) {
+        const QUERY: &str = "01 03 00 00 00 0A";
+        let binary = |name: &str| {
+            matches!(
+                name,
+                "SIM:FLOAT" | "SIM:MODBUS" | "SIM:NOISE" | "SIM:REPLAY"
+            )
+        };
+        let fast = |name: &str| matches!(name, "SIM:FAST" | "SIM:BURST" | "SIM:REPLAY");
+        if t.cfg.port == port {
+            t.error.clear();
+            return;
+        }
         if port.starts_with("SIM:") {
-            if t.cfg.port == "SIM:FLOAT" && port != "SIM:FLOAT" && t.cfg.view_mode == 'H' {
+            if binary(&t.cfg.port) && t.cfg.view_mode == 'H' {
                 t.cfg.view_mode = 'T';
             }
-            if t.cfg.port == "SIM:FAST" && port != "SIM:FAST" && t.baud.text == "921600" {
+            if fast(&t.cfg.port) && t.baud.text == "921600" {
                 t.baud = TextEdit::new(&t.cfg.baud);
             }
-            t.cfg.frame_mode = if matches!(&*port, "SIM:FLOAT" | "SIM:LOOP") {
+            if t.cfg.port == "SIM:GBK" {
+                t.cfg.text_encoding = "utf-8".into();
+            }
+            if t.cfg.port == "SIM:MODBUS" {
+                if t.input.text == QUERY {
+                    t.input = TextEdit::default();
+                }
+                t.cfg.send_mode = 'T';
+                t.cfg.ending = 1;
+                t.cfg.checksum = 'N';
+            }
+            t.cfg.frame_mode = if binary(&port) || port == "SIM:LOOP" {
                 'R'
             } else {
                 'N'
@@ -155,11 +182,25 @@ impl Driver {
                 "SIM:WAVE" => PlotProtocol::Text,
                 _ => PlotProtocol::Auto,
             };
-            if port == "SIM:FAST" && t.cfg.port != port {
+            if fast(&port) {
                 t.baud = TextEdit::new("921600");
             }
-            if port == "SIM:FLOAT" {
+            if binary(&port) {
                 t.cfg.view_mode = 'H';
+            }
+            if port == "SIM:GBK" {
+                t.cfg.text_encoding = "gb18030".into();
+                t.cfg.view_mode = 'T';
+            }
+            if port == "SIM:MODBUS" {
+                t.cfg.send_mode = 'H';
+                t.cfg.ending = 0;
+                t.cfg.checksum = 'C';
+                t.header = TextEdit::default();
+                t.footer = TextEdit::default();
+                if t.input.text.is_empty() {
+                    t.input = TextEdit::new(QUERY);
+                }
             }
         } else if t.virtual_port() {
             t.trace.protocol = PlotProtocol::Auto;
@@ -192,6 +233,9 @@ impl Driver {
             t.generation = 0;
             t.error.clear();
             return Ok(());
+        }
+        if t.cfg.port == "SIM:REPLAY" && self.replay.is_some() {
+            return Err("正在读取抓包文件，请稍候".into());
         }
         let cfg = t.config()?;
         if cfg.port.is_empty() {
@@ -260,6 +304,40 @@ impl Driver {
         Ok(())
     }
 
+    fn cancel_replay(&mut self, m: &mut Model, id: &str) {
+        if self.replay.as_ref().is_some_and(|job| job.session_id == id) {
+            self.replay = None;
+            m.replay_loading = false;
+        }
+    }
+
+    fn poll_replay(&mut self, m: &mut Model) -> bool {
+        let Some(data) = self.replay.as_ref().and_then(replay::Job::poll) else {
+            return false;
+        };
+        let Some(job) = self.replay.take() else {
+            return false;
+        };
+        m.replay_loading = false;
+        let Some(t) = m.tabs.iter_mut().find(|t| {
+            t.id == job.session_id && t.cfg.port == "SIM:REPLAY" && t.status == Status::Closed
+        }) else {
+            return true;
+        };
+        match data.and_then(|bytes| self.bus.set_replay_bytes(bytes)) {
+            Ok(()) => {
+                m.replay_name = Some(job.name);
+                if job.auto_connect
+                    && let Err(e) = self.connect(t, m.layout.plotter_open)
+                {
+                    t.error = e;
+                }
+            }
+            Err(e) => t.error = e,
+        }
+        true
+    }
+
     fn store(&mut self, m: &Model) -> Result<&mut preferences::Store, String> {
         if self.preferences.is_none() {
             self.preferences = Some(preferences::Store::new(m, self.sender.clone())?);
@@ -323,7 +401,8 @@ impl Controller for Driver {
             self.preferences = None;
             return true;
         }
-        self.sender.drain(m)
+        let replay = self.poll_replay(m);
+        self.sender.drain(m) || replay
     }
 
     fn handle(&mut self, m: &mut Model, action: Action) -> Result<(), String> {
@@ -336,9 +415,10 @@ impl Controller for Driver {
                 if i >= m.tabs.len() {
                     return Ok(());
                 }
-                let id = &m.tabs[i].id;
-                self.manager.remove_session(id)?;
-                self.connected.retain(|v| v != id);
+                let id = m.tabs[i].id.clone();
+                self.manager.remove_session(&id)?;
+                self.cancel_replay(m, &id);
+                self.connected.retain(|v| v != &id);
                 m.tabs.remove(i);
                 if m.tabs.is_empty() {
                     self.create_tab(m);
@@ -361,6 +441,7 @@ impl Controller for Driver {
                 if m.tab().cfg.port != port {
                     let id = m.tab().id.clone();
                     self.manager.remove_session(&id)?;
+                    self.cancel_replay(m, &id);
                     self.connected.retain(|v| v != &id);
                     let was_virtual = m.tab().virtual_port();
                     // A new device must never inherit live automation or the old device's log.
@@ -381,6 +462,26 @@ impl Controller for Driver {
                 }
                 Self::choose(m.tab_mut(), port);
                 m.picker = None;
+            }
+            LoadReplay(id, path, auto_connect) => {
+                if m.tab().id != id || m.tab().cfg.port != "SIM:REPLAY" {
+                    return Err("会话已改变，请重新选择抓包文件".into());
+                }
+                if self.replay.is_some()
+                    || m.tabs
+                        .iter()
+                        .any(|t| t.cfg.port == "SIM:REPLAY" && t.status != Status::Closed)
+                {
+                    return Err("请先结束当前回放".into());
+                }
+                self.replay = Some(replay::Job::start(
+                    id,
+                    path,
+                    auto_connect,
+                    self.sender.clone(),
+                )?);
+                m.replay_loading = true;
+                m.tab_mut().error.clear();
             }
             Refresh => {
                 let manager = self.manager.clone();

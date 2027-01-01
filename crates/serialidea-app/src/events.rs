@@ -68,6 +68,12 @@ pub struct Sender {
 }
 
 impl Sender {
+    pub fn notify(&self) {
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+
     pub fn attach(&self, wake: Waker) {
         if self.wake.set(wake.clone()).is_ok() {
             // Flush anything enqueued before the host was ready.
@@ -82,8 +88,8 @@ impl Sender {
             && q.loaded.is_empty();
         f(&mut q);
         drop(q);
-        if notify && let Some(wake) = self.wake.get() {
-            wake();
+        if notify {
+            self.notify();
         }
         Ok(())
     }

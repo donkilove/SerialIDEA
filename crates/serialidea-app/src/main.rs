@@ -9,6 +9,7 @@ mod events;
 mod files;
 mod library;
 mod preferences;
+mod replay;
 #[cfg(any(feature = "devtools", test))]
 #[path = "../../../tests/scenes/mod.rs"]
 mod scenes;
@@ -41,10 +42,16 @@ fn start_demo(state: &mut Workbench, source: &str) {
     if source == "IDLE" {
         return;
     }
+    let source = source.strip_prefix("SIM:").unwrap_or(&source);
     let all = source == "ALL";
     let mut opened = false;
-    for name in Simulator::names().filter(|port| all || port.strip_prefix("SIM:") == Some(&source))
-    {
+    for name in Simulator::names().filter(|port| {
+        if all {
+            Simulator::standard_names().any(|name| name == *port)
+        } else {
+            port.strip_prefix("SIM:") == Some(source)
+        }
+    }) {
         if opened {
             state.dispatch(Action::New);
         }
@@ -62,7 +69,11 @@ fn start_demo(state: &mut Workbench, source: &str) {
         opened = true;
     }
     if !opened {
-        state.model.note = "模拟源可选 wave、fast、at、loop、float、all 或 idle".into();
+        let names = Simulator::names()
+            .map(|name| name.trim_start_matches("SIM:").to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("、");
+        state.model.note = format!("模拟源可选 {names}、all 或 idle");
     } else if all {
         state.dispatch(Action::Switch(0));
     }
@@ -70,8 +81,19 @@ fn start_demo(state: &mut Workbench, source: &str) {
 
 fn initial_state(args: &mut Vec<String>) -> Workbench {
     let mut demo = None;
+    let mut replay = None;
+    let mut wants_path = false;
     args.retain(|v| {
-        if v == "--simulate" {
+        if wants_path && !v.starts_with("--") {
+            wants_path = false;
+            replay = Some(v.clone());
+        } else if v == "--replay" {
+            wants_path = true;
+            replay = Some(String::new());
+        } else if let Some(path) = v.strip_prefix("--replay=") {
+            replay = Some(path.to_owned());
+            wants_path = false;
+        } else if v == "--simulate" {
             demo = Some("wave".to_owned());
         } else if let Some(name) = v.strip_prefix("--simulate=") {
             demo = Some(name.to_owned());
@@ -81,6 +103,7 @@ fn initial_state(args: &mut Vec<String>) -> Workbench {
         false
     });
     let isolated = demo.is_some()
+        || replay.is_some()
         || args.iter().any(|v| {
             matches!(
                 v.split('=').next().unwrap_or_default(),
@@ -100,12 +123,22 @@ fn initial_state(args: &mut Vec<String>) -> Workbench {
             )
         });
     let mut state = driver::workbench(isolated);
-    if let Some(source) = demo
-        && !args
-            .iter()
-            .any(|v| v == "--scene" || v.starts_with("--scene="))
+    if !args
+        .iter()
+        .any(|v| v == "--scene" || v.starts_with("--scene="))
     {
-        start_demo(&mut state, &source);
+        if let Some(path) = replay {
+            state.dispatch(Action::Choose("SIM:REPLAY".into()));
+            state.dispatch(Action::SetPlot(false));
+            if path.is_empty() {
+                state.model.note = "请用 --replay 指定 RX 原始抓包文件".into();
+            } else {
+                let id = state.model.tab().id.clone();
+                state.dispatch(Action::LoadReplay(id, path.into(), true));
+            }
+        } else if let Some(source) = demo {
+            start_demo(&mut state, &source);
+        }
     }
     state
 }

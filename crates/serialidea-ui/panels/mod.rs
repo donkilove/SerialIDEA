@@ -6,7 +6,7 @@ use crate::{
     components::{icons::*, *},
     theme::*,
 };
-use rune::{El, col};
+use rune::{El, FileDialogOptions, FileDialogResult, Tx, col};
 use serialidea_core::highlight::inspect_bytes;
 
 pub fn left(m: &Model, width: f32) -> El {
@@ -39,14 +39,50 @@ pub fn left(m: &Model, width: f32) -> El {
         "panel-{p}-{}",
         if m.editor.is_some() { "edit" } else { "view" }
     ));
-    col()
+    let mut panel = col()
         .key("left-panel")
         .w(width)
         .h_full()
         .fill(c(SURFACE))
         .radius(8.)
-        .child(header)
-        .child(content)
+        .child(header);
+    if p == "ports" && m.tab().cfg.port == "SIM:REPLAY" {
+        let name = m.replay_name.as_deref().unwrap_or("内置抓包");
+        let mut file_row = line()
+            .px(10.)
+            .h(34.)
+            .gap(6.)
+            .child(small(name, MUTED).min_w(0.).grow(1.).help(name));
+        if m.replay_loading {
+            file_row = file_row.child(small("正在读取…", ACCENT));
+        } else if m.tab().status == crate::Status::Closed {
+            file_row = file_row.child(
+                pill("replay-open", "载入回放", true)
+                    .help("选择最多 8 MiB 的 RX 原始字节文件，连接后回放一次")
+                    .on_press(|s: &mut Workbench, tx: &mut Tx| {
+                        let id = s.model.tab().id.clone();
+                        let mut opts = FileDialogOptions::new().filter("RX 原始字节", &["bin"]);
+                        opts.title = "选择抓包文件".into();
+                        tx.open_file(
+                            opts,
+                            move |s: &mut Workbench, result: FileDialogResult, _: &mut Tx| {
+                                match result {
+                                    Ok(Some(path)) => {
+                                        s.dispatch(crate::Action::LoadReplay(id, path, false))
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => s.model.note = format!("文件对话框错误 {e:?}"),
+                                }
+                            },
+                        );
+                    }),
+            );
+        } else {
+            file_row = file_row.child(small("断开后可换文件", SOFT));
+        }
+        panel = panel.child(file_row);
+    }
+    panel.child(content)
 }
 
 pub fn inspector(m: &Model, width: f32) -> El {

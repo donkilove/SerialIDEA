@@ -28,6 +28,7 @@ impl Status {
 
 #[derive(Clone, Debug)]
 pub enum Action {
+    LoadReplay(String, PathBuf, bool),
     PlotImage(String, u64, PathBuf),
     New,
     Switch(usize),
@@ -152,6 +153,8 @@ pub struct Inspection {
 }
 
 pub struct Model {
+    pub replay_name: Option<String>,
+    pub replay_loading: bool,
     pub inspection: Inspection,
     pub shell: super::shell::Shell,
     /// Display batches discarded since startup, across all sessions. This is
