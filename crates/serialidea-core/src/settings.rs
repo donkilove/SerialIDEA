@@ -929,7 +929,7 @@ pub fn default_highlights() -> Vec<HighlightRule> {
     ]
 }
 
-fn default_commands() -> Vec<CommandPreset> {
+pub fn default_commands() -> Vec<CommandPreset> {
     vec![
         CommandPreset {
             id: "cmd-at-ping".into(),

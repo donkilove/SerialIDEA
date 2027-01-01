@@ -6,3 +6,4 @@ pub mod plotter;
 pub mod rx_stream;
 pub mod session;
 pub mod settings;
+pub mod simulator;

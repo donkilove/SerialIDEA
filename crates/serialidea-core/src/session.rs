@@ -208,6 +208,9 @@ struct SessionRecord {
     plotter: Arc<Mutex<PlotterState>>,
     automation: Arc<(Mutex<RxAutomationEngine>, Condvar)>,
     auto_reconnect: Arc<AtomicBool>,
+    // The pump captures the original open parameters, while framing can change
+    // at runtime. Keep the live override with the session until a manual open.
+    framing: Option<(char, u64)>,
     active: Option<ActiveConnection>,
 }
 
@@ -223,20 +226,32 @@ struct SessionManagerInner {
     waiting_reconnect: Arc<Mutex<HashMap<String, ReconnectRequest>>>,
     port_monitor: Mutex<Option<PortMonitorHandle>>,
     port_provider: PortProvider,
+    simulator: Option<crate::simulator::Simulator>,
 }
 
 impl SessionManagerInner {
-    fn new(port_provider: PortProvider) -> Self {
-        let initial_highlights = settings::load_highlights();
+    fn new(port_provider: PortProvider, simulator: Option<crate::simulator::Simulator>) -> Self {
+        let isolated = simulator
+            .as_ref()
+            .is_some_and(crate::simulator::Simulator::isolated);
+        let (replies, initial_highlights) = if isolated {
+            (
+                settings::default_auto_replies(),
+                settings::default_highlights(),
+            )
+        } else {
+            (settings::load_auto_replies(), settings::load_highlights())
+        };
         Self {
             sessions: Mutex::new(HashMap::new()),
-            auto_reply_rules: Mutex::new(settings::load_auto_replies()),
+            auto_reply_rules: Mutex::new(replies),
             compiled_highlights: Mutex::new(highlight::compile_highlight_rules(
                 &initial_highlights,
             )),
             waiting_reconnect: Arc::new(Mutex::new(HashMap::new())),
             port_monitor: Mutex::new(None),
             port_provider,
+            simulator,
         }
     }
 
@@ -254,6 +269,7 @@ impl SessionManagerInner {
                 Condvar::new(),
             )),
             auto_reconnect: Arc::new(AtomicBool::new(true)),
+            framing: None,
             active: None,
         }
     }
@@ -262,16 +278,19 @@ impl SessionManagerInner {
         &self,
         session_id: String,
         generation: u64,
-        config: Config,
+        mut config: Config,
         preserve_log: bool,
         was_reconnecting: bool,
         shared_sink: SharedSink,
     ) -> Result<(), String> {
         let (prev_active, log, plotter, automation, auto_reconnect) = {
             let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            let record = sessions
-                .entry(session_id.clone())
-                .or_insert_with(|| self.new_record());
+            // A manual connect creates its record before entering this function.
+            // A monitor may have dequeued a reconnect just before the user closed
+            // the tab. Neither case should resurrect an already removed session.
+            let Some(record) = sessions.get_mut(&session_id) else {
+                return Ok(());
+            };
             if was_reconnecting {
                 let valid = record
                     .log
@@ -283,6 +302,7 @@ impl SessionManagerInner {
                     return Ok(());
                 }
             } else {
+                record.framing = None;
                 record
                     .log
                     .lock()
@@ -327,7 +347,11 @@ impl SessionManagerInner {
             return Ok(());
         }
 
-        let (handle, events) = link::open(config.clone()).split();
+        if let Some((mode, timeout)) = record.framing {
+            config.frame_mode = mode;
+            config.frame_timeout_ms = timeout;
+        }
+        let (handle, events) = link::open_on(config.clone(), self.simulator.clone()).split();
         let stop_pump = Arc::new(AtomicBool::new(false));
         let auto_send: AutoSendSlot = Arc::new(Mutex::new(None));
 
@@ -405,19 +429,36 @@ pub struct SessionManager {
 impl Default for SessionManager {
     fn default() -> Self {
         Self {
-            inner: Arc::new(SessionManagerInner::new(Arc::new(link::list_ports))),
+            inner: Arc::new(SessionManagerInner::new(Arc::new(link::list_ports), None)),
         }
     }
 }
 
 impl SessionManager {
+    /// Use an isolated virtual bus or offer it alongside the system serial ports.
+    pub fn with_simulator(simulator: crate::simulator::Simulator) -> Self {
+        let ports = simulator.clone();
+        let inner = SessionManagerInner::new(Arc::new(move || ports.ports()), Some(simulator));
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    pub fn stop_port_monitor(&self) {
+        if let Ok(mut slot) = self.inner.port_monitor.lock()
+            && let Some(handle) = slot.take()
+        {
+            handle.stop();
+        }
+    }
+
     #[cfg(test)]
     fn with_port_provider<F>(provider: F) -> Self
     where
         F: Fn() -> Vec<PortInfo> + Send + Sync + 'static,
     {
         Self {
-            inner: Arc::new(SessionManagerInner::new(Arc::new(provider))),
+            inner: Arc::new(SessionManagerInner::new(Arc::new(provider), None)),
         }
     }
 
@@ -888,9 +929,25 @@ impl SessionManager {
     }
 
     pub fn set_framing(&self, session_id: &str, mode: char, timeout_ms: u64) -> Result<(), String> {
-        if let Ok(link) = self.get_link(session_id) {
-            link.set_framing(mode, timeout_ms)?;
+        if !matches!(mode, 'I' | 'N' | 'R') {
+            return Err("不支持的分帧模式".into());
         }
+        let mut sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        let Some(record) = sessions.get_mut(session_id) else {
+            return Ok(());
+        };
+        let timeout_ms = timeout_ms.min(link::MAX_FRAME_TIMEOUT_MS);
+        if let Some(active) = &record.active
+            && !self
+                .inner
+                .waiting_reconnect
+                .lock()
+                .map_err(|_| "重连状态锁异常")?
+                .contains_key(session_id)
+        {
+            active.link.set_framing(mode, timeout_ms)?;
+        }
+        record.framing = Some((mode, timeout_ms));
         Ok(())
     }
 
@@ -2251,6 +2308,26 @@ mod tests {
                 error: None
             }
         )));
+    }
+
+    #[test]
+    fn dequeued_reconnect_does_not_recreate_a_removed_session() {
+        let mgr = SessionManager::with_simulator(crate::simulator::Simulator::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        mgr.set_session_auto_reconnect("gone", true).unwrap();
+        mgr.remove_session("gone").unwrap();
+        mgr.inner
+            .spawn_connection(
+                "gone".into(),
+                99,
+                dummy_config("SIM:LOOP"),
+                true,
+                true,
+                test_sink(tx),
+            )
+            .unwrap();
+        assert!(!mgr.inner.sessions.lock().unwrap().contains_key("gone"));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

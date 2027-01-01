@@ -260,7 +260,18 @@ fn signal_exited(exited: &(Mutex<bool>, Condvar)) {
 }
 
 pub fn open(config: Config) -> Link {
-    let (tx, events) = mpsc::sync_channel(512);
+    open_on(config, None)
+}
+
+// An I/O read may break into many short newline frames. Give the event pump
+// about a second of scheduler headroom at 40-byte, 8N1 log records. The slot
+// count stays bounded even for an invalid or arbitrarily high user baud rate.
+fn event_capacity(baud: u32) -> usize {
+    baud.div_ceil(40 * 10).clamp(512, 4096) as usize
+}
+
+pub(crate) fn open_on(config: Config, simulator: Option<crate::simulator::Simulator>) -> Link {
+    let (tx, events) = mpsc::sync_channel(event_capacity(config.baud));
     let (commands, rx) = mpsc::sync_channel(32);
     let file_cancelled = Arc::new(AtomicBool::new(false));
     let cancel = file_cancelled.clone();
@@ -275,7 +286,8 @@ pub fn open(config: Config) -> Link {
     let worker = thread::Builder::new()
         .name("serial-io".into())
         .spawn(move || {
-            let result = run(config, &rx, &stop, &cancel, &mut output);
+            let result = connect(&config, simulator.as_ref())
+                .and_then(|port| run(port, config, &rx, &stop, &cancel, &mut output));
             drop(rx);
             signal_exited(&worker_exited);
             if let Err(message) = result {
@@ -661,7 +673,10 @@ fn record_received(capture: &mut Option<std::fs::File>, bytes: &[u8], out: &mut 
     }
 }
 
-fn connect(config: &Config) -> Result<Box<dyn SerialPort>, String> {
+fn connect(
+    config: &Config,
+    simulator: Option<&crate::simulator::Simulator>,
+) -> Result<Box<dyn SerialPort>, String> {
     if config.port.trim().is_empty() {
         return Err("请先选择串口设备".into());
     }
@@ -692,6 +707,11 @@ fn connect(config: &Config) -> Result<Box<dyn SerialPort>, String> {
     if config.baud == 0 {
         return Err("波特率必须大于零".into());
     }
+    if let Some(simulator) = simulator
+        && simulator.routes(&config.port)
+    {
+        return simulator.open(config, bits, stop, parity, flow, POLL);
+    }
     let port = serialport::new(&config.port, config.baud)
         .data_bits(bits)
         .stop_bits(stop)
@@ -707,6 +727,7 @@ fn connect(config: &Config) -> Result<Box<dyn SerialPort>, String> {
 }
 
 fn run(
+    mut port: Box<dyn SerialPort>,
     config: Config,
     rx: &Receiver<Command>,
     stop: &AtomicBool,
@@ -714,7 +735,6 @@ fn run(
     out: &mut Output,
 ) -> Result<(), String> {
     let is_hardware_flow = config.flow == 'H';
-    let mut port = connect(&config)?;
     if out.tx.send(Event::Opened).is_err() {
         let _ = port.clear(ClearBuffer::All);
         return Ok(());
@@ -896,6 +916,30 @@ mod tests {
             link.events.recv_timeout(Duration::from_secs(2)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn high_rate_newlines_survive_a_stalled_consumer_and_still_count_overflow() {
+        assert_eq!(event_capacity(115_200), 512);
+        assert_eq!(event_capacity(u32::MAX), 4096);
+        let capacity = event_capacity(921_600);
+        let (tx, rx) = mpsc::sync_channel(capacity);
+        let mut out = Output { tx, lost: 0 };
+        let mut asm = RxAssembler::new('N', 20);
+        let mut frame = vec![b'#'; 40];
+        frame[39] = b'\n';
+        // Deliberately withhold reads for an entire second's worth of input.
+        for _ in 0..2304 {
+            asm.push(&frame, Instant::now(), Local::now(), &mut out);
+        }
+        assert_eq!(out.lost, 0);
+        asm.push(&frame, Instant::now(), Local::now(), &mut out);
+        assert_eq!(out.lost, 40);
+        for _ in 0..2304 {
+            assert!(matches!(rx.try_recv(),Ok(Event::Data(false,_,bytes)) if bytes==frame));
+        }
+        out.report_loss();
+        assert!(matches!(rx.try_recv(), Ok(Event::Lost(40))));
     }
 
     #[test]
