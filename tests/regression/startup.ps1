@@ -3,10 +3,13 @@
 # window created by this script. There is no focus change or global input.
 [CmdletBinding()]
 param(
-    [string]$ExePath = (Join-Path $PSScriptRoot '../../target/portable/serialidea-rune.exe'),
+    [string]$ExePath,
     [ValidateRange(1,30)][int]$Trials = 5
 )
 $ErrorActionPreference = 'Stop'
+if (!$PSBoundParameters.ContainsKey('ExePath')) {
+    $ExePath = Join-Path $PSScriptRoot '../../target/portable/serialidea-rune.exe'
+}
 . (Join-Path $PSScriptRoot '../stress/process.ps1')
 if (!('RuneWindowProbe' -as [type])) {
     Add-Type -TypeDefinition @'
