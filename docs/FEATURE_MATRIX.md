@@ -10,6 +10,7 @@
 | 补查 2 | `f1d8466b7659bc33667097425f5a35619da68762`。新增 15 个交互场景，见第 0 节 |
 | 补查 3 | `b6b075ac319bc125951e7e7dc59e26601cfef47d`。异步发现后的选口、新建页和设备双击，见 1.4、2.1、2.2 |
 | 集成复测 | `8a6c0ba`。在上述基础上补齐换口保留、逐页高亮、异常恢复、重连通知、检查器和筛选恢复，加入 Windows 实窗与配置重启检查 |
+| 终端快捷操作 | `0bcfb31`。补齐终端工具栏抓包和导出菜单，见 6.3–6.4 |
 
 旧版的 `src/`、`src-tauri/` 及验收清单保留原样。共享核心有变更。旧版行为按基线核对，分阶段的补查记录用于追溯。
 
@@ -219,8 +220,8 @@
 | --- | --- | --- | --- |
 | 6.1 载入文本 `S.loadTextIntoComposer` | 已接 | 发送器和 Alt+3 均可载入。`U/composer/files::FileTask::choose`、`A/files::Jobs::run`、`Loaded::apply` 异步读取 UTF-8 全文，保留模式及结束符，核对原会话、请求和草稿 | 从 HEX 模式载入中文多行，核完整内容和模式。取消、无效 UTF-8、载入中改稿或换设备均不得覆盖新输入。超过 64 KiB 的文本可载入，作为单个文本帧发送会超限 |
 | 6.2 流式发送 `ComposerPanel`、`TransferPanel` | 已接 | `U/composer/files::shortcuts`、`progress` 和 `U/panels/files::panel` 显示进度、停止。`C/link::file_chunk_size_for_baud`、`step_file_transfer` 分 256–4096 B 块直发原文件，跳过所有发送器附加项 | LOOP 发 50–200 KB 文件，观察进度、RX 回显和响应性。中途停止，再重发并比较抓包字节。若模拟已发完，专用低速回环口另验取消及状态释放 |
-| 6.3 持续抓包 `S.toggleCapture` | 有差异 | 入口集中在 Alt+3，可见目标路径和停止按钮，底栏显示抓包状态。缺旧终端快捷按钮。`C/link::record_received` 在分帧前持续写原始 RX | 选新文件，等“记录中”再发已知字节。收齐后停写，文件仅含 RX。另用 BURST 验超过 4096 帧仍连续写入，检查写入失败提示 |
-| 6.4 三种历史导出 `S.exportSessionLog` | 已接 | 旧 [commands.rs](../src-tauri/src/commands.rs) 的 `export_log` 和原生 `A/files::write_log` 均读取核心历史。Alt+3 可导完整 TXT、仅 RX 文本、仅 RX BIN，Ctrl+K 提供完整 TXT 和 RX BIN。旧终端下拉入口已迁移 | 三种均取确认路径时核心最近 **4096 帧**，先按收发合计截取，再筛 RX。终端冻结、方向、搜索和界面跳批不限定此范围。需要长时完整 RX 时用 6.3 |
+| 6.3 持续抓包 `S.toggleCapture` | 已接 | 终端宽度达到 730 个逻辑像素时，可用工具栏按钮开始或停止抓包。Alt+3 始终提供抓包入口和目标路径，底栏显示状态。`C/link::record_received` 在分帧前持续写原始 RX | 选新文件，等“记录中”再发已知字节。收齐后停写，文件仅含 RX。另用 BURST 验超过 4096 帧仍连续写入，检查写入失败提示 |
+| 6.4 三种历史导出 `S.exportSessionLog` | 已接 | 旧 [commands.rs](../src-tauri/src/commands.rs) 的 `export_log` 和原生 `A/files::write_log` 均读取核心历史。终端导出菜单与 Alt+3 共用四个导出操作。三种历史格式为完整 TXT、仅 RX 文本、仅 RX BIN。Ctrl+K 提供完整 TXT 和 RX BIN | 三种均取确认路径时核心最近 **4096 帧**，先按收发合计截取，再筛 RX。终端冻结、方向、搜索和界面跳批不限定此范围。需要长时完整 RX 时用 6.3 |
 | 6.4 当前视图与编码 `S.copyLog` | 已接 | 新增“当前视图 · TXT”，用 `U/terminal/state::view_snapshot` 固定确认时的筛选与冻结范围，在后台逐行写出。历史 TXT 使用 `C/codec::text_lines`，按当前视图、时间和解码设置写 UTF-8。原始文本对两个方向分别续接多字节字符 | 用 3.5 的“温度”复核两种 TXT 与界面，再按 `CE`、`C2 B6`、`C8` 分三次收发，核字符出现在补齐的帧。BIN 应逐字节保留 `CE C2 B6 C8` |
 | 补充　对话框与退出 | 已接 | `U/composer/files::FileTask::choose` 生成带时间戳的默认名，校验设备变化与重连次数。`A/files::Jobs::run` 复核页和连接代次，`export` 先写临时文件再替换，`Jobs::drop` 等待后台任务 | 实窗验取消、中文路径、同名覆盖和不可写目录。确认前切换到另一页或重连，旧回调应拒绝。导出确认后立即清空、关页或退出，文件应保留确认时快照 |
 
@@ -241,6 +242,7 @@
 - 6.1 异步载入与草稿保护　[`load_returns_to_the_original_draft_only_while_its_device_and_ticket_match`](../tests/scripts/send_tests.rs)
 - 6.1 取消、非法 UTF-8 与超长文本　[`load_dialog_cancel_invalid_utf8_and_large_text_preserve_whole_input`](../tests/scripts/send_tests.rs)
 - 6.2–6.3 取消、重发与逐字节抓包　[`streamed_file_can_be_cancelled_then_restarted_and_captured_byte_for_byte`](../tests/scripts/send_tests.rs)
+- 6.3–6.4 终端工具栏抓包、四种导出、切页及断线保护　[交互测试](../tests/scripts/terminal_exports.rs) · [菜单场景](../tests/scripts/terminal-exports.json)
 - 6.4 核心历史与界面筛选隔离　[`full_and_rx_exports_ignore_freeze_search_direction_and_display_loss`](../tests/scripts/send_tests.rs)
 - 6.4 跨包解码和 RX 原始字节　[`raw_exports_decode_each_direction_across_packets_and_keep_rx_bytes`](../tests/scripts/send_tests.rs)
 - 6.4 退出时写完已确认的快照　[`immediate_clear_close_and_exit_preserve_the_confirmed_export_snapshot`](../tests/scripts/send_tests.rs)
