@@ -28,6 +28,7 @@ function Test-RuneScene($Case) {
     $output = Join-Path $artifactDir $name
     $argv = @("--scene",$Case.scene,"--size",$size,"--scale",$scale,
               "--snap","$output.png","--tree","$output.json","--settle")
+    if ($Case.scene -like "light*") { $argv += @("--theme", "light") }
     if ($Case.script) {
         $argv += @("--script","tests/scripts/$($Case.script).json")
     }

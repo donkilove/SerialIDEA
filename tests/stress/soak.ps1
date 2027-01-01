@@ -53,10 +53,19 @@ function ConvertFrom-RuneSoakLine([string]$Line) {
     foreach ($key in 'frames', 'switches', 'fast_rx', 'lost', 'expired', 'hotplugs') {
         if (!$fields.ContainsKey($key)) { throw "Malformed soak line, missing $key in $Line" }
     }
-    foreach ($key in 'ui_skipped', 'validated_frames') {
+    foreach ($key in 'ui_skipped', 'validated_frames', 'elapsed_ms', 'initial_rx') {
         if ($Line -match "\s$key=" -and !$fields.ContainsKey($key)) { throw "Invalid $key in $Line" }
     }
     if (!$seconds) { throw "Invalid measurement time in $Line" }
+    $elapsed = 1000L * $seconds
+    $measured = $fields.fast_rx
+    if ($fields.ContainsKey('initial_rx') -or $fields.ContainsKey('elapsed_ms')) {
+        if (!$fields.ContainsKey('initial_rx') -or !$fields['elapsed_ms'] -or $fields.initial_rx -gt $fields.fast_rx) {
+            throw "Invalid measurement window in $Line"
+        }
+        $elapsed = $fields.elapsed_ms
+        $measured -= $fields.initial_rx
+    }
     [pscustomobject]@{
         Seconds = $seconds
         Completed = $final
@@ -64,7 +73,10 @@ function ConvertFrom-RuneSoakLine([string]$Line) {
         Switches = $fields.switches
         Hotplugs = $fields.hotplugs
         FastRxBytes = $fields.fast_rx
-        FastMeanBytesPerSecond = [math]::Round($fields.fast_rx / $seconds, 2)
+        FastInitialBytes = $fields['initial_rx']
+        MeasuredMilliseconds = $elapsed
+        FastMeasuredBytes = $measured
+        FastMeanBytesPerSecond = [math]::Round(1000.0 * $measured / $elapsed, 2)
         FastRateBytesPerSecond = $fields['rate']
         FastMinSampledBytesPerSecond = $fields['min_sampled_rate']
         FastCoreLostBytes = $fields.lost
@@ -107,7 +119,15 @@ function Assert-RuneSoakResult($State, [string]$Stdout, [int]$Seconds) {
         throw "Missing or mismatched completed line for $Seconds seconds"
     }
     if ($State.LossObserved) { throw 'Core byte loss or UI batch skips detected. See throughput.csv' }
-    if ($last.FastRxBytes -lt 80000L * $Seconds -or !$last.Switches -or ($Seconds -gt 10 -and !$last.Hotplugs)) {
+    if ($last.FastMeasuredBytes -lt 80000L * $Seconds -or !$last.Switches -or ($Seconds -gt 10 -and !$last.Hotplugs)) {
         throw 'Missing FAST throughput, tab switches or expected reconnection'
+    }
+    if ($null -ne $last.FastInitialBytes -and (
+        $null -eq $last.UiSkippedBatches -or !$last.ValidatedFrames -or
+        $last.ValidatedFrames -ne ($last.FastHistoryEvictedPackets + 4096L) -or
+        !$last.AtReplyHits -or !$last.AtTxBytes -or !$last.LoopRxBytes -or
+        $last.LoopRxBytes -ne $last.LoopTxBytes -or $last.LoopRxBytes % 8 -ne 0
+    )) {
+        throw 'Missing FAST validation, AT replies or loopback traffic'
     }
 }

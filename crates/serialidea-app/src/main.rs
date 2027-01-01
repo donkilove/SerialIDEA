@@ -147,6 +147,11 @@ fn initial_state(args: &mut Vec<String>) -> Workbench {
 fn main() {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let state = initial_state(&mut args);
+    let scheme = if state.model.shell.light {
+        rune::ColorScheme::Light
+    } else {
+        rune::ColorScheme::Dark
+    };
     let layout = state.model.layout.clone();
     let cpu = if cfg!(feature = "gpu") {
         CpuFirst::Auto
@@ -156,6 +161,7 @@ fn main() {
     let mut app = spec()
         .with_state(state)
         .args(args)
+        .color_scheme(scheme)
         .titlebar(Titlebar::new(44.))
         .ambient_fps(30.)
         .unfocused_fps(10.)

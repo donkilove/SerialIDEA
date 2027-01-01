@@ -1,6 +1,8 @@
 //! Run with cargo test -p serialidea-app. These drive real Rune input routing,
 //! through the same controller and serial driver as the interactive binary.
 use super::*;
+#[path = "automation_tests.rs"]
+mod automation_tests;
 #[path = "plot_exports.rs"]
 mod plot_exports;
 #[path = "presets.rs"]
@@ -477,6 +479,33 @@ fn library_edit_validation_and_sequence_use_real_loopback() {
     assert!(!rt.state.model.note.is_empty());
     click(&mut rt, "cancel-edit");
     assert!(rt.state.model.editor.is_none());
+}
+
+#[test]
+fn disabling_reconnect_clears_waiting_and_does_not_autostart_after_restore() {
+    let mut rt = app();
+    click(&mut rt, "connect");
+    wait_for(&mut rt, |t| t.connected() && !t.packets.is_empty());
+    click(&mut rt, "plug");
+    wait_for(&mut rt, |t| t.status == Status::Waiting);
+    assert!(!rt.state.model.tab().error.is_empty());
+    click(&mut rt, "reconnect");
+    wait_for(&mut rt, |t| t.status == Status::Closed);
+    let t = rt.state.model.tab();
+    assert!(t.error.is_empty() && !t.cfg.auto_reconnect);
+    assert_eq!(t.generation, 0);
+    let rx = t.counter.rx;
+    click(&mut rt, "plug");
+    dispatch(&mut rt, Action::Refresh);
+    for _ in 0..6 {
+        tick(&mut rt);
+    }
+    let t = rt.state.model.tab();
+    assert_eq!(t.status, Status::Closed);
+    assert_eq!(t.counter.rx, rx);
+    click(&mut rt, "connect");
+    wait_for(&mut rt, Tab::connected);
+    assert_eq!(rt.state.model.tab().reconnect_count, 0);
 }
 
 #[test]
@@ -990,6 +1019,7 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(3)
         .clamp(3, 86_400);
+    let initial_rx = rt.state.model.tabs[1].counter.rx;
     let start = Instant::now();
     let mut frames = 0;
     let mut switches = 0;
@@ -1035,11 +1065,12 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
             assert!(tab.error.is_empty(), "{} {}", tab.cfg.port, tab.error);
         }
         if sec >= next_sample {
+            let elapsed_ms = start.elapsed().as_millis();
             if fast.counter.rx_rate > 0 {
                 minimum_rate = minimum_rate.min(fast.counter.rx_rate);
             }
             eprintln!(
-                "t={sec}s frames={frames} switches={switches} fast_rx={last_rx} rate={} lost={} expired={} hits={} hotplugs={hotplugs} ui_skipped={} validated_frames={} loop_rx={} loop_tx={} at_tx={}",
+                "t={sec}s frames={frames} switches={switches} fast_rx={last_rx} rate={} lost={} expired={} hits={} hotplugs={hotplugs} ui_skipped={} validated_frames={} loop_rx={} loop_tx={} at_tx={} initial_rx={initial_rx} elapsed_ms={elapsed_ms}",
                 fast.counter.rx_rate,
                 fast.counter.lost,
                 fast.counter.expired,
@@ -1070,10 +1101,11 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
     );
     assert_eq!(wave.trace.series.channels, ["CH1", "CH2", "CH3"]);
     let fast = &m.tabs[1];
+    let elapsed_ms = start.elapsed().as_millis();
     assert_eq!(fast.packets.len(), 4096);
     assert!(fast.counter.expired > 0);
     assert!(
-        fast.counter.rx >= duration * 80_000,
+        fast.counter.rx - initial_rx >= duration * 80_000,
         "{} bytes in {duration}s",
         fast.counter.rx
     );
@@ -1104,7 +1136,7 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
             .all(|p| !p.tx && p.bytes.len() % 16 == 0)
     );
     eprintln!(
-        "completed {duration}s frames={frames} switches={switches} fast_rx={} min_sampled_rate={:?} lost={} expired={} hotplugs={hotplugs} ui_skipped={} validated_frames={} loop_rx={} loop_tx={} at_tx={} hits={}",
+        "completed {duration}s frames={frames} switches={switches} fast_rx={} min_sampled_rate={:?} lost={} expired={} hotplugs={hotplugs} ui_skipped={} validated_frames={} loop_rx={} loop_tx={} at_tx={} hits={} initial_rx={initial_rx} elapsed_ms={elapsed_ms}",
         fast.counter.rx,
         (minimum_rate != u64::MAX).then_some(minimum_rate),
         fast.counter.lost,

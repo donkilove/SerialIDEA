@@ -228,12 +228,10 @@ impl Model {
         };
         let t = &mut self.tabs[self.active];
         t.input.cancel_composition();
-        t.input.replace_text_recorded(&c.payload);
+        t.replace_payload(c.payload.clone());
         t.cfg.send_mode = c.mode;
         t.cfg.ending = c.ending;
         t.cfg.checksum = c.checksum;
-        t.history_pos = None;
-        t.error.clear();
         self.layout.composer_open = true;
     }
 

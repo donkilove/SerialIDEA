@@ -59,6 +59,12 @@ if ($rows.Count -ne 2 -or $rows[1].FastMeanBytesPerSecond -ne '92160' -or
 Assert-RuneRejection { Assert-RuneSoakResult $metrics $stdout 3 } 'mismatched'
 Assert-RuneRejection { ConvertFrom-RuneSoakLine 'completed 5s fast_rx=400000' } 'Malformed'
 Assert-RuneRejection { ConvertFrom-RuneSoakLine $final.Replace('ui_skipped=0','ui_skipped=?') } 'Invalid ui_skipped'
+$measured = ConvertFrom-RuneSoakLine "$final initial_rx=10000 elapsed_ms=50000100"
+if ($measured.FastMeasuredBytes -ne 4607990000L -or $measured.FastMeanBytesPerSecond -ne 92159.62) {
+    throw 'Startup traffic or teardown time is counted incorrectly'
+}
+Assert-RuneRejection { ConvertFrom-RuneSoakLine "$final initial_rx=9000000000 elapsed_ms=50000000" } 'Invalid measurement window'
+Assert-RuneRejection { ConvertFrom-RuneSoakLine "$final elapsed_ms=50000000" } 'Invalid measurement window'
 foreach ($bad in $final.Replace('lost=0','lost=42'), $final.Replace('ui_skipped=0','ui_skipped=7')) {
     $metrics.Completions = 0
     $metrics.LossObserved = $false
