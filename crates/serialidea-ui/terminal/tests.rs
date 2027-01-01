@@ -367,6 +367,10 @@ impl Controller for Offline {
 fn runtime(t: Tab, size: (f32, f32)) -> Runtime<Workbench> {
     let highlights = settings::default_highlights();
     let model = Model {
+        replay_name: None,
+        replay_loading: false,
+        inspection: Default::default(),
+        skipped_batches: 0,
         shell: Default::default(),
         tabs: vec![t],
         active: 0,

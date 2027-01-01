@@ -172,9 +172,6 @@ impl Driver {
             if fast(&t.cfg.port) && t.baud.text == "921600" {
                 t.baud = TextEdit::new(&t.cfg.baud);
             }
-            if t.cfg.port == "SIM:GBK" {
-                t.cfg.text_encoding = "utf-8".into();
-            }
             if t.cfg.port == "SIM:MODBUS" {
                 if t.input.text == QUERY {
                     t.input = TextEdit::default();
@@ -198,10 +195,6 @@ impl Driver {
             }
             if binary(&port) {
                 t.cfg.view_mode = 'H';
-            }
-            if port == "SIM:GBK" {
-                t.cfg.text_encoding = "gb18030".into();
-                t.cfg.view_mode = 'T';
             }
             if port == "SIM:MODBUS" {
                 t.cfg.send_mode = 'H';

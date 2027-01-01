@@ -58,6 +58,43 @@ fn chinese_demo_reassembles_split_gbk_and_does_not_leak_encoding() {
 }
 
 #[test]
+fn raw_gbk_stream_decodes_and_filters_across_three_physical_reads() {
+    let mut rt = app();
+    dispatch(&mut rt, Action::Choose("SIM:GBK".into()));
+    dispatch(&mut rt, Action::Frame('R'));
+    assert_eq!(rt.state.model.tab().cfg.frame_mode, 'R');
+    dispatch(&mut rt, Action::Connect);
+    wait_for(&mut rt, |t| t.packets.len() >= 3);
+    let tab = rt.state.model.tab();
+    assert_eq!(tab.packets[0].bytes, [0xce]);
+    assert_eq!(tab.packets[1].bytes, [0xc2, 0xb6]);
+    assert_eq!(tab.packets[2].bytes[0], 0xc8);
+    let text = tab.copy_log();
+    assert!(text.contains('温') && text.contains("度=25.6℃ 湿度=60%"));
+    assert!(!text.contains('\u{fffd}'), "{text}");
+    rt.update(|s, _| {
+        let t = s.model.tab_mut();
+        t.search.replace_text("温度=25.6");
+        t.sync_filter(true);
+    });
+    tick(&mut rt);
+    assert!(
+        rt.state
+            .model
+            .tab()
+            .visible()
+            .front()
+            .is_some_and(|p| p.bytes[0] == 0xc8)
+    );
+    dispatch(&mut rt, Action::Connect);
+    dispatch(&mut rt, Action::Choose("SIM:WAVE".into()));
+    assert_eq!(
+        rt.state.model.tab().encoding(),
+        serialidea_core::rx_stream::TextEncoding::Utf8
+    );
+}
+
+#[test]
 fn replay_cli_and_file_replacement_are_byte_exact_and_session_scoped() {
     let dir = std::env::temp_dir().join(format!(
         "serialidea-replay-{}-{}",
