@@ -1,0 +1,10 @@
+[
+  {"scene":"dashboard","script":"plot-range","at":"0.5","keys":["graph","plot-settings","plot-y-min","plot-y-max","plot-y-apply","plot-y-auto","plot-csv","plot-png"],"separate":[["plot-y-min","plot-y-max"],["plot-csv","plot-png"]]},
+  {"scene":"dashboard","script":"plot-style","at":"0.65","keys":["graph","channel-color-0","plot-color-4","plot-thick","plot-solo"],"texts":["隐藏","全部"]},
+  {"scene":"dashboard","script":"plot-zoom-tail","at":"0.65","keys":["graph","plot-stats","plot-stats-0","plot-stats-1","plot-first","plot-last"],"absent":["plot-stats-2"],"texts":["50 点","隐藏","50 / 240"]},
+  {"scene":"dashboard","script":"plot-cleared","at":"0.5","keys":["plot-empty","plot-toolbar"],"absent":["graph","plot-stats","legend"]},
+  {"scene":"inspector","script":"plot-compact","size":"960x620","at":"0.55","scale":"1.25","keys":["plot-options","plot-options-switch","plot-options-close","plot-solo","plot-png","protocol","graph"]},
+  {"scene":"dashboard","script":"plot-follow","size":"1460x900","at":"0.65","keys":["plot-stats-2","plot-tail","graph","plot-first","plot-last","plot-instructions"],"texts":["300 点","240 / 240","实时"],"patterns":["^#1  14:32:00.000","^#240  14:32:04.920"]},
+  {"scene":"dashboard","name":"plot-high-density","size":"1600x960","scale":"1.5","keys":["graph","legend","plot-stats-0","plot-stats-2","plot-settings","plot-channels","plot-csv","plot-png"],"separate":[["plot-csv","plot-png"],["graph","legend"]]},
+  {"scene":"dashboard","script":"plot-cursors","at":"0.65","keys":["graph","plot-measure-pair","plot-measure-channel","plot-cursors-clear"],"texts":["清除游标"],"patterns":["ΔY","A #"]}
+]
