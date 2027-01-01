@@ -56,6 +56,7 @@ pub enum Action {
     StopCapture,
     File(FileTask, String, u64, PathBuf),
     Save,
+    UseCommand(usize, bool),
     SaveCommand,
     DeleteCommand(usize),
     SaveRule,

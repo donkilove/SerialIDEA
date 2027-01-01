@@ -13,6 +13,13 @@ use serialidea_core::{
 use serialidea_ui::{Action, Controller, Model, Status, Tab, Workbench};
 use std::time::Duration;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transmission {
+    Manual,
+    Preset,
+    Timed,
+}
+
 pub struct Driver {
     manager: SessionManager,
     bus: Simulator,
@@ -265,7 +272,8 @@ impl Driver {
         Ok(())
     }
 
-    fn send(&self, t: &mut Tab, timed: bool) -> Result<(), String> {
+    fn send(&self, t: &mut Tab, source: Transmission) -> Result<(), String> {
+        let timed = source == Transmission::Timed;
         if !t.connected() {
             return Err("请先连接串口".into());
         }
@@ -278,7 +286,18 @@ impl Driver {
         if t.input.is_composing() {
             return Ok(());
         }
-        let bytes = t.encode()?;
+        // A direct preset has its own wire format. The legacy client applied
+        // the manual header, footer and escapes only to the editable draft.
+        let bytes = if source == Transmission::Preset {
+            serialidea_core::codec::encode(
+                &t.input.text,
+                t.cfg.send_mode,
+                t.cfg.checksum,
+                t.cfg.ending,
+            )?
+        } else {
+            t.encode()?
+        };
         if timed {
             let ms = settings::parse_interval(t.interval.text.trim())
                 .ok_or("间隔应为 1 到 3600000 ms")?;
@@ -509,8 +528,8 @@ impl Controller for Driver {
                     self.handle(m, Refresh)?;
                 }
             }
-            Send => self.send(m.tab_mut(), false)?,
-            AutoSend => self.send(m.tab_mut(), true)?,
+            Send => self.send(m.tab_mut(), Transmission::Manual)?,
+            AutoSend => self.send(m.tab_mut(), Transmission::Timed)?,
             AutoReply => {
                 let t = m.tab_mut();
                 self.manager.set_session_auto_reply(&t.id, !t.auto_reply)?;
@@ -587,27 +606,54 @@ impl Controller for Driver {
             CancelFile => self.manager.cancel_file(&m.tab().id)?,
             StopCapture => self.manager.stop_capture(&m.tab().id)?,
             Save => self.save(m)?,
+            UseCommand(index, direct) => {
+                if index >= m.commands.len() {
+                    return Err("指令不存在，请重新选择".into());
+                }
+                m.use_command(index);
+                m.tab_mut().error.clear();
+                if direct {
+                    self.send(m.tab_mut(), Transmission::Preset)?;
+                }
+            }
             StoreSlot(index) => {
                 let payload = m.tab().input.text.to_string();
+                if payload.is_empty() {
+                    return Err("发送内容为空，无法保存预设".into());
+                }
                 if payload.len() > 64 * 1024 {
                     return Err("快捷槽内容最多 64 KiB".into());
                 }
-                for tab in &mut m.tabs {
-                    tab.cfg.presets[index] = payload.clone();
+                let mut next = self.remember.clone();
+                *next.presets.get_mut(index).ok_or("快捷槽编号无效")? = payload;
+                if !m.isolated {
+                    next.save().map_err(|e| format!("保存快捷槽失败 {e}"))?;
                 }
-                self.save(m)?;
+                self.remember = next;
+                for tab in &mut m.tabs {
+                    tab.cfg.presets.clone_from(&self.remember.presets);
+                }
                 m.note = format!("已保存到快捷槽 {}", index + 1);
             }
             Slot(index, direct) => {
-                let payload = m.tab().cfg.presets[index].clone();
+                let payload = m
+                    .tab()
+                    .cfg
+                    .presets
+                    .get(index)
+                    .ok_or("快捷槽编号无效")?
+                    .clone();
                 if payload.is_empty() {
                     return Err("该槽位为空，可从指令库保存发送内容".into());
                 }
                 m.tab_mut().input.replace_text_recorded(payload);
                 m.tab_mut().history_pos = None;
+                m.tab_mut().error.clear();
                 m.layout.composer_open = true;
                 if direct {
-                    self.send(m.tab_mut(), false)?;
+                    self.send(m.tab_mut(), Transmission::Preset)?;
+                } else {
+                    m.note = format!("已载入快捷槽 {}", index + 1);
                 }
             }
             a => library::handle(&self.manager, m, a)?,
