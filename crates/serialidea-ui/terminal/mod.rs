@@ -7,7 +7,7 @@ pub(crate) mod state;
 #[cfg(test)]
 mod tests;
 use crate::{
-    Action, Model, Status, Workbench,
+    Action, FileTask, Model, Status, Workbench,
     components::{icons::*, *},
     theme::*,
 };
@@ -46,6 +46,31 @@ fn restore_all() -> El {
             t.scroll_pending = t.following();
             tx.focus(if t.search_open { "filter" } else { "packets" }, false);
         })
+}
+
+// Reserve room for GB18030 and both bookmark buttons before adding shortcuts.
+pub(crate) const FILE_TOOLS_WIDTH: f32 = 730.;
+
+fn capture_button(t: &state::Tab) -> El {
+    if t.capture {
+        let session = t.file_session();
+        tool("terminal-stop-capture", "停止 RX 写盘", &STOP, true).on_press(
+            move |s: &mut Workbench| {
+                if s.model.tab().file_session() == session && s.model.tab().capture {
+                    s.dispatch(Action::StopCapture);
+                }
+            },
+        )
+    } else {
+        let hint = if !t.connected() {
+            "连接串口后可开启 RX 写盘"
+        } else if t.capture_path.is_some() {
+            "正在开启 RX 写盘…"
+        } else {
+            "开启 RX 持续写盘（原始 BIN）"
+        };
+        FileTask::Capture.bind(tool("terminal-capture", hint, &RECORD, false), t)
+    }
 }
 
 fn toolbar(m: &Model, width: f32) -> El {
@@ -135,6 +160,16 @@ fn toolbar(m: &Model, width: f32) -> El {
         bar = bar
             .child(code(format!("{} 帧", t.visible().len()), MUTED))
             .child(vline());
+    }
+    if width >= FILE_TOOLS_WIDTH {
+        // Rune resolves a held press by path on release. Remount just these
+        // controls if Ctrl+Tab or a connection change replaces their target.
+        let files = rune::row()
+            .key(t.file_session().controls_key())
+            .gap(3.)
+            .child(capture_button(t))
+            .child(crate::workbench::export_button(m));
+        bar = bar.child(files).child(vline());
     }
     if width >= 375. {
         bar = bar

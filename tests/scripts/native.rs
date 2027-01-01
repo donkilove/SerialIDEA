@@ -25,6 +25,8 @@ mod send_tests;
 mod shell_tests;
 #[path = "sources.rs"]
 mod sources;
+#[path = "terminal_exports.rs"]
+mod terminal_exports;
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 use serialidea_core::session::{SessionBatch, SessionEvent};
 use serialidea_ui::{Status, Tab};

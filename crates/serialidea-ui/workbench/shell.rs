@@ -64,6 +64,7 @@ pub(super) enum Popup {
     Ports,
     Layout,
     Tab { id: String, at: PointerPress },
+    Exports(crate::composer::files::FileSession),
     Notice,
 }
 

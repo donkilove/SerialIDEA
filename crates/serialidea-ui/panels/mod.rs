@@ -7,6 +7,7 @@ use crate::{
     terminal::state::InspectedFrame,
     theme::*,
 };
+pub(crate) use files::log_exports;
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, col};
 use serialidea_core::codec::Packet;
 use std::sync::Arc;

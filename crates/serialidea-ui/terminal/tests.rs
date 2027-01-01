@@ -603,7 +603,8 @@ fn drag_cancellation_restores_the_range_and_theme_invalidates_reused_rows() {
 fn terminal_buttons_fit_when_frozen_with_search_and_bookmarks() {
     let mut overflow = Vec::new();
     for width in [
-        280., 310., 360., 375., 410., 430., 440., 455., 490., 520., 610., 670., 730., 821.,
+        280., 310., 360., 375., 410., 430., 440., 455., 490., 520., 610., 670., 729., 730., 820.,
+        821.,
     ] {
         let mut t = tab();
         t.cfg.view_mode = 'S';
@@ -630,6 +631,9 @@ fn terminal_buttons_fit_when_frozen_with_search_and_bookmarks() {
             for key in ["mode-H", "mode-T", "mode-S", "mode-D"] {
                 assert!(rt.find(key).is_some(), "{width} missing {key}");
             }
+        }
+        for key in ["terminal-capture", "terminal-export"] {
+            assert_eq!(rt.find(key).is_some(), width >= 730., "{width} {key}");
         }
         for e in rt.elements() {
             if e.role == "button" || e.key.as_deref() == Some("filter") {

@@ -1,28 +1,61 @@
 use crate::{
-    Action, FileTask, Tab, Workbench,
+    Action, FileTask, Status, Tab, Workbench,
     components::{icons::*, *},
     theme::*,
 };
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, el, row};
 use serialidea_core::codec;
 
+// Device revisions are unique across tabs, including a switch back to the
+// same port. A disconnect can enter Waiting without changing the generation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileSession {
+    device: u64,
+    generation: u64,
+    reconnects: u32,
+    status: Status,
+}
+
+impl FileSession {
+    pub(crate) fn controls_key(self) -> String {
+        let Self {
+            device,
+            generation,
+            reconnects,
+            status,
+        } = self;
+        format!("terminal-files-{device}-{generation}-{reconnects}-{status:?}")
+    }
+}
+
+impl Tab {
+    pub(crate) fn file_session(&self) -> FileSession {
+        FileSession {
+            device: self.device_revision,
+            generation: self.generation,
+            reconnects: self.reconnect_count,
+            status: self.status,
+        }
+    }
+}
+
 impl FileTask {
     pub fn choose(self, s: &Workbench, tx: &mut Tx) {
         let t = s.model.tab();
-        let (id, generation) = (t.id.clone(), t.generation);
-        let device = (t.device_revision, t.reconnect_count);
+        let id = t.id.clone();
+        let session = t.file_session();
         let draft = (self == Self::Load).then(|| t.input.text.clone());
         let done = move |s: &mut Workbench, r: FileDialogResult, _: &mut Tx| match r {
             Ok(Some(path)) => {
                 let current = s.model.tab();
-                if device != (current.device_revision, current.reconnect_count) {
+                if current.id != id || current.file_session() != session {
                     s.model.note = "会话已改变，请重新选择文件".into();
                 } else if draft.as_ref().is_some_and(|before| {
                     current.input.is_composing() || *before != current.input.text
                 }) {
                     s.model.note = "发送草稿已修改，已取消载入".into();
                 } else {
-                    s.dispatch(Action::File(self, id, generation, path));
+                    s.dispatch(Action::File(self, id, session.generation, path));
                 }
             }
             Ok(None) => {}
@@ -52,7 +85,7 @@ impl FileTask {
         match self {
             Self::Load => !t.input.is_composing(),
             Self::Send => t.connected() && t.file.is_none() && !t.running,
-            Self::Capture => t.connected() && !t.capture,
+            Self::Capture => t.connected() && !t.capture && t.capture_path.is_none(),
             Self::Csv => !t.trace.visible().samples.is_empty(),
             Self::ViewText => !t.visible().is_empty(),
             // Display filters, freeze and skipped UI batches cannot tell us
@@ -63,7 +96,14 @@ impl FileTask {
 
     pub(crate) fn bind(self, item: El, t: &Tab) -> El {
         if self.enabled(t) {
-            item.on_press(move |s: &mut Workbench, tx: &mut Tx| self.choose(s, tx))
+            let session = t.file_session();
+            item.on_press(move |s: &mut Workbench, tx: &mut Tx| {
+                crate::workbench::dismiss_exports(s);
+                let current = s.model.tab();
+                if current.file_session() == session && self.enabled(current) {
+                    self.choose(s, tx);
+                }
+            })
         } else {
             item.disabled(true).focusable(false).opacity(0.5)
         }

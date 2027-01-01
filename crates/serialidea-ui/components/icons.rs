@@ -31,6 +31,10 @@ symbol!(SEND, "M3 4l18 8-18 8 3-8zM6 12h15");
 symbol!(FOLLOW, "M12 3v13M7 11l5 5 5-5M5 20h14");
 symbol!(PAUSE, "M8 5v14m8-14v14");
 symbol!(PLAY, "M6 4v16l13-8z");
+symbol!(
+    RECORD,
+    "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0"
+);
 symbol!(STOP, "M5 5h14v14H5z");
 symbol!(SAVE, "M4 3h12l4 4v14H4zM8 3v6h7V3M8 21v-7h8v7");
 symbol!(MORE, "M4 7h7m4 0h5m-9-3v6m-7 7h11m0-3v6m0-3h5");
@@ -51,4 +55,5 @@ symbol!(ALERT, "M12 8v5m0 3v.2M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0Z");
 symbol!(LEFT_ARROW, "M20 12H4m7-7-7 7 7 7");
 symbol!(RIGHT_ARROW, "M4 12h16m-7-7 7 7-7 7");
 symbol!(LAYOUT, "M3 4h18v16H3zM9 4v16M9 14h12");
+symbol!(EXPORT, "M14 3H5v18h14V8zM14 3v5h5M12 10v7m-3-3 3 3 3-3");
 symbol!(DOWNLOAD, "M4 16v4h16v-4M12 15V3m-5 7 5 5 5-5");

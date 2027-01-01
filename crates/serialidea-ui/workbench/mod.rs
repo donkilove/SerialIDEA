@@ -212,6 +212,32 @@ fn ports_menu(m: &Model) -> El {
         .child(list)
 }
 
+pub(crate) fn export_button(m: &Model) -> El {
+    let session = m.tab().file_session();
+    let open = matches!(visible_popup(m), Some(Popup::Exports(_)));
+    tool("terminal-export", "导出终端记录", &EXPORT, open).on_press(move |s: &mut Workbench| {
+        if s.model.tab().file_session() == session {
+            s.model.shell.popup = Some(Popup::Exports(session));
+        }
+    })
+}
+
+pub(crate) fn dismiss_exports(s: &mut Workbench) {
+    if matches!(s.model.shell.popup, Some(Popup::Exports(_))) {
+        dismiss(s);
+    }
+}
+
+fn export_menu(m: &Model) -> El {
+    let menu = popover("terminal-exports", "导出终端记录")
+        .anchored("terminal-export", Side::Bottom, Align::End, 5.)
+        .w(210.)
+        .modal(true, dismiss)
+        // A resize or disconnect can remove the menu without a dismiss event.
+        .on_unmount(|s: &mut Workbench, _| dismiss_exports(s));
+    panels::log_exports(menu, m.tab(), "terminal-")
+}
+
 fn layout_menu(m: &Model) -> El {
     let mut menu = popover("layout-menu", "面板布局")
         .anchored("layout", Side::Bottom, Align::End, 5.)
@@ -754,6 +780,7 @@ fn workspace(m: &Model, g: &Geometry) -> El {
 // popup must not continue blocking keyboard commands.
 fn visible_popup(m: &Model) -> Option<&Popup> {
     m.shell.popup.as_ref().filter(|popup| match popup {
+        Popup::Exports(session) => *session == m.tab().file_session(),
         Popup::Notice => !notice(m).0.is_empty(),
         Popup::Tab { id, .. } => m.tabs.iter().any(|tab| tab.id == *id),
         _ => true,
@@ -816,7 +843,10 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
             Some(Popup::Layout) => page.child(layout_menu(m)),
             Some(Popup::Tab { id, at }) => page.child(tab_menu(m, id, *at)),
             Some(Popup::Notice) => page.child(notice_popup(m)),
-            None => page,
+            Some(Popup::Exports(_)) if g.terminal > 0. && g.width >= terminal::FILE_TOOLS_WIDTH => {
+                page.child(export_menu(m))
+            }
+            Some(Popup::Exports(_)) | None => page,
         }
     })
 }
@@ -858,11 +888,11 @@ pub fn key(s: &mut Workbench, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
     } else if e.is_command('k') && !e.mods.alt {
         palette::toggle(s, tx);
-    } else if s.model.shell.popup.is_some() {
-        return false;
-    } else if let Some(panel) = shell::panel_key(e) {
+    } else if let Some(panel) = shell::panel_key(e)
+        && matches!(s.model.shell.popup, None | Some(Popup::Exports(_)))
+    {
         panel.toggle(s);
-    } else if e.mods.alt {
+    } else if s.model.shell.popup.is_some() || e.mods.alt {
         return false;
     } else if e.key == Key::Tab && (e.mods.ctrl || e.mods.cmd) {
         shell::cycle(s, e.mods.shift);
