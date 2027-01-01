@@ -289,6 +289,10 @@ impl RxAnalysisStream {
         self.text_end
     }
 
+    pub(crate) fn ends_with_since(&self, start: usize, suffix: &[u8]) -> bool {
+        self.byte_end.saturating_sub(start) >= suffix.len() && self.byte_data.ends_with(suffix)
+    }
+
     pub fn append(&mut self, chunk: &[u8]) {
         if chunk.is_empty() {
             return;
@@ -350,9 +354,13 @@ pub struct StreamPatternState {
     token: u64,
     mode: MatchMode,
     pattern: String,
+    // Overlap is allowed across packets, never across the point where this
+    // rule was enabled or this particular sequence step started listening.
+    armed_at: StreamCursor,
+    skip_partial_char: bool,
     byte_cursor: usize,
     text_cursor: usize,
-    last_match_start: Option<usize>,
+    regex_resume: usize,
     regex: Option<Regex>,
     hex_needle: Option<Vec<u8>>,
 }
@@ -382,9 +390,14 @@ impl StreamPatternState {
             token: stream.token(),
             mode: parsed_mode,
             pattern: pattern.to_string(),
+            armed_at: cursor,
+            // For both supported encodings (without BOM sniffing), a
+            // non-neutral decoder is waiting for the rest of a character.
+            skip_partial_char: parsed_mode != MatchMode::Hex
+                && stream.decoder.latin1_byte_compatible_up_to(&[]).is_none(),
             byte_cursor: cursor.byte,
             text_cursor: cursor.text,
-            last_match_start: None,
+            regex_resume: cursor.text,
             regex,
             hex_needle,
         })
@@ -404,14 +417,27 @@ impl StreamPatternState {
 
     fn reset_for_stream(&mut self, stream: &RxAnalysisStream) {
         self.token = stream.token();
+        self.armed_at = StreamCursor { byte: 0, text: 0 };
+        self.skip_partial_char = false;
         self.byte_cursor = stream.byte_base;
         self.text_cursor = stream.text_base;
-        self.last_match_start = None;
+        self.regex_resume = stream.text_base;
     }
 
     pub fn find_new_match(&mut self, stream: &RxAnalysisStream) -> bool {
         if self.token != stream.token() {
             self.reset_for_stream(stream);
+        }
+        if self.skip_partial_char {
+            if self.armed_at.text >= stream.text_base {
+                let tail = &stream.text_data[self.armed_at.text - stream.text_base..];
+                let Some(ch) = tail.chars().next() else {
+                    return false;
+                };
+                self.armed_at.text += ch.len_utf8();
+                self.text_cursor = self.armed_at.text;
+            }
+            self.skip_partial_char = false;
         }
         match self.mode {
             MatchMode::Hex => self.match_hex(stream),
@@ -431,6 +457,7 @@ impl StreamPatternState {
         let search_start = self
             .byte_cursor
             .saturating_sub(overlap)
+            .max(self.armed_at.byte)
             .max(stream.byte_base);
         let local_start = search_start.saturating_sub(stream.byte_base);
         let last_start = stream.byte_data.len() - needle.len();
@@ -445,7 +472,6 @@ impl StreamPatternState {
                 continue;
             }
             self.byte_cursor = stream.byte_end;
-            self.last_match_start = Some(abs_start);
             return true;
         }
 
@@ -463,6 +489,7 @@ impl StreamPatternState {
         let search_start = self
             .text_cursor
             .saturating_sub(overlap)
+            .max(self.armed_at.text)
             .max(stream.text_base);
         let mut local_start = search_start.saturating_sub(stream.text_base);
         while local_start > 0 && !stream.text_data.is_char_boundary(local_start) {
@@ -476,7 +503,6 @@ impl StreamPatternState {
             let abs_end = abs_start + self.pattern.len();
             if abs_end > self.text_cursor {
                 self.text_cursor = stream.text_end;
-                self.last_match_start = Some(abs_start);
                 return true;
             }
             let next_step = stream.text_data[found..]
@@ -505,7 +531,11 @@ impl StreamPatternState {
 
         // Keep preceding char as context when trimmed so start anchors cannot hit
         // a synthetic start and \b / \B still observe the true adjacent char.
-        let prefix = if stream.text_base > 0 {
+        // A freshly armed sequence step has its own start for ^ and \b.
+        // Old bytes from a previous step must not invalidate an anchored reply.
+        let base = stream.text_base.max(self.armed_at.text);
+        let data = &stream.text_data[base - stream.text_base..];
+        let prefix = if stream.text_base > self.armed_at.text {
             stream.text_prefix.as_str()
         } else {
             ""
@@ -513,15 +543,18 @@ impl StreamPatternState {
         let text_offset = prefix.len();
         let mut match_buf = String::new();
         let match_text: &str = if prefix.is_empty() {
-            &stream.text_data
+            data
         } else {
-            match_buf.reserve(prefix.len() + stream.text_data.len());
+            match_buf.reserve(prefix.len() + data.len());
             match_buf.push_str(prefix);
-            match_buf.push_str(&stream.text_data);
+            match_buf.push_str(data);
             &match_buf
         };
 
-        let mut from = text_offset + self.text_cursor.saturating_sub(stream.text_base);
+        // A packet can contain a complete reply followed by the start of
+        // another. Resume just after the match, but don't report a second
+        // hit unless it extends beyond the already consumed snapshot.
+        let mut from = text_offset + self.regex_resume.saturating_sub(base);
         while from < match_text.len() && !match_text.is_char_boundary(from) {
             from += 1;
         }
@@ -533,17 +566,16 @@ impl StreamPatternState {
             let start = m.start();
             let end = m.end();
             if start >= text_offset && end >= text_offset {
-                let abs_start = stream.text_base + (start - text_offset);
-                let abs_end = stream.text_base + (end - text_offset);
+                let abs_start = base + (start - text_offset);
+                let abs_end = base + (end - text_offset);
                 let is_new = if end == start {
                     abs_start >= self.text_cursor
                 } else {
                     abs_end > self.text_cursor
                 };
-                let after_last = self.last_match_start.is_none_or(|prev| abs_start > prev);
-                if is_new && after_last {
+                self.regex_resume = abs_end.saturating_add(usize::from(start == end));
+                if is_new {
                     self.text_cursor = stream.text_end;
-                    self.last_match_start = Some(abs_start);
                     return true;
                 }
             }
@@ -594,6 +626,70 @@ mod tests {
         assert!(!re_state.find_new_match(&re_stream));
         re_stream.append(b"42");
         assert!(re_state.find_new_match(&re_stream));
+    }
+
+    #[test]
+    fn overlapping_search_never_borrows_a_prefix_from_before_arming() {
+        for (mode, pattern) in [("text", "PING"), ("hex", "50 49 4E 47"), ("regex", "P.NG")] {
+            let mut stream = RxAnalysisStream::new(1, TextEncoding::Utf8);
+            stream.append(b"PI");
+            let mut matcher = StreamPatternState::create(&stream, mode, pattern).unwrap();
+            stream.append(b"NG");
+            assert!(!matcher.find_new_match(&stream), "{mode}");
+            stream.append(b"PI");
+            assert!(!matcher.find_new_match(&stream));
+            stream.append(b"NG");
+            assert!(matcher.find_new_match(&stream));
+        }
+    }
+
+    #[test]
+    fn each_new_expectation_can_anchor_its_own_split_response() {
+        let mut stream = RxAnalysisStream::new(1, TextEncoding::Utf8);
+        stream.append("旧应答".as_bytes());
+        for _ in 0..3 {
+            let mut matcher = StreamPatternState::create(&stream, "regex", "^OK$").unwrap();
+            stream.append(b"O");
+            assert!(!matcher.find_new_match(&stream));
+            stream.append(b"K");
+            assert!(matcher.find_new_match(&stream));
+            stream.append(b"OK");
+            assert!(!matcher.find_new_match(&stream));
+        }
+    }
+
+    #[test]
+    fn successful_match_keeps_the_next_packets_partial_prefix() {
+        for (mode, pattern) in [("text", "OK"), ("hex", "4F 4B"), ("regex", "O[K]")] {
+            let mut stream = RxAnalysisStream::new(1, TextEncoding::Utf8);
+            let mut matcher = StreamPatternState::create(&stream, mode, pattern).unwrap();
+            stream.append(b"OK OK O");
+            assert!(matcher.find_new_match(&stream), "{mode}");
+            assert!(!matcher.find_new_match(&stream), "{mode}");
+            stream.append(b"K");
+            assert!(matcher.find_new_match(&stream), "{mode}");
+        }
+    }
+
+    #[test]
+    fn arming_mid_character_excludes_only_that_character_from_the_new_matcher() {
+        for (encoding, bytes) in [
+            (TextEncoding::Utf8, "温".as_bytes()),
+            (TextEncoding::Gb18030, &[0xCE, 0xC2]),
+        ] {
+            let mut stream = RxAnalysisStream::new(1, encoding);
+            let mut original = StreamPatternState::create(&stream, "text", "温").unwrap();
+            stream.append(&bytes[..1]);
+            let mut fresh = StreamPatternState::create(&stream, "text", "温").unwrap();
+            let mut expect = StreamPatternState::create(&stream, "regex", "^OK$").unwrap();
+            stream.append(&bytes[1..]);
+            assert!(original.find_new_match(&stream));
+            assert!(!fresh.find_new_match(&stream), "{encoding:?}");
+            stream.append(b"OK");
+            assert!(expect.find_new_match(&stream), "{encoding:?}");
+            stream.append(bytes);
+            assert!(fresh.find_new_match(&stream));
+        }
     }
 
     #[test]

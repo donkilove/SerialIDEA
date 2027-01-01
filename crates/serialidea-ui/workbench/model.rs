@@ -59,15 +59,24 @@ pub enum Action {
     UseCommand(usize, bool),
     SaveCommand,
     DeleteCommand(usize),
+    MoveCommand(usize, usize),
+    MoveGroup(usize, usize),
     SaveRule,
     DeleteRule(usize),
+    MoveRule(usize, usize),
     SaveHighlight,
     ToggleHighlight(usize),
     DeleteHighlight(usize),
+    MoveHighlight(usize, usize),
+    ResetHighlights,
+    SelectSequence(usize),
     SaveSequence,
     DeleteSequence(usize),
+    MoveSequence(usize, usize),
     AddStep,
     DeleteStep(usize),
+    ToggleStep(usize),
+    MoveStep(usize, usize),
     Slot(usize, bool),
     StoreSlot(usize),
     SetPlot(bool),
@@ -133,8 +142,16 @@ pub struct Editor {
     pub option: bool,
     pub wire: Option<(char, char, usize)>,
     pub step: bool,
+    pub error: String,
+    // The list and its form share one panel lifetime. Esc, switching tabs
+    // and closing the panel already drop the editor, including this state.
+    pub filter: Option<TextEdit>,
+    pub collapsed_groups: std::collections::HashSet<String>,
 }
 impl Editor {
+    pub const MATCH_MODES: [&'static str; 3] = ["text", "hex", "regex"];
+    pub const COLORS: [&'static str; 5] = ["red", "amber", "green", "blue", "purple"];
+
     pub fn new(index: Option<usize>, fields: &[&str]) -> Self {
         Self {
             index,
@@ -144,6 +161,10 @@ impl Editor {
     }
     pub fn value(&self, i: usize) -> String {
         self.fields[i].text.to_string()
+    }
+
+    pub fn is_form(&self) -> bool {
+        !self.fields.is_empty()
     }
 }
 
@@ -201,13 +222,65 @@ impl Model {
         };
     }
     pub fn use_command(&mut self, index: usize) {
-        let c = &self.commands[index];
+        let Some(c) = self.commands.get(index) else {
+            self.note = "指令不存在".into();
+            return;
+        };
         let t = &mut self.tabs[self.active];
+        t.input.cancel_composition();
         t.input.replace_text_recorded(&c.payload);
         t.cfg.send_mode = c.mode;
         t.cfg.ending = c.ending;
         t.cfg.checksum = c.checksum;
         t.history_pos = None;
+        t.error.clear();
         self.layout.composer_open = true;
+    }
+
+    pub fn open_library_form(&mut self, mut form: Editor) {
+        if let Some(list) = self.editor.take() {
+            form.filter = list.filter;
+            form.collapsed_groups = list.collapsed_groups;
+        }
+        self.editor = Some(form);
+        self.note.clear();
+    }
+
+    pub fn close_library_form(&mut self) {
+        if let Some(editor) = self.editor.take()
+            && (editor.filter.is_some() || !editor.collapsed_groups.is_empty())
+        {
+            self.editor = Some(Editor {
+                filter: editor.filter,
+                collapsed_groups: editor.collapsed_groups,
+                ..Editor::default()
+            });
+        }
+    }
+
+    pub fn sequence_index(&self) -> usize {
+        let t = self.tab();
+        if t.running
+            && let Some(state) = &t.sequence
+            && let Some(index) = self
+                .sequences
+                .iter()
+                .position(|s| s.id == state.sequence_id)
+        {
+            return index;
+        }
+        self.current_sequence
+    }
+
+    pub fn sequence_locked(&self, index: usize) -> bool {
+        self.tab().running
+            || self.tabs.iter().any(|t| {
+                t.running
+                    && t.sequence.as_ref().is_none_or(|state| {
+                        self.sequences
+                            .get(index)
+                            .is_some_and(|s| state.sequence_id == s.id)
+                    })
+            })
     }
 }

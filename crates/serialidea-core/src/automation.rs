@@ -1,13 +1,17 @@
 use crate::codec;
-use crate::rx_stream::{MatchMode, RxAnalysisStream, StreamPatternState, TextEncoding};
+use crate::rx_stream::{
+    MAX_STREAM_BYTES, MatchMode, RxAnalysisStream, StreamPatternState, TextEncoding,
+};
 use crate::settings::{AutoReplyRule, CommandSequence, SequenceStep};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{
     Arc, Condvar, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
+
+const REPLY_GUARD: Duration = Duration::from_millis(40);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,13 +54,21 @@ struct PendingAutoReply {
     wire_bytes: Vec<u8>,
 }
 
+struct RecentReply {
+    dispatched: Instant,
+    rx_start: usize,
+    wire: Vec<u8>,
+}
+
 struct SequenceWaiter {
     matcher: StreamPatternState,
-    matched: bool,
+    matched_at: Option<Instant>,
+    deadline: Option<Instant>,
 }
 
 fn rules_equal(a: &AutoReplyRule, b: &AutoReplyRule) -> bool {
     a.id == b.id
+        && a.name == b.name
         && a.enabled == b.enabled
         && a.match_mode == b.match_mode
         && a.match_pattern == b.match_pattern
@@ -83,6 +95,9 @@ pub struct RxAutomationEngine {
     auto_reply_rules: Vec<AutoReplyRule>,
     auto_reply_matchers: HashMap<String, StreamPatternState>,
     auto_reply_cooldowns: HashMap<String, Instant>,
+    // A loopback can feed one rule's output straight into another rule. Only
+    // suppress an exact recent echo, and never hide RX from a sequence waiter.
+    recent_replies: VecDeque<RecentReply>,
     auto_reply_hits: HashMap<String, u64>,
     pending_replies: Vec<PendingAutoReply>,
     sequence_waiter: Option<SequenceWaiter>,
@@ -100,6 +115,7 @@ impl RxAutomationEngine {
             auto_reply_rules: rules,
             auto_reply_matchers: HashMap::new(),
             auto_reply_cooldowns: HashMap::new(),
+            recent_replies: VecDeque::new(),
             auto_reply_hits: HashMap::new(),
             pending_replies: Vec::new(),
             sequence_waiter: None,
@@ -146,28 +162,37 @@ impl RxAutomationEngine {
             .is_some_and(|current| Arc::ptr_eq(current, flag))
         {
             self.sequence_cancel = None;
+            self.sequence_waiter = None;
         }
-        self.sequence_waiter = None;
+    }
+
+    fn superseded(&self, flag: &AtomicBool) -> bool {
+        self.sequence_cancel
+            .as_deref()
+            .is_some_and(|current| !std::ptr::eq(current, flag))
+    }
+
+    fn clear_replies(&mut self) {
+        self.pending_replies.clear();
+        self.auto_reply_cooldowns.clear();
+        self.recent_replies.clear();
+        self.auto_reply_matchers.clear();
     }
 
     pub fn on_connect_opened(&mut self, generation: u64, preserve_log: bool) {
         self.generation = generation;
         self.file_sending = false;
-        self.pending_replies.clear();
-        self.auto_reply_cooldowns.clear();
+        self.clear_replies();
         self.cancel_sequence();
         if !preserve_log || self.stream.generation() != generation {
             self.stream = RxAnalysisStream::new(generation, self.encoding);
-            self.auto_reply_matchers.clear();
         }
     }
 
     pub fn on_disconnect(&mut self) {
         self.generation = 0;
         self.file_sending = false;
-        self.pending_replies.clear();
-        self.auto_reply_cooldowns.clear();
-        self.auto_reply_matchers.clear();
+        self.clear_replies();
         self.cancel_sequence();
         self.stream = RxAnalysisStream::new(0, self.encoding);
     }
@@ -178,24 +203,19 @@ impl RxAutomationEngine {
         }
         self.encoding = encoding;
         self.stream = RxAnalysisStream::new(self.generation, encoding);
-        self.auto_reply_matchers.clear();
+        self.clear_replies();
     }
 
     pub fn set_file_sending(&mut self, active: bool) {
         self.file_sending = active;
-        if active {
-            self.pending_replies.clear();
-        }
+        self.clear_replies();
         self.stream = RxAnalysisStream::new(self.generation, self.encoding);
-        self.auto_reply_matchers.clear();
     }
 
     pub fn set_auto_reply_enabled(&mut self, enabled: bool) {
         self.auto_reply_enabled = enabled;
         if !enabled {
-            self.pending_replies.clear();
-            self.auto_reply_cooldowns.clear();
-            self.auto_reply_matchers.clear();
+            self.clear_replies();
             if self.sequence_waiter.is_none() {
                 self.stream = RxAnalysisStream::new(self.generation, self.encoding);
             }
@@ -206,16 +226,14 @@ impl RxAutomationEngine {
         // Cancel pending replies & matchers whose rule was removed, disabled, or edited.
         self.pending_replies
             .retain(|pending| rule_still_current(&rules, &pending.rule_snapshot));
-        self.auto_reply_matchers.retain(|rule_id, matcher| {
-            rules.iter().any(|rule| {
-                rule.id == *rule_id
-                    && rule.enabled
-                    && MatchMode::parse(&rule.match_mode) == Some(matcher.mode())
-                    && rule.match_pattern == matcher.pattern()
-            })
-        });
-        self.auto_reply_cooldowns
-            .retain(|rule_id, _| rules.iter().any(|rule| rule.id == *rule_id && rule.enabled));
+        for old in &self.auto_reply_rules {
+            if !rule_still_current(&rules, old) {
+                self.auto_reply_matchers.remove(&old.id);
+                self.auto_reply_cooldowns.remove(&old.id);
+            }
+        }
+        self.auto_reply_hits
+            .retain(|id, _| rules.iter().any(|rule| rule.id == *id));
         self.auto_reply_rules = rules;
     }
 
@@ -225,23 +243,39 @@ impl RxAutomationEngine {
     }
 
     pub fn record_hit(&mut self, rule_id: &str) -> HashMap<String, u64> {
-        *self.auto_reply_hits.entry(rule_id.to_string()).or_insert(0) += 1;
+        if self.auto_reply_rules.iter().any(|rule| rule.id == rule_id) {
+            *self.auto_reply_hits.entry(rule_id.to_string()).or_insert(0) += 1;
+        }
         self.auto_reply_hits.clone()
     }
 
     pub fn arm_sequence_waiter(&mut self, mode: &str, pattern: &str) -> Result<(), String> {
+        self.arm_waiter(mode, pattern, None).map(|_| ())
+    }
+
+    fn arm_waiter(
+        &mut self,
+        mode: &str,
+        pattern: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Instant, String> {
         let matcher = StreamPatternState::create(&self.stream, mode, pattern)?;
+        // Lock contention and regex compilation precede the request.
+        let start = Instant::now();
         self.sequence_waiter = Some(SequenceWaiter {
             matcher,
-            matched: false,
+            matched_at: None,
+            deadline: timeout.map(|duration| start + duration),
         });
-        Ok(())
+        Ok(start)
     }
 
     pub fn is_sequence_waiter_matched(&self) -> bool {
-        self.sequence_waiter
-            .as_ref()
-            .is_some_and(|waiter| waiter.matched)
+        self.matched_at().is_some()
+    }
+
+    fn matched_at(&self) -> Option<Instant> {
+        self.sequence_waiter.as_ref()?.matched_at
     }
 
     pub fn clear_sequence_waiter(&mut self) {
@@ -257,6 +291,9 @@ impl RxAutomationEngine {
     }
 
     pub fn take_due_replies(&mut self, generation: u64, now: Instant) -> Vec<ReadyAutoReply> {
+        if generation != self.generation || generation == 0 {
+            return Vec::new();
+        }
         if !self.auto_reply_enabled || self.file_sending {
             self.pending_replies.clear();
             return Vec::new();
@@ -278,7 +315,31 @@ impl RxAutomationEngine {
             }
         }
         self.pending_replies = remaining;
+        self.guard_replies(&ready, now);
         ready
+    }
+
+    fn guard_replies(&mut self, replies: &[ReadyAutoReply], now: Instant) {
+        if replies.is_empty() {
+            return;
+        }
+        let mut size: usize = self.recent_replies.iter().map(|r| r.wire.len()).sum();
+        for reply in replies {
+            self.auto_reply_cooldowns.insert(reply.rule_id.clone(), now);
+            if self.auto_reply_rules.len() > 1 {
+                size += reply.wire_bytes.len();
+                self.recent_replies.push_back(RecentReply {
+                    dispatched: now,
+                    rx_start: self.stream.cursor().byte,
+                    wire: reply.wire_bytes.clone(),
+                });
+                while size > MAX_STREAM_BYTES
+                    && let Some(old) = self.recent_replies.pop_front()
+                {
+                    size -= old.wire.len();
+                }
+            }
+        }
     }
 
     pub fn ingest_rx(
@@ -287,7 +348,7 @@ impl RxAutomationEngine {
         bytes: &[u8],
         now: Instant,
     ) -> (Vec<ReadyAutoReply>, bool) {
-        if bytes.is_empty() {
+        if bytes.is_empty() || generation == 0 || generation != self.generation {
             return (Vec::new(), false);
         }
         let can_auto_reply = self.auto_reply_enabled
@@ -296,11 +357,6 @@ impl RxAutomationEngine {
         let has_waiter = self.sequence_waiter.is_some();
         if !can_auto_reply && !has_waiter {
             return (Vec::new(), false);
-        }
-
-        if self.stream.generation() != generation {
-            self.stream = RxAnalysisStream::new(generation, self.encoding);
-            self.auto_reply_matchers.clear();
         }
 
         // Initialize matchers BEFORE appending bytes so newly enabled rules see this packet.
@@ -334,15 +390,27 @@ impl RxAutomationEngine {
 
         let mut sequence_matched = false;
         if let Some(waiter) = self.sequence_waiter.as_mut()
-            && !waiter.matched
+            && waiter.matched_at.is_none()
+            && waiter.deadline.is_none_or(|deadline| now <= deadline)
             && waiter.matcher.find_new_match(&self.stream)
         {
-            waiter.matched = true;
+            waiter.matched_at = Some(now);
             sequence_matched = true;
         }
 
         let mut immediate = Vec::new();
         if can_auto_reply {
+            self.recent_replies
+                .retain(|r| now.saturating_duration_since(r.dispatched) < REPLY_GUARD);
+            // A read can split a loopback reply. Match its exact suffix
+            // using only post-dispatch RX. Never suppress a packet that
+            // also contains unrelated bytes.
+            let echo = self.recent_replies.iter().position(|r| {
+                bytes.len() <= r.wire.len() && self.stream.ends_with_since(r.rx_start, &r.wire)
+            });
+            if let Some(i) = echo {
+                self.recent_replies.remove(i);
+            }
             for rule in &self.auto_reply_rules {
                 if !rule.enabled {
                     continue;
@@ -350,14 +418,19 @@ impl RxAutomationEngine {
                 let Some(matcher) = self.auto_reply_matchers.get_mut(&rule.id) else {
                     continue;
                 };
-                if !matcher.find_new_match(&self.stream) {
+                if !matcher.find_new_match(&self.stream) || echo.is_some() {
                     continue;
                 }
-                let cooldown = Duration::from_millis(rule.delay_ms.max(40));
+                // A long delay must not consume the echo guard before the
+                // bytes even reach the link. Keep one pending send per rule.
                 if self
-                    .auto_reply_cooldowns
-                    .get(&rule.id)
-                    .is_some_and(|last| now.saturating_duration_since(*last) < cooldown)
+                    .pending_replies
+                    .iter()
+                    .any(|p| p.rule_snapshot.id == rule.id)
+                    || self
+                        .auto_reply_cooldowns
+                        .get(&rule.id)
+                        .is_some_and(|last| now.saturating_duration_since(*last) < REPLY_GUARD)
                 {
                     continue;
                 }
@@ -369,7 +442,6 @@ impl RxAutomationEngine {
                 ) else {
                     continue;
                 };
-                self.auto_reply_cooldowns.insert(rule.id.clone(), now);
                 if rule.delay_ms == 0 {
                     immediate.push(ReadyAutoReply {
                         rule_id: rule.id.clone(),
@@ -386,6 +458,7 @@ impl RxAutomationEngine {
             }
         }
 
+        self.guard_replies(&immediate, now);
         (immediate, sequence_matched)
     }
 }
@@ -493,6 +566,13 @@ pub fn run_sequence_loop<F, E>(
 
             let (ok, detail) = execute_sequence_step(step, &pair, &cancel, &mut send_bytes);
             if cancel.load(Ordering::Acquire) {
+                statuses.insert(
+                    step.id.clone(),
+                    StepRunResult {
+                        status: StepRunStatus::Idle,
+                        detail: Some("已停止".into()),
+                    },
+                );
                 break;
             }
             if ok {
@@ -542,6 +622,9 @@ pub fn run_sequence_loop<F, E>(
     }
 
     if let Ok(mut guard) = pair.0.lock() {
+        if guard.superseded(&cancel) {
+            return;
+        }
         guard.clear_sequence_cancel_if_same(&cancel);
     }
 
@@ -581,40 +664,49 @@ where
         Err(err) => return (false, err),
     };
 
+    if cancel.load(Ordering::Acquire) {
+        return (false, "已停止".into());
+    }
     let has_expect = !step.expect_pattern.trim().is_empty();
     if !has_expect {
         return match send_bytes(wire) {
             Ok(()) => (true, "已发送".into()),
-            Err(_) => (false, "发送失败".into()),
+            Err(err) => (false, format!("发送失败：{err}")),
         };
     }
 
-    let start = Instant::now();
-    {
+    let timeout_ms = step.timeout_ms.clamp(50, 3_600_000);
+    let timeout = Duration::from_millis(timeout_ms);
+    let start = {
         let Ok(mut guard) = pair.0.lock() else {
             return (false, "引擎锁异常".into());
         };
-        if let Err(err) = guard.arm_sequence_waiter(&step.expect_mode, &step.expect_pattern) {
-            return (false, err);
+        if cancel.load(Ordering::Acquire) || guard.superseded(cancel) {
+            return (false, "已停止".into());
         }
-    }
+        match guard.arm_waiter(&step.expect_mode, &step.expect_pattern, Some(timeout)) {
+            Ok(start) => start,
+            Err(err) => return (false, err),
+        }
+    };
+    let deadline = start + timeout;
 
-    if send_bytes(wire).is_err() {
-        if let Ok(mut guard) = pair.0.lock() {
+    if let Err(err) = send_bytes(wire) {
+        if let Ok(mut guard) = pair.0.lock()
+            && !guard.superseded(cancel)
+        {
             guard.clear_sequence_waiter();
         }
-        return (false, "发送失败".into());
+        return (false, format!("发送失败：{err}"));
     }
 
-    let timeout_ms = step.timeout_ms.max(50);
-    let deadline = start + Duration::from_millis(timeout_ms);
     let Ok(mut guard) = pair.0.lock() else {
         return (false, "引擎锁异常".into());
     };
     while !cancel.load(Ordering::Acquire) {
-        if guard.is_sequence_waiter_matched() {
+        if let Some(matched) = guard.matched_at() {
             guard.clear_sequence_waiter();
-            let elapsed = start.elapsed().as_millis().max(1);
+            let elapsed = matched.saturating_duration_since(start).as_millis().max(1);
             return (true, format!("{elapsed}ms"));
         }
         let now = Instant::now();
@@ -628,7 +720,9 @@ where
         };
         guard = next;
     }
-    guard.clear_sequence_waiter();
+    if !guard.superseded(cancel) {
+        guard.clear_sequence_waiter();
+    }
     (false, "已停止".into())
 }
 
@@ -687,6 +781,253 @@ mod tests {
             engine
                 .take_due_replies(1, t0 + Duration::from_millis(400))
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn delayed_echo_does_not_rearm_itself_or_chain_to_a_second_rule() {
+        let mut ping = sample_rule("ping", 100);
+        ping.reply_payload = "AT OK".into();
+        let mut pong = sample_rule("pong", 0);
+        pong.match_pattern = "OK".into();
+        pong.reply_payload = "AT".into();
+        let mut engine = RxAutomationEngine::new(TextEncoding::Utf8, vec![ping, pong]);
+        engine.on_connect_opened(5, false);
+        engine.set_auto_reply_enabled(true);
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        assert!(engine.ingest_rx(5, b"AT", at(0)).0.is_empty());
+        assert!(engine.take_due_replies(5, at(99)).is_empty());
+        // A late pump tick must not queue a second reply or let a stale
+        // generation take the new connection's response.
+        engine.ingest_rx(5, b"AT", at(110));
+        assert!(engine.take_due_replies(4, at(120)).is_empty());
+        let ready = engine.take_due_replies(5, at(120));
+        assert_eq!(ready.len(), 1);
+        assert!(engine.hits().is_empty());
+        assert_eq!(engine.record_hit(&ready[0].rule_id)["ping"], 1);
+        engine.arm_sequence_waiter("text", "AT OK").unwrap();
+        let (echo, matched) = engine.ingest_rx(5, &ready[0].wire_bytes, at(125));
+        assert!(echo.is_empty() && matched);
+        engine.ingest_rx(5, b"AT", at(135));
+        assert!(engine.take_due_replies(5, at(300)).is_empty());
+        assert_eq!(engine.ingest_rx(5, b"OK", at(310)).0.len(), 1);
+        assert!(engine.reset_hits().is_empty());
+    }
+
+    #[test]
+    fn split_echo_cannot_trigger_another_rule_or_consume_unrelated_requests() {
+        let mut ping = sample_rule("ping", 0);
+        ping.reply_payload = "PONG".into();
+        ping.reply_ending = 0;
+        let mut other = sample_rule("other", 50);
+        other.match_pattern = "PONG".into();
+        let mut engine = RxAutomationEngine::new(TextEncoding::Utf8, vec![ping, other]);
+        engine.on_connect_opened(3, false);
+        engine.set_auto_reply_enabled(true);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let immediate = engine.ingest_rx(3, b"AT", at(0)).0;
+        assert_eq!(immediate[0].wire_bytes, b"PONG");
+        engine.arm_sequence_waiter("hex", "50 4F 4E 47").unwrap();
+        assert!(!engine.ingest_rx(3, b"PO", at(1)).1);
+        assert!(engine.ingest_rx(3, b"NG", at(2)).1);
+        assert!(engine.take_due_replies(3, at(80)).is_empty());
+        assert_eq!(engine.ingest_rx(3, b"AT", at(90)).0.len(), 1);
+        engine.ingest_rx(3, b"REAL PONG", at(100));
+        let ready = engine.take_due_replies(3, at(150));
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].rule_id, "other");
+    }
+
+    #[test]
+    fn changing_rules_or_sessions_invalidates_partial_and_pending_replies() {
+        let keep = sample_rule("keep", 100);
+        let mut other = sample_rule("other", 100);
+        let mut engine =
+            RxAutomationEngine::new(TextEncoding::Utf8, vec![keep.clone(), other.clone()]);
+        engine.on_connect_opened(3, false);
+        engine.set_auto_reply_enabled(true);
+        let now = Instant::now();
+        let due = now + Duration::from_millis(100);
+        engine.ingest_rx(3, b"A", now);
+        other.reply_payload = "CHANGED".into();
+        engine.set_auto_reply_rules(vec![other.clone(), keep.clone()]);
+        engine.ingest_rx(3, b"T", now);
+        let replies = engine.take_due_replies(3, due);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].rule_id, "keep");
+        engine.record_hit("keep");
+        engine.ingest_rx(3, b"AT", due + REPLY_GUARD);
+        other.delay_ms = 0;
+        engine.set_auto_reply_rules(vec![other]);
+        assert!(engine.hits().is_empty());
+        assert!(
+            engine
+                .take_due_replies(3, due + Duration::from_secs(1))
+                .is_empty()
+        );
+        engine.on_disconnect();
+        engine.on_connect_opened(4, false);
+        assert!(engine.ingest_rx(3, b"AT", due).0.is_empty());
+        assert_eq!(engine.ingest_rx(4, b"AT", due).0.len(), 1);
+
+        for change in 0..4 {
+            engine.set_auto_reply_enabled(true);
+            engine.set_auto_reply_rules(vec![keep.clone()]);
+            engine.ingest_rx(4, b"AT", now);
+            match change {
+                0 => engine.set_auto_reply_enabled(false),
+                1 => {
+                    engine.set_file_sending(true);
+                    engine.set_file_sending(false);
+                }
+                2 => engine.set_encoding(TextEncoding::Gb18030),
+                _ => engine.on_disconnect(),
+            }
+            assert!(engine.take_due_replies(4, due).is_empty());
+        }
+    }
+
+    #[test]
+    fn stale_sequence_cleanup_and_late_rx_cannot_affect_a_new_waiter() {
+        let mut engine = RxAutomationEngine::new(TextEncoding::Utf8, vec![]);
+        engine.on_connect_opened(1, false);
+        let old = Arc::new(AtomicBool::new(false));
+        engine.register_sequence_cancel(old.clone());
+        engine.register_sequence_cancel(Arc::new(AtomicBool::new(false)));
+        assert!(old.load(Ordering::Acquire));
+        let timeout = Duration::from_millis(50);
+        let start = engine.arm_waiter("text", "OK", Some(timeout)).unwrap();
+        engine.clear_sequence_cancel_if_same(&old);
+        assert!(engine.ingest_rx(1, b"OK", start + timeout).1);
+        assert_eq!(engine.matched_at(), Some(start + timeout));
+        let deadline = engine.arm_waiter("text", "OK", Some(timeout)).unwrap() + timeout;
+        assert!(
+            !engine
+                .ingest_rx(1, b"OK", deadline + Duration::from_millis(1))
+                .1
+        );
+    }
+
+    #[test]
+    fn step_timing_uses_the_first_matching_rx_instead_of_the_thread_wakeup() {
+        let mut engine = RxAutomationEngine::new(TextEncoding::Utf8, vec![]);
+        engine.on_connect_opened(1, false);
+        let pair = (Mutex::new(engine), Condvar::new());
+        let mut step = crate::settings::default_sequences()
+            .remove(0)
+            .steps
+            .remove(0);
+        step.expect_pattern = "OK".into();
+        step.expect_mode = "text".into();
+        step.timeout_ms = 200;
+        let mut send = |_: Vec<u8>| {
+            let mut guard = pair.0.lock().unwrap();
+            let deadline = guard.sequence_waiter.as_ref().unwrap().deadline.unwrap();
+            assert!(
+                guard
+                    .ingest_rx(1, b"OK", deadline - Duration::from_millis(70))
+                    .1
+            );
+            assert!(!guard.ingest_rx(1, b"OK", deadline).1);
+            Ok(())
+        };
+        let result = execute_sequence_step(&step, &pair, &AtomicBool::new(false), &mut send);
+        assert_eq!(result, (true, "130ms".into()));
+    }
+
+    #[test]
+    fn sequence_counts_only_enabled_steps_and_honors_failure_policy() {
+        for stop_on_fail in [true, false] {
+            let mut seq = crate::settings::default_sequences().remove(0);
+            seq.stop_on_fail = stop_on_fail;
+            seq.loops = 2;
+            let mut step = seq.steps.remove(0);
+            seq.steps[0].enabled = false;
+            step.delay_ms = 0;
+            for (id, mode, expect) in [
+                ("fire", "text", ""),
+                ("text", "text", "HELLO"),
+                ("regex", "regex", "HE[L]+O"),
+                ("timeout", "hex", "01 FF"),
+            ] {
+                step.id = id.into();
+                step.timeout_ms = if id == "timeout" { 50 } else { 1000 };
+                step.expect_mode = mode.into();
+                step.expect_pattern = expect.into();
+                seq.steps.push(step.clone());
+            }
+            let mut engine = RxAutomationEngine::new(TextEncoding::Utf8, vec![]);
+            engine.on_connect_opened(1, false);
+            let pair = Arc::new((Mutex::new(engine), Condvar::new()));
+            let mut result = None;
+            run_sequence_loop(
+                seq,
+                pair.clone(),
+                Arc::new(AtomicBool::new(false)),
+                |_| {
+                    let mut engine = pair.0.lock().unwrap();
+                    for chunk in [b"HE".as_slice(), b"LLO"] {
+                        engine.ingest_rx(1, chunk, Instant::now());
+                    }
+                    Ok(())
+                },
+                |running, state| {
+                    if !running {
+                        result = Some(state)
+                    }
+                },
+            );
+            let result = result.unwrap();
+            let loops = if stop_on_fail { 1 } else { 2 };
+            assert_eq!(result.current_loop, loops);
+            assert_eq!(result.pass_count, u64::from(loops) * 3);
+            assert_eq!(result.fail_count, u64::from(loops));
+            assert_eq!(result.step_statuses["step-2"].status, StepRunStatus::Idle);
+            assert_eq!(
+                result.step_statuses["timeout"].detail.as_deref(),
+                Some("超时 50ms")
+            );
+        }
+    }
+
+    #[test]
+    fn stopping_an_infinite_sequence_clears_running_step_without_counting_it() {
+        let mut seq = crate::settings::default_sequences().remove(0);
+        seq.loops = 0;
+        seq.steps[0].timeout_ms = 3_600_000;
+        let mut engine = RxAutomationEngine::new(TextEncoding::Utf8, vec![]);
+        engine.on_connect_opened(1, false);
+        let cancel = Arc::new(AtomicBool::new(false));
+        engine.register_sequence_cancel(cancel.clone());
+        let pair = Arc::new((Mutex::new(engine), Condvar::new()));
+        let mut result = None;
+        run_sequence_loop(
+            seq,
+            pair.clone(),
+            cancel,
+            |_| {
+                pair.0.lock().unwrap().cancel_sequence();
+                Ok(())
+            },
+            |running, state| {
+                if !running {
+                    result = Some(state)
+                }
+            },
+        );
+        let result = result.unwrap();
+        assert_eq!(result.summary, "已停止");
+        assert_eq!(result.pass_count + result.fail_count, 0);
+        assert_eq!(result.step_statuses["step-1"].status, StepRunStatus::Idle);
+        assert!(
+            !pair
+                .0
+                .lock()
+                .unwrap()
+                .ingest_rx(1, b"AT+CHECK", Instant::now())
+                .1
         );
     }
 
