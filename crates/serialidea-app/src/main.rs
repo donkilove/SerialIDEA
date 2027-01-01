@@ -8,6 +8,7 @@ mod driver;
 mod events;
 mod files;
 mod library;
+mod preferences;
 #[cfg(any(feature = "devtools", test))]
 #[path = "../../../tests/scenes/mod.rs"]
 mod scenes;

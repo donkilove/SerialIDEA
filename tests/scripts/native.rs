@@ -720,8 +720,35 @@ fn simulation_never_overwrites_existing_hardware_preferences() {
     assert_eq!(normal.model.tab().cfg, expected);
     assert_eq!(normal.model.tab().baud.text, "57600");
     normal.model.layout.left_width = 344;
+    normal.model.shell.light = true;
+    normal.model.highlighting = false;
+    normal.model.advanced = true;
     normal.dispatch(Action::Save);
+    assert!(normal.model.note.is_empty(), "{}", normal.model.note);
     assert_eq!(settings::load_layout().left_width, 344);
+    let restored = driver::workbench(false);
+    assert!(restored.model.shell.light && restored.model.advanced);
+    assert!(!restored.model.highlighting);
+    assert_eq!(restored.model.tab().cfg, expected);
+
+    // Dragging must persist the final geometry. No hardware, live port
+    // monitor or sleep is needed to test the background writer's drain.
+    let mut store = preferences::Store::new(&normal.model, events::Sender::default()).unwrap();
+    for width in 330..=390 {
+        normal.model.layout.left_width = width;
+        store.observe(&normal.model).unwrap();
+    }
+    drop(store);
+    assert_eq!(settings::load_layout().left_width, 390);
+    let sandbox = driver::workbench(true);
+    assert!(!sandbox.model.shell.light && sandbox.model.highlighting);
+    assert_eq!(sandbox.model.layout.left_width, 262);
+    normal.model.shell.light = false;
+    normal.dispatch(Action::Save);
+    let native =
+        std::path::PathBuf::from(std::env::var_os(key).unwrap()).join("SerialIDEA/rune.json");
+    fs::write(native, "{broken").unwrap();
+    assert!(driver::workbench(false).model.shell.light);
 }
 
 #[test]

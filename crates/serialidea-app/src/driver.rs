@@ -1,6 +1,6 @@
 use crate::{
     events::{self, Sender},
-    files, library,
+    files, library, preferences,
 };
 use rune::{TextEdit, Tx, Waker};
 use serialidea_core::{
@@ -21,6 +21,7 @@ pub struct Driver {
     next_generation: u64,
     connected: Vec<String>,
     remember: Settings,
+    preferences: Option<preferences::Store>,
 }
 
 pub fn workbench(isolated: bool) -> Workbench {
@@ -65,7 +66,12 @@ pub fn workbench(isolated: bool) -> Workbench {
     if tab.cfg.port == "SIM:WAVE" {
         tab.trace.protocol = PlotProtocol::Text;
     }
-    let model = Model {
+    let prefs = if isolated {
+        settings::NativePreferences::default()
+    } else {
+        settings::NativePreferences::load()
+    };
+    let mut model = Model {
         shell: Default::default(),
         skipped_batches: 0,
         tabs: vec![tab],
@@ -79,15 +85,16 @@ pub fn workbench(isolated: bool) -> Workbench {
         sequences,
         compiled: highlight::compile_highlight_rules(&highlights),
         highlights,
-        highlighting: true,
+        highlighting: prefs.highlighting,
         highlight_revision: 0,
         note: String::new(),
         palette: None,
         picker: None,
         editor: None,
         current_sequence: 0,
-        advanced: false,
+        advanced: prefs.advanced,
     };
+    model.shell.light = prefs.light;
     let driver = Driver {
         manager,
         bus,
@@ -96,6 +103,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         next_generation: 1,
         connected: Vec::new(),
         remember,
+        preferences: None,
     };
     Workbench {
         model,
@@ -251,7 +259,19 @@ impl Driver {
         Ok(())
     }
 
+    fn store(&mut self, m: &Model) -> Result<&mut preferences::Store, String> {
+        if self.preferences.is_none() {
+            self.preferences = Some(preferences::Store::new(m, self.sender.clone())?);
+        }
+        self.preferences
+            .as_mut()
+            .ok_or_else(|| "配置写入不可用".into())
+    }
+
     fn save(&mut self, m: &mut Model) -> Result<(), String> {
+        if !m.isolated {
+            self.store(m)?.flush(m)?;
+        }
         let t = m.tab();
         // Never replace a user's hardware port or its line settings with the demo device.
         let mut cfg = if t.virtual_port() || t.cfg.port.is_empty() {
@@ -268,15 +288,8 @@ impl Driver {
                 .ok_or("间隔应为 1 到 3600000 ms")?;
         }
         cfg.presets = t.cfg.presets.clone();
-        if !m.isolated {
-            if self.remember != cfg {
-                cfg.save().map_err(|e| e.to_string())?;
-            }
-            let mut layout = m.layout.clone();
-            if layout.left_panel.as_deref() == Some("highlights") {
-                layout.left_panel = Some("ports".into());
-            }
-            settings::save_layout(&layout).map_err(|e| e.to_string())?;
+        if !m.isolated && self.remember != cfg {
+            cfg.save().map_err(|e| e.to_string())?;
         }
         self.remember = cfg;
         Ok(())
@@ -286,6 +299,11 @@ impl Driver {
 impl Controller for Driver {
     fn setup(&mut self, m: &mut Model, wake: Waker) -> Result<(), String> {
         self.sender.attach(wake);
+        if !m.isolated
+            && let Err(message) = self.store(m)
+        {
+            m.note = message;
+        }
         let tx = self.sender.clone();
         let interval = if m.isolated {
             Duration::from_millis(100)
@@ -297,6 +315,13 @@ impl Controller for Driver {
     }
 
     fn poll(&mut self, m: &mut Model, _: &mut Tx) -> bool {
+        if let Some(store) = &mut self.preferences
+            && let Err(message) = store.observe(m)
+        {
+            m.note = message;
+            self.preferences = None;
+            return true;
+        }
         self.sender.drain(m)
     }
 
