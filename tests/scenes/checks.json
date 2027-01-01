@@ -76,7 +76,8 @@
     "scene":"live-fast", "size":"1366x768", "at":"2.35", "live":true,
     "keys":["log-s1","follow","freeze","clear"],
     "texts":["SIM:FAST","已连接","4096 / 4096"],
-    "patterns":["^RX [1-9]","^#[0-9]{8}","^累计淘汰 [1-9]"],
+    "patterns":["^RX [1-9].* [1-9][0-9.]* KiB/s$","^#[0-9]{8}"],
+    "checkSequence":{"expired":"^累计淘汰 [1-9][0-9]* 帧$","loss":"^丢失 "},
     "absent":["packet-1","plotter"]
   },
   {

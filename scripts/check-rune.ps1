@@ -76,12 +76,12 @@ function Test-RuneScene($Case) {
     foreach ($pattern in $Case.patterns) {
         if (!($texts -cmatch $pattern)) { throw "$name missing pattern $pattern" }
     }
-    if ($Case.scene -eq "live-fast") {
+    if ($Case.checkSequence) {
         # The driver starts at #00000000 and never clears this scene. The
         # newest rendered sequence must track the backend's rolling counter.
         $rows = @($texts -cmatch '^#[0-9]{8} ')
-        $expired = @($texts -cmatch '^累计淘汰 [0-9]+ 帧$')
-        if ($rows.Count -lt 2 -or $expired.Count -ne 1 -or ($texts -cmatch '^丢失 ')) {
+        $expired = @($texts -cmatch $Case.checkSequence.expired)
+        if ($rows.Count -lt 2 -or $expired.Count -ne 1 -or ($texts -cmatch $Case.checkSequence.loss)) {
             throw "$name incomplete high-rate data"
         }
         $last = [int]($expired[0] -replace '[^0-9]', '') + 4096 - 1
