@@ -860,6 +860,7 @@ pub struct PlotterState {
     series: PlotSeries,
     next_seq: u64,
     plot_epoch: u64,
+    last_packet: Option<u64>,
 }
 
 impl Default for PlotterState {
@@ -877,6 +878,7 @@ impl PlotterState {
             series: PlotSeries::default(),
             next_seq: 0,
             plot_epoch: 0,
+            last_packet: None,
         }
     }
 
@@ -910,6 +912,7 @@ impl PlotterState {
     pub fn reset(&mut self, protocol: PlotProtocol) {
         self.protocol = protocol;
         self.decoder = PlotStreamDecoder::new(protocol);
+        self.last_packet = None;
         self.series = PlotSeries::default();
         self.next_seq = 0;
         self.plot_epoch = self.plot_epoch.wrapping_add(1);
@@ -917,6 +920,33 @@ impl PlotterState {
 
     pub fn clear(&mut self) {
         self.reset(self.protocol);
+    }
+
+    /// Keep complete samples, channel alignment and cursors. An incomplete
+    /// text line, binary value or auto-detection buffer cannot span a gap.
+    pub(crate) fn restart_stream(&mut self) {
+        self.decoder = PlotStreamDecoder::new(self.protocol);
+    }
+
+    pub(crate) fn push_packet(
+        &mut self,
+        packet: &crate::codec::Packet,
+        discontinuity: bool,
+    ) -> Vec<PlotSample> {
+        // A panel opening between log insertion and live delivery may have
+        // already replayed this packet. Packet ids survive log clears.
+        if !self.enabled || self.last_packet.is_some_and(|id| packet.id <= id) {
+            return Vec::new();
+        }
+        self.last_packet = Some(packet.id);
+        if discontinuity {
+            self.restart_stream();
+        }
+        if packet.tx {
+            Vec::new()
+        } else {
+            self.push_rx(&packet.time, &packet.bytes)
+        }
     }
 
     /// Feed a received RX packet into the plotter when enabled, returning newly
@@ -978,6 +1008,49 @@ mod tests {
         }
         out.extend_from_slice(&JUSTFLOAT_TAIL);
         out
+    }
+
+    #[test]
+    fn replay_live_overlap_and_tx_boundaries_never_duplicate_or_join_samples() {
+        use crate::codec::Packet;
+        let f = |id, tx, bytes: &[u8]| Packet {
+            id,
+            tx,
+            time: format!("T{id}"),
+            bytes: bytes.to_vec(),
+        };
+        for protocol in [PlotProtocol::Auto, PlotProtocol::Text] {
+            let mut plot = PlotterState::new(true, protocol);
+            let first = f(10, false, b"a=1\na=9");
+            plot.push_packet(&first, false);
+            assert!(plot.push_packet(&first, false).is_empty());
+            assert!(plot.push_packet(&f(11, true, b"QUERY"), true).is_empty());
+            plot.push_packet(&f(12, false, b"8\na=2\n"), false);
+            let ix = plot
+                .series()
+                .channels
+                .iter()
+                .position(|k| k == "a")
+                .unwrap();
+            let values: Vec<_> = plot
+                .series()
+                .samples
+                .iter()
+                .filter_map(|p| p.values.get(ix).copied().flatten())
+                .collect();
+            assert_eq!(values, [1., 2.]);
+            assert_eq!(plot.epoch(), 0);
+        }
+        let mut plot = PlotterState::new(true, PlotProtocol::JustFloat);
+        let bytes = justfloat_bytes(&[42.]);
+        plot.push_packet(&f(1, false, &bytes), false);
+        plot.push_packet(&f(2, false, &bytes[..4]), false);
+        plot.push_packet(&f(3, false, &bytes[4..]), true);
+        plot.push_packet(&f(4, false, &justfloat_bytes(&[64.])), false);
+        assert_eq!(plot.series().samples.len(), 2);
+        assert_eq!(plot.series().samples[0].values, [Some(42.)]);
+        assert_eq!(plot.series().samples[1].values, [Some(64.)]);
+        assert_eq!(plot.series().samples[1].seq, 2);
     }
 
     #[test]

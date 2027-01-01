@@ -353,6 +353,10 @@ impl Log {
         }
     }
 
+    pub(crate) fn starts_new_stream(&self, id: u64) -> bool {
+        self.stream_breaks.binary_search(&id).is_ok()
+    }
+
     pub fn push(&mut self, time: String, tx: bool, bytes: Vec<u8>) -> Arc<Packet> {
         let count = bytes.len() as u64;
         if tx {
@@ -439,7 +443,7 @@ impl Log {
             if streaming {
                 // Inspect IDs before filtering TX. Interleaved TX packets
                 // leave the pending RX character intact and vice versa.
-                if expected != Some(p.id) || self.stream_breaks.binary_search(&p.id).is_ok() {
+                if expected != Some(p.id) || self.starts_new_stream(p.id) {
                     streams = [None, None];
                 }
                 expected = p.id.checked_add(1);

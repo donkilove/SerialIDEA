@@ -514,6 +514,7 @@ impl Controller for Driver {
                         };
                         t.auto_reply = false;
                         t.hits.clear();
+                        t.hit_epoch = 0;
                         t.sequence = None;
                         t.reconnect_count = 0;
                     }
@@ -576,7 +577,7 @@ impl Controller for Driver {
                 t.auto_reply = !t.auto_reply;
             }
             ResetHits => {
-                self.manager.reset_auto_reply_hits(&m.tab().id)?;
+                m.tab_mut().hit_epoch = self.manager.reset_auto_reply_hits_epoch(&m.tab().id)?;
                 m.tab_mut().hits.clear();
             }
             Sequence(i) => {

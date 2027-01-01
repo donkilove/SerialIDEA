@@ -3,10 +3,14 @@
 use super::*;
 #[path = "automation_tests.rs"]
 mod automation_tests;
+#[path = "integration_edges.rs"]
+mod integration_edges;
 #[path = "plot_exports.rs"]
 mod plot_exports;
 #[path = "presets.rs"]
 mod presets;
+#[path = "quality_additions.rs"]
+mod quality_additions;
 #[path = "send_tests.rs"]
 mod send_tests;
 #[path = "shell_tests.rs"]
@@ -210,6 +214,7 @@ fn renderer_backpressure_preserves_connections_and_latest_automation_state() {
     });
     for n in 1..=350 {
         push(SessionEvent::AutoReplyHits {
+            hit_epoch: 0,
             hits: [("rule".to_owned(), n)].into(),
         });
     }

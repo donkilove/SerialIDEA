@@ -99,6 +99,7 @@ pub struct RxAutomationEngine {
     // suppress an exact recent echo, and never hide RX from a sequence waiter.
     recent_replies: VecDeque<RecentReply>,
     auto_reply_hits: HashMap<String, u64>,
+    hit_epoch: u64,
     pending_replies: Vec<PendingAutoReply>,
     sequence_waiter: Option<SequenceWaiter>,
     sequence_cancel: Option<Arc<AtomicBool>>,
@@ -117,6 +118,7 @@ impl RxAutomationEngine {
             auto_reply_cooldowns: HashMap::new(),
             recent_replies: VecDeque::new(),
             auto_reply_hits: HashMap::new(),
+            hit_epoch: 0,
             pending_replies: Vec::new(),
             sequence_waiter: None,
             sequence_cancel: None,
@@ -238,8 +240,13 @@ impl RxAutomationEngine {
     }
 
     pub fn reset_hits(&mut self) -> HashMap<String, u64> {
+        self.hit_epoch = self.hit_epoch.saturating_add(1);
         self.auto_reply_hits.clear();
         self.auto_reply_hits.clone()
+    }
+
+    pub(crate) fn hit_epoch(&self) -> u64 {
+        self.hit_epoch
     }
 
     pub fn record_hit(&mut self, rule_id: &str) -> HashMap<String, u64> {

@@ -100,6 +100,8 @@ pub enum SessionEvent {
     },
     AutoReplyHits {
         hits: HashMap<String, u64>,
+        #[serde(skip)]
+        hit_epoch: u64,
     },
     AutoSendState {
         active: bool,
@@ -937,9 +939,7 @@ impl SessionManager {
             plotter.reset(protocol);
             plotter.set_enabled(true);
             for packet in &log.rows {
-                if !packet.tx {
-                    plotter.push_rx(&packet.time, &packet.bytes);
-                }
+                plotter.push_packet(packet, log.starts_new_stream(packet.id));
             }
         }
         Ok(plotter.snapshot())
@@ -1032,13 +1032,19 @@ impl SessionManager {
     }
 
     pub fn reset_auto_reply_hits(&self, session_id: &str) -> Result<(), String> {
+        self.reset_auto_reply_hits_epoch(session_id).map(|_| ())
+    }
+
+    /// A hit can already be queued on the UI thread, or pending in the
+    /// serial pump. Stamp both sides under the same automation lock.
+    pub fn reset_auto_reply_hits_epoch(&self, session_id: &str) -> Result<u64, String> {
         let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-        if let Some(record) = sessions.get(session_id)
-            && let Ok(mut guard) = record.automation.0.lock()
-        {
+        if let Some(record) = sessions.get(session_id) {
+            let mut guard = record.automation.0.lock().map_err(|_| "自动化状态锁异常")?;
             let _ = guard.reset_hits();
+            return Ok(guard.hit_epoch());
         }
-        Ok(())
+        Ok(0)
     }
 
     pub fn start_sequence(
@@ -1169,7 +1175,10 @@ fn dispatch_ready_replies(
             && let Ok(mut guard) = automation.0.lock()
         {
             let hits = guard.record_hit(&reply.rule_id);
-            pending_events.push(SessionEvent::AutoReplyHits { hits });
+            pending_events.push(SessionEvent::AutoReplyHits {
+                hits,
+                hit_epoch: guard.hit_epoch(),
+            });
             dispatched = true;
         }
     }
@@ -1382,8 +1391,12 @@ fn pump_events(ctx: PumpContext) {
                         had_opened = true;
                         state.phase = Phase::Open;
                         rate_tracker.reset(rx, tx, epoch, Instant::now());
-                        if !preserve_log && let Ok(mut p_guard) = plotter.lock() {
-                            p_guard.clear();
+                        if let Ok(mut p_guard) = plotter.lock() {
+                            if !preserve_log {
+                                p_guard.clear();
+                            } else if was_reconnecting {
+                                p_guard.restart_stream();
+                            }
                         }
                         if let Ok(mut a_guard) = automation.0.lock() {
                             a_guard.on_connect_opened(generation, preserve_log);
@@ -1398,26 +1411,27 @@ fn pump_events(ctx: PumpContext) {
                     }
                     Event::Data(tx, time, bytes) => {
                         let pending = log.lock().ok().and_then(|mut guard| {
-                            push_for_generation(
+                            let entry = push_for_generation(
                                 &mut guard,
                                 generation,
                                 tx,
                                 time.format("%H:%M:%S%.3f").to_string(),
                                 bytes,
-                            )
+                            )?;
+                            let boundary = guard.starts_new_stream(entry.1.id);
+                            Some((entry, boundary))
                         });
-                        if let Some(packet_entry) = pending {
-                            if !tx {
-                                if let Ok(mut p_guard) = plotter.lock()
-                                    && p_guard.enabled()
-                                {
-                                    let plot_epoch = p_guard.epoch();
-                                    for sample in
-                                        p_guard.push_rx(&packet_entry.1.time, &packet_entry.1.bytes)
-                                    {
-                                        pending_plot_samples.push((plot_epoch, sample));
-                                    }
+                        if let Some((packet_entry, boundary)) = pending {
+                            if (!tx || boundary)
+                                && let Ok(mut p_guard) = plotter.lock()
+                                && p_guard.enabled()
+                            {
+                                let plot_epoch = p_guard.epoch();
+                                for sample in p_guard.push_packet(&packet_entry.1, boundary) {
+                                    pending_plot_samples.push((plot_epoch, sample));
                                 }
+                            }
+                            if !tx {
                                 let (immediate, seq_matched) = automation
                                     .0
                                     .lock()
@@ -2161,7 +2175,7 @@ mod tests {
         handle.join().unwrap();
 
         let saw_hit = batch_rx.try_iter().flat_map(|b| b.events.into_iter()).any(
-            |ev| matches!(ev, SessionEvent::AutoReplyHits { hits } if hits.get("ar-1") == Some(&1)),
+            |ev| matches!(ev, SessionEvent::AutoReplyHits { hits, .. } if hits.get("ar-1") == Some(&1)),
         );
         assert!(saw_hit);
     }

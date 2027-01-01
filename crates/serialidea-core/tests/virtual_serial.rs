@@ -139,8 +139,7 @@ fn multiple_ports_decode_both_wave_formats_and_dispatch_delayed_reply() {
     // A single pump batch can carry both the hit and its transmitted bytes.
     let (mut hit, mut sent) = (false, false);
     until(&at, |e| {
-        hit |=
-            matches!(e, SessionEvent::AutoReplyHits { hits } if hits.get("ar-at-ok") == Some(&1));
+        hit |= matches!(e, SessionEvent::AutoReplyHits { hits, .. } if hits.get("ar-at-ok") == Some(&1));
         sent |= matches!(e, SessionEvent::Packets { packets, .. } if packets.iter().any(|p| p.tx && p.bytes == b"OK\r\n"));
         hit && sent
     });

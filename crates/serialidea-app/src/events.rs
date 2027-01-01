@@ -261,7 +261,12 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                     tab.counter.tx_rate = tx_rate;
                 }
             }
-            SessionEvent::AutoReplyHits { hits } => tab.hits = hits,
+            SessionEvent::AutoReplyHits { hits, hit_epoch } => {
+                if hit_epoch >= tab.hit_epoch {
+                    tab.hit_epoch = hit_epoch;
+                    tab.hits = hits;
+                }
+            }
             SessionEvent::FileProgress { sent, total } => tab.file = Some((sent, total)),
             SessionEvent::FileFinished { cancelled, error } => {
                 tab.file = None;
