@@ -10,6 +10,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $targetDir = Join-Path $root "target"
 $artifactDir = Join-Path $targetDir "rune-qa"
 $exe = Join-Path $targetDir "debug/serialidea-rune.exe"
+. (Join-Path $root "tests/regression/scene-geometry.ps1")
 
 function Assert-NativeResult([string]$Step) {
     if ($LASTEXITCODE -ne 0) { throw "$Step failed ($LASTEXITCODE)" }
@@ -25,7 +26,6 @@ function Get-SceneName($Case) {
 # Sample a 20-point square at the center of each 46-point button in the
 # 44-point title bar. Test the foreground separately from the background.
 function Assert-RuneCaption([string]$File, [double]$Scale, [bool]$Light) {
-    Add-Type -AssemblyName System.Drawing
     $bitmap = [Drawing.Bitmap]::new($File)
     try {
         foreach ($offset in 23,69,115) {
@@ -86,6 +86,7 @@ function Test-RuneScene($Case) {
     if ($Case.scene -like "light*" -or $name -eq "theme-flip" -or $name -eq "dashboard") {
         Assert-RuneCaption "$output.png" ([double]$scale) ($name -ne "dashboard")
     }
+    Assert-RuneSceneButtons $tree $name
     $controls = @{}
     $texts = @()
     $visibleRows = 0

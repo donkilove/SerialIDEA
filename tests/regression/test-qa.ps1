@@ -7,6 +7,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../stress/process.ps1')
 . (Join-Path $PSScriptRoot '../stress/soak.ps1')
 . (Join-Path $PSScriptRoot 'imports.ps1')
+. (Join-Path $PSScriptRoot 'scene-geometry.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/rune-build-info.ps1')
 
 function Assert-RuneRejection([scriptblock]$Action, [string]$Pattern) {
@@ -18,6 +19,32 @@ function Assert-RuneRejection([scriptblock]$Action, [string]$Pattern) {
 }
 
 $run = New-RuneRunDirectory 'selftest'
+# A scrolled row can sit behind the toolbar in layout coordinates. Only the
+# part inside the scroll port should participate in button overlap checks.
+$bar = [pscustomobject]@{
+    key='bar'; path='root/bar'; rect=@(5,0,25,24); role='button'
+    opacity=1; layerOpacity=1; inert=$false; focusable=$true
+}
+$viewport = [pscustomobject]@{ path='root/log'; role='group'; rect=@(0,25,100,50); clips=$true }
+$row = $bar.PSObject.Copy()
+$row.path = 'root/log/row'
+$row.key = 'row'
+$row.rect = @(5,10,25,24)
+$tree = [pscustomobject]@{ viewport=@(100,80); elements=@($bar,$viewport,$row) }
+Assert-RuneSceneButtons $tree 'clip'
+$row.path = 'root/log-2/row'
+Assert-RuneRejection { Assert-RuneSceneButtons $tree 'overlap' } 'overlapping buttons'
+$row.rect = @(5,40,25,24)
+$row.key = 'bar'
+Assert-RuneRejection { Assert-RuneSceneButtons $tree 'duplicate' } 'duplicate visible button'
+$row.key = 'row'
+$row.rect = @(85,40,25,24)
+Assert-RuneRejection { Assert-RuneSceneButtons $tree 'overflow' } 'outside viewport'
+$row.rect = @(5,40,0,24)
+Assert-RuneRejection { Assert-RuneSceneButtons $tree 'size' } 'small hit area'
+$row.inert = $true
+Assert-RuneSceneButtons $tree 'inert'
+
 Assert-RuneRejection {
     & (Join-Path $PSScriptRoot '../../scripts/stress-rune.ps1') -TestExe 'unused.exe' -Optimized
 } 'Omit -TestExe'
