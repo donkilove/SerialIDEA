@@ -76,6 +76,18 @@ function Test-RuneScene($Case) {
             throw "$name control $key outside viewport ($($node.rect))"
         }
     }
+    if ($Case.scrollBody) {
+        $view = $controls[$Case.scrollBody.viewport]
+        $content = $controls[$Case.scrollBody.content]
+        if (!$view -or !$content -or $content.text.Length -ne $Case.scrollBody.chars) {
+            throw "$name missing or truncated scroll content"
+        }
+        $vx,$vy,$vw,$vh = $view.rect
+        $cx,$cy,$cw,$ch = $content.rect
+        if ($cx -lt ($vx-1) -or ($cx+$cw) -gt ($vx+$vw+1) -or $cy -ge ($vy+$vh) -or ($cy+$ch) -le $vy -or $ch -le $vh) {
+            throw "$name scroll content does not fit horizontally or intersect the viewport"
+        }
+    }
     foreach ($key in $Case.absent) {
         if ($controls.ContainsKey($key)) { throw "$name unexpected control $key" }
     }
@@ -141,7 +153,7 @@ try {
         $previous = $env:SERIALIDEA_SOAK_SECONDS
         try {
             $env:SERIALIDEA_SOAK_SECONDS = "$SoakSeconds"
-            cargo test --locked -p serialidea-core -p serialidea-ui -p serialidea-app --features devtools -- --show-output
+            cargo test --locked -p serialidea-core -p serialidea-ui -p serialidea-app --features devtools -- --show-output --test-threads=2
             Assert-NativeResult "native tests"
         } finally {
             $env:SERIALIDEA_SOAK_SECONDS = $previous

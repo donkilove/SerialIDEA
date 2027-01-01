@@ -1,0 +1,6 @@
+[
+  {"t":0.04,"type":"key","name":"f","cmd":true},
+  {"t":0.13,"type":"type","text":"ERR.R","every":0.02},
+  {"t":0.33,"hold":0.02,"key":"search-regex"},
+  {"t":0.48,"hold":0.02,"key":"search-next"}
+]
