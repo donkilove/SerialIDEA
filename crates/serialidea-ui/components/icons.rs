@@ -39,3 +39,16 @@ symbol!(
     "M17 17l4 4M18 10.5a7.5 7.5 0 1 0-15 0 7.5 7.5 0 0 0 15 0M7 10.5h7m-3.5-3.5v7"
 );
 symbol!(MINUS, "M5 12h14");
+
+symbol!(
+    SUN,
+    "M12 3V1.8M12 22.2V21M3 12H1.8M22.2 12H21M5.6 5.6l-1-1M19.4 19.4l-1-1M5.6 18.4l-1 1M19.4 4.6l-1 1M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0Z"
+);
+symbol!(MOON, "M20.8 14.6A9 9 0 0 1 9.4 3.2a8 8 0 0 0 11.4 11.4Z");
+symbol!(EXPAND, "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5");
+symbol!(RESTORE, "M9 4v5H4m16 0h-5V4m0 16v-5h5M4 15h5v5");
+symbol!(ALERT, "M12 8v5m0 3v.2M3 12a9 9 0 1 1 18 0 9 9 0 1 1-18 0Z");
+symbol!(LEFT_ARROW, "M20 12H4m7-7-7 7 7 7");
+symbol!(RIGHT_ARROW, "M4 12h16m-7-7 7 7-7 7");
+symbol!(LAYOUT, "M3 4h18v16H3zM9 4v16M9 14h12");
+symbol!(DOWNLOAD, "M4 16v4h16v-4M12 15V3m-5 7 5 5 5-5");

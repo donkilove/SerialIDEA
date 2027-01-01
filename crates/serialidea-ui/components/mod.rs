@@ -51,8 +51,8 @@ pub fn button(key: impl Into<String>, name: impl Into<String>, active: bool) -> 
         .px(8.)
         .radius(5.)
         .fill(if active { c(ACTIVE) } else { c(BG).alpha(0.) })
-        .hover(c(if active { 0x385986 } else { HOVER }))
-        .press(c(ACTIVE))
+        .hover(c(if active { ACTIVE_HOVER } else { HOVER }))
+        .press(c(ACTIVE_HOVER))
 }
 pub fn pill(key: impl Into<String>, name: impl Into<String>, active: bool) -> El {
     let name = name.into();
@@ -61,11 +61,40 @@ pub fn pill(key: impl Into<String>, name: impl Into<String>, active: bool) -> El
 pub fn act(key: &str, name: &str, active: bool, a: Action) -> El {
     pill(key, name, active).on_press(move |s: &mut Workbench| s.dispatch(a.clone()))
 }
+/// Existing callers separate a description from a shortcut with two spaces.
+pub fn tip(control: El, name: &str) -> El {
+    if let Some((description, keys)) = name.split_once("  ") {
+        control.help(description).help_keys(keys.trim().split('+'))
+    } else {
+        control.help(name)
+    }
+}
+
+pub fn unavailable(control: El, reason: &str) -> El {
+    control
+        .disabled(true)
+        .focusable(false)
+        .cursor(Cursor::Default)
+        .help(reason)
+}
+
+pub fn popover(key: &str, name: &str) -> El {
+    rune::col()
+        .key(key.to_owned())
+        .role("dialog")
+        .label(name.to_owned())
+        .radius(10.)
+        .fill(c(SURFACE))
+        .border(1., c(BORDER))
+        .shadow(8., 24., c(0x080f1b).alpha(0.26))
+        .padding(7.)
+        .gap(3.)
+}
+
 pub fn tool(key: &str, name: &str, ic: &'static Icon, active: bool) -> El {
-    button(key, name, active)
+    tip(button(key, name, active), name)
         .size(28., 28.)
         .px(0.)
-        .help(name)
         .child(glyph(ic, 16., if active { ACCENT } else { SOFT }))
 }
 pub fn tool_action(key: &str, name: &str, ic: &'static Icon, active: bool, a: Action) -> El {
@@ -81,17 +110,22 @@ pub fn primary(key: &str, name: &str, ic: &'static Icon, a: Action, enabled: boo
         .center()
         .gap(6.)
         .px(12.)
-        .fill(c(if enabled { 0x3e78e8 } else { HOVER }))
-        .child(glyph(ic, 16., if enabled { TEXT } else { MUTED }))
-        .child(label(name, if enabled { TEXT } else { MUTED }).font(TITLE));
+        .fill(c(if enabled { PRIMARY } else { HOVER }))
+        .child(glyph(ic, 16., if enabled { ON_PRIMARY } else { MUTED }))
+        .child(label(name, if enabled { ON_PRIMARY } else { MUTED }).font(TITLE));
     if enabled {
         base.focusable(true)
             .cursor(Cursor::Pointer)
-            .hover(c(BLUE))
-            .press(c(ACTIVE))
+            .hover(c(PRIMARY_HOVER))
+            .press(c(PRIMARY_PRESS))
             .on_press(move |s: &mut Workbench| s.dispatch(a.clone()))
     } else {
-        base
+        let reason = match a {
+            Action::Connect => "请先选择串口",
+            Action::Send => "请先连接串口并结束正在执行的文件或序列任务",
+            _ => "当前操作不可用",
+        };
+        unavailable(base, reason)
     }
 }
 pub fn field(key: impl Into<String>, edit: &TextEdit, hint: &str) -> El {
@@ -106,6 +140,8 @@ pub fn field(key: impl Into<String>, edit: &TextEdit, hint: &str) -> El {
         .color(c(TEXT))
         .fill(c(INPUT))
         .border(1., c(BORDER))
+        .focus_ring(1.5, 0., c(BLUE))
+        .focus_ring_always()
         .placeholder(hint, c(MUTED))
 }
 pub fn check(key: &str, name: &str, on: bool) -> El {
@@ -115,7 +151,9 @@ pub fn check(key: &str, name: &str, on: bool) -> El {
         .radius(4.)
         .border(1., c(if on { BLUE } else { 0x657184 }));
     if on {
-        rect = rect.fill(c(BLUE)).child(glyph(&icons::CHECK, 12., TEXT));
+        rect = rect
+            .fill(c(PRIMARY))
+            .child(glyph(&icons::CHECK, 12., ON_PRIMARY));
     }
     row()
         .key(key.to_owned())
@@ -127,6 +165,8 @@ pub fn check(key: &str, name: &str, on: bool) -> El {
         .center_y()
         .h(26.)
         .gap(7.)
+        .radius(4.)
+        .hover(c(HOVER))
         .child(rect)
         .child(small(name, SOFT))
 }
