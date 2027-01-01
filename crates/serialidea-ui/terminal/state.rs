@@ -237,7 +237,7 @@ impl Tab {
             self.rows()
         }
     }
-    pub(super) fn following(&self) -> bool {
+    pub(crate) fn following(&self) -> bool {
         self.cfg.follow && !self.interaction.paused
     }
 

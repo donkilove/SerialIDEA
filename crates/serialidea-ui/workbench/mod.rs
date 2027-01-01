@@ -631,6 +631,13 @@ fn footer(m: &Model, width: f32) -> El {
     if cnt.lost > 0 {
         bar = bar.child(code(format!("丢失 {} B", cnt.lost), RED));
     }
+    if m.skipped_batches > 0 {
+        bar = bar.child(
+            small(format!("界面跳过 {} 批", m.skipped_batches), YELLOW)
+                .key("skipped-batches")
+                .help("本次运行所有会话因界面繁忙跳过的显示批次，串口丢失字节另计"),
+        );
+    }
     if t.capture {
         bar = bar.child(small("● 抓包中", RED));
     }
@@ -687,13 +694,9 @@ fn footer(m: &Model, width: f32) -> El {
         }
     }
     bar.child(
-        tool("status-follow", "跟随最新数据", &FOLLOW, t.cfg.follow)
+        tool("status-follow", "跟随最新数据", &FOLLOW, t.following())
             .size(23., 23.)
-            .on_press(|s: &mut Workbench| {
-                let t = s.model.tab_mut();
-                t.cfg.follow = !t.cfg.follow;
-                t.scroll_pending = t.cfg.follow;
-            }),
+            .on_press(terminal::toggle_follow),
     )
     .child(vline())
     .child(code(format!("{} / 4096", t.packets.len()), SOFT))

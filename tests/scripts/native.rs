@@ -5,6 +5,8 @@ use super::*;
 mod plot_exports;
 #[path = "presets.rs"]
 mod presets;
+#[path = "shell_tests.rs"]
+mod shell_tests;
 #[path = "sources.rs"]
 mod sources;
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};

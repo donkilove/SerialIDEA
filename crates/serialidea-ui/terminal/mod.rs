@@ -11,6 +11,7 @@ use crate::{
     components::{icons::*, *},
     theme::*,
 };
+pub(crate) use interaction::toggle_follow;
 use interaction::{ROW_HEIGHT, navigate};
 use rune::{DragAutoScroll, El, ScrollSpec, TextEdit, Tx, col};
 use rune_kit::{Kit, ScrollBar};

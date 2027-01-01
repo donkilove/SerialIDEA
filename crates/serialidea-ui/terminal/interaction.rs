@@ -15,7 +15,7 @@ fn pause(t: &mut Tab, tx: &mut Tx) {
     }
 }
 
-pub(super) fn toggle_follow(s: &mut Workbench, tx: &mut Tx) {
+pub(crate) fn toggle_follow(s: &mut Workbench, tx: &mut Tx) {
     let t = s.model.tab_mut();
     t.cfg.follow = !t.following();
     t.interaction.paused = false;
