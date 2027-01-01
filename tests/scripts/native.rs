@@ -344,6 +344,7 @@ fn resizing_the_workbench_and_clearing_a_paused_plot_reject_old_samples() {
         clear_epoch: t.epoch,
         events: vec![SessionEvent::PlotSamples {
             channels: vec!["stale".into()],
+            limited: true,
             samples: vec![PlotSample {
                 seq: u64::MAX,
                 time: String::new(),

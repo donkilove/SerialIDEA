@@ -3,6 +3,34 @@ use super::*;
 use serialidea_core::plotter::PlotProtocol;
 
 #[test]
+fn oversized_channel_warning_survives_replay_and_clears_without_affecting_log_bytes() {
+    let mut rt = app();
+    choose(&mut rt, "SIM:LOOP");
+    dispatch(&mut rt, Action::Protocol(PlotProtocol::Text));
+    dispatch(&mut rt, Action::Connect);
+    wait_for(&mut rt, Tab::connected);
+    let payload = format!("{}: 1,2\n", "A".repeat(300));
+    let t = rt.state.model.tab_mut();
+    t.cfg.ending = 0;
+    t.input.replace_text(&payload);
+    dispatch(&mut rt, Action::Send);
+    wait_for(&mut rt, |t| {
+        t.trace.limited && t.counter.rx == payload.len() as u64
+    });
+    assert!(rt.find("plot-limit").is_some());
+    dispatch(&mut rt, Action::SetPlot(false));
+    dispatch(&mut rt, Action::SetPlot(true));
+    assert!(rt.find("plot-limit").is_some());
+    dispatch(&mut rt, Action::ClearPlot);
+    assert!(rt.find("plot-limit").is_none());
+    let t = rt.state.model.tab();
+    assert_eq!(
+        t.packets.iter().find(|p| !p.tx).unwrap().bytes,
+        payload.as_bytes()
+    );
+}
+
+#[test]
 fn background_reconnect_is_announced_without_changing_the_active_tab_or_draft() {
     let mut rt = app();
     dispatch(&mut rt, Action::New);

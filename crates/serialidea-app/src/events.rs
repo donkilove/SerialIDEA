@@ -207,6 +207,7 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                         tab.clear(batch.clear_epoch);
                     }
                     tab.trace.series = Default::default();
+                    tab.trace.limited = false;
                     tab.trace.reset_plot_view();
                     tab.reconnect_count = 0;
                 }
@@ -237,6 +238,7 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                 channels,
                 mut samples,
                 plot_epoch,
+                limited,
             } => {
                 let trace = &mut tab.trace;
                 if plot_epoch < trace.epoch {
@@ -247,6 +249,7 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                     trace.series.samples.clear();
                 }
                 trace.series.channels = channels;
+                trace.limited = limited;
                 let last = trace.series.samples.last().map(|s| s.seq);
                 if let Some(last) = last {
                     samples.retain(|p| p.seq > last);

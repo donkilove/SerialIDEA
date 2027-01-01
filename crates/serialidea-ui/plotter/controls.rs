@@ -8,7 +8,7 @@ use crate::{
     theme::{CODE, c},
 };
 use rune::{El, FileDialogOptions, FileDialogResult, Icon, Tx, el, row};
-use serialidea_core::plotter::PlotProtocol;
+use serialidea_core::plotter::{MAX_CHANNEL_NAME_BYTES, MAX_PLOT_CHANNELS, PlotProtocol};
 
 fn control(p: Palette, key: impl Into<String>, name: &str, active: bool) -> El {
     button(key, name, active)
@@ -188,7 +188,16 @@ pub(super) fn toolbar(t: &Trace, chart: &Chart, width: f32) -> El {
             ),
         );
     }
-    if width >= 820. && enabled {
+    if t.limited {
+        bar = bar.child(
+            glyph(&ALERT, 15., p.warning)
+                .key("plot-limit")
+                .help(format!("部分波形通道已忽略。每帧和每组波形最多 {MAX_PLOT_CHANNELS} 个通道，名称最多 {MAX_CHANNEL_NAME_BYTES} 字节。原始数据不受影响，可清图重新识别。"))
+        );
+        if width >= 820. {
+            bar = bar.child(small("通道受限", p.warning));
+        }
+    } else if width >= 820. && enabled {
         bar = bar.child(small(
             if frozen {
                 "已冻结"

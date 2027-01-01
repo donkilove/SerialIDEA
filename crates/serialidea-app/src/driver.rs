@@ -322,6 +322,7 @@ impl Driver {
         }
         t.trace.protocol = protocol;
         t.trace.epoch = snapshot.plot_epoch;
+        t.trace.limited = snapshot.limited;
         t.trace.series = snapshot.series;
         Ok(())
     }
@@ -624,6 +625,7 @@ impl Controller for Driver {
             ClearPlot => {
                 let t = m.tab_mut();
                 t.trace.epoch = self.manager.clear_plotter(&t.id)?;
+                t.trace.limited = false;
                 t.trace.series = Default::default();
                 t.trace.reset_plot_view();
             }

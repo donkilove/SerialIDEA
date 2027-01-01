@@ -7,6 +7,7 @@ pub(super) const WINDOWS: [usize; 7] = [50, 100, 200, 300, 500, 1000, MAX_PLOT_S
 
 #[derive(Default)]
 pub struct Trace {
+    pub limited: bool,
     pub series: PlotSeries,
     pub frozen: Option<PlotSeries>,
     pub epoch: u64,

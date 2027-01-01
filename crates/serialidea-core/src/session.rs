@@ -97,6 +97,8 @@ pub enum SessionEvent {
         channels: Vec<String>,
         samples: Vec<PlotSample>,
         plot_epoch: u64,
+        #[serde(skip)]
+        limited: bool,
     },
     AutoReplyHits {
         hits: HashMap<String, u64>,
@@ -1340,6 +1342,7 @@ fn pump_events(ctx: PumpContext) {
                     channels: p_guard.series().channels.clone(),
                     samples: filtered,
                     plot_epoch: current_epoch,
+                    limited: p_guard.limited(),
                 });
             }
         }
@@ -1431,7 +1434,17 @@ fn pump_events(ctx: PumpContext) {
                                 && p_guard.enabled()
                             {
                                 let plot_epoch = p_guard.epoch();
-                                for sample in p_guard.push_packet(&packet_entry.1, boundary) {
+                                let limited = p_guard.limited();
+                                let samples = p_guard.push_packet(&packet_entry.1, boundary);
+                                if samples.is_empty() && !limited && p_guard.limited() {
+                                    pending_events.push(SessionEvent::PlotSamples {
+                                        channels: p_guard.series().channels.clone(),
+                                        samples: Vec::new(),
+                                        plot_epoch,
+                                        limited: true,
+                                    });
+                                }
+                                for sample in samples {
                                     pending_plot_samples.push((plot_epoch, sample));
                                 }
                             }
