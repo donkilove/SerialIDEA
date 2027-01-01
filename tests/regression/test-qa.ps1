@@ -7,6 +7,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot '../stress/process.ps1')
 . (Join-Path $PSScriptRoot '../stress/soak.ps1')
 . (Join-Path $PSScriptRoot 'imports.ps1')
+. (Join-Path $PSScriptRoot '../../scripts/rune-build-info.ps1')
 
 function Assert-RuneRejection([scriptblock]$Action, [string]$Pattern) {
     try { & $Action } catch {
@@ -17,6 +18,15 @@ function Assert-RuneRejection([scriptblock]$Action, [string]$Pattern) {
 }
 
 $run = New-RuneRunDirectory 'selftest'
+$build = Join-Path $run 'build.json'
+$hash = 'a' * 64
+$revision = 'c' * 40
+if ((Get-RuneBuildRevision $build $hash) -ne 'unknown') { throw 'Untracked binary received a revision' }
+Write-RuneJson $build @{ Sha256 = $hash; Revision = $revision }
+if ((Get-RuneBuildRevision $build $hash) -ne $revision) { throw 'Incorrect build metadata' }
+if ((Get-RuneBuildRevision $build ('b' * 64)) -ne 'unknown') { throw 'Mismatched binary received a revision' }
+[IO.File]::WriteAllText($build, '{')
+if ((Get-RuneBuildRevision $build $hash) -ne 'unknown') { throw 'Bad build metadata accepted' }
 $cargo = Join-Path $run 'cargo.jsonl'
 $artifact = '{"reason":"compiler-artifact","profile":{"test":true},"target":{"kind":["bin"],"name":"serialidea-rune"},"executable":"test path.exe"}'
 [IO.File]::WriteAllLines($cargo, [string[]]@(
