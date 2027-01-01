@@ -2,10 +2,21 @@
 # Exercise a local SerialIDEA EXE on a private, never displayed Win32 desktop.
 [CmdletBinding()]
 param(
-    [string]$ExePath = (Join-Path $PSScriptRoot '../../target/portable/serialidea-rune.exe')
+    [string]$ExePath,
+    [ValidateSet('Desktop', 'Minimized')][string]$Check = 'Desktop',
+    [ValidateRange(3, 30)][int]$Seconds = 15,
+    [ValidateRange(0, 999)][int]$StopDelayMs = 0
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../stress/process.ps1')
+$timed = $Check -eq 'Minimized'
+if (!$timed -and ($PSBoundParameters.ContainsKey('Seconds') -or $PSBoundParameters.ContainsKey('StopDelayMs'))) {
+    throw 'Seconds and StopDelayMs require -Check Minimized.'
+}
+if (!$PSBoundParameters.ContainsKey('ExePath')) {
+    $build = if ($timed) { 'debug' } else { 'portable' }
+    $ExePath = Join-Path $PSScriptRoot "../../target/$build/serialidea-rune.exe"
+}
 if (!$env:SystemRoot -or ![Environment]::Is64BitProcess) {
     throw 'Run with 64-bit Windows PowerShell or pwsh on Windows.'
 }
@@ -13,17 +24,20 @@ if (!$env:SystemRoot -or ![Environment]::Is64BitProcess) {
 # ProcessStartInfo does not expose STARTUPINFO.lpDesktop. Hidden alone cannot
 # prevent a GUI program from activating a window when it shows its first frame.
 if (!('RuneDesktopProbe' -as [type])) {
-    Add-Type -TypeDefinition @'
+    $source = @'
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization.Json;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
-public sealed class RuneDesktopProbe {
+public sealed partial class RuneDesktopProbe {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct Startup {
         public int size;
@@ -134,22 +148,22 @@ public sealed class RuneDesktopProbe {
     }
     string Title(string port) {
         return "SerialIDEA \u00b7 SIM:" + port + " \u00b7 " +
-            (mode == "all" ? "\u5df2\u8fde\u63a5" : "\u672a\u8fde\u63a5");
+            (mode == "idle" ? "\u672a\u8fde\u63a5" : "\u5df2\u8fde\u63a5");
     }
-    void FindWindow(IntPtr desktop) {
+    void FindWindow(IntPtr desktop, string port) {
         Step = "Startup";
         while (clock.ElapsedMilliseconds < 30000) {
             Alive();
             // An empty desktop can return false with ERROR_SUCCESS during startup.
             bool enumerated = EnumDesktopWindows(desktop, delegate(IntPtr hwnd, IntPtr arg) {
-                if (Owns(hwnd) && Text(hwnd) == Title("WAVE")) window = hwnd;
+                if (Owns(hwnd) && Text(hwnd) == Title(port)) window = hwnd;
                 return true;
             }, IntPtr.Zero);
             Check(enumerated || Marshal.GetLastWin32Error() == 0, "EnumDesktopWindows");
             if (window != IntPtr.Zero) return;
             Thread.Sleep(30);
         }
-        throw new TimeoutException("Missing simulated WAVE window on private desktop");
+        throw new TimeoutException("Missing simulated " + port + " window on private desktop");
     }
 
     void Post(int message, int w, int l) {
@@ -218,11 +232,7 @@ public sealed class RuneDesktopProbe {
             Wait("Normal", names[index], normal.ClientWidth, normal.ClientHeight);
         }
     }
-    void Exercise(IntPtr desktop) {
-        FindWindow(desktop);
-        if (!IsWindowVisible(Owned()))
-            Check(ShowWindowAsync(Owned(), 4), "SW_SHOWNOACTIVATE");
-        Sample start = Wait("Normal", "WAVE");
+    void Exercise(Sample start) {
         Step = "Minimize";
         Check(ShowWindowAsync(Owned(), 7), "SW_SHOWMINNOACTIVE");
         Wait("Minimized", "WAVE");
@@ -256,7 +266,9 @@ public sealed class RuneDesktopProbe {
         Resize(Px(1280, dpi) + frameW, Px(800, dpi) + frameH);
         normal = Wait("Normal", "WAVE", Px(1280, dpi), Px(800, dpi));
         if (mode == "all") Tabs(normal);
+    }
 
+    void Close() {
         Step = "Close";
         long requested = clock.ElapsedMilliseconds;
         Post(0x10, 0, 0); // WM_CLOSE
@@ -277,13 +289,22 @@ public sealed class RuneDesktopProbe {
             flags = 1, show = 0 // STARTF_USESHOWWINDOW, SW_HIDE
         };
         var command = new StringBuilder("\"" + exe + "\" --simulate=" + mode);
+        if (mode == "loop") command.Append(@" --inspect-background --inspect-socket \\.\pipe\" + name);
         clock.Start();
         // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT. No inherited handles.
         Check(CreateProcess(exe, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000400,
             environment, Path.GetDirectoryName(exe), ref startup, out child), "CreateProcess");
         CloseHandle(child.thread);
         try {
-            Exercise(desktop);
+            string port = mode == "loop" ? "LOOP" : "WAVE";
+            FindWindow(desktop, port);
+            if (!IsWindowVisible(Owned()))
+                Check(ShowWindowAsync(Owned(), 4), "SW_SHOWNOACTIVATE");
+            Sample start = Wait("Normal", port);
+            if (mode == "loop") ExerciseTimer(name, start);
+            else Exercise(start);
+            Close();
+            if (mode == "loop") CheckHistory(Path.Combine(Path.GetDirectoryName(exe), "loop.txt"));
         } finally {
             try {
                 if (!Exited(0)) {
@@ -296,7 +317,8 @@ public sealed class RuneDesktopProbe {
     }
 
     public void Run(string exe, string simulation, byte[] environment) {
-        if (simulation != "idle" && simulation != "all") throw new ArgumentException("simulation");
+        if (simulation != "idle" && simulation != "all" && simulation != "loop")
+            throw new ArgumentException("simulation");
         mode = simulation;
         string name = "RuneQA-" + Guid.NewGuid().ToString("N");
         // READOBJECTS | CREATEWINDOW | CREATEMENU | ENUMERATE | WRITEOBJECTS.
@@ -317,9 +339,15 @@ public sealed class RuneDesktopProbe {
     }
 }
 '@
+    $references = @{}
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        $references.ReferencedAssemblies = 'System', 'System.Core', 'System.Runtime.Serialization', 'System.Xml'
+    }
+    $timerSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'minimized.cs') -Encoding UTF8 -Raw
+    Add-Type -TypeDefinition ($source + [Environment]::NewLine + $timerSource) @references
 }
 
-$run = New-RuneRunDirectory 'desktop'
+$run = New-RuneRunDirectory $Check.ToLowerInvariant()
 $copy = Join-Path $run 'bin/serialidea-rune.exe'
 $csv = Join-Path $run 'desktop.csv'
 $result = [ordered]@{
@@ -339,7 +367,8 @@ try {
     [IO.File]::WriteAllText((Join-Path $run 'SHA256SUMS.txt'),
         "$($result.Sha256)  $($exe.Name)" + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 
-    foreach ($mode in 'idle', 'all') {
+    $modes = if ($timed) { 'loop' } else { 'idle', 'all' }
+    foreach ($mode in $modes) {
         $envMap = Get-RuneIsolatedEnvironment $run
         $envMap.USERPROFILE = Join-Path $envMap.USERPROFILE $mode
         $envMap.TEMP = $envMap.TMP = Join-Path $envMap.TEMP $mode
@@ -353,8 +382,25 @@ try {
         $entries = foreach ($key in ($envMap.Keys | Sort-Object)) { "$key=$($envMap[$key])" }
         $block = [Text.Encoding]::Unicode.GetBytes(($entries -join [char]0) + [char]0 + [char]0)
         $probe = [RuneDesktopProbe]::new()
+        if ($timed) {
+            $probe.Timer.Seconds = $Seconds
+            $probe.Timer.StopDelayMs = $StopDelayMs
+            $result.Timer = $probe.Timer
+        }
         try {
             $probe.Run($copy, $mode, $block)
+            if ($timed) {
+                $timer = $probe.Timer
+                $probe.Step = 'CheckVolume'
+                if (!$timer.VolumePassed) {
+                    throw "Expected $($timer.ExpectedBytes) bytes +/-10%, observed TX $($timer.TxDelta), RX $($timer.RxDelta)."
+                }
+                if ($timer.MaxTxGapMs -ge 1000) { throw "No TX for $($timer.MaxTxGapMs) ms while minimized." }
+                $probe.Step = 'CheckRates'
+                if (!$timer.WithinOneSecond) {
+                    throw "LOOP rates reached zero after $($timer.ZeroMs) ms (limit 1000 ms, last TX to zero $($timer.LastTxToZeroMs) ms)."
+                }
+            }
         } finally {
             $result.Runs += [ordered]@{
                 Mode = $mode
@@ -368,6 +414,9 @@ try {
             }
             if ($probe.Samples.Count) {
                 $probe.Samples | Export-Csv -LiteralPath $csv -Append @runeCsvOptions
+            }
+            if ($timed -and $probe.Timer.Readings.Count) {
+                $probe.Timer.Readings | Export-Csv -LiteralPath (Join-Path $run 'rates.csv') @runeCsvOptions
             }
             foreach ($profilePath in $envMap.APPDATA, $envMap.LOCALAPPDATA, $envMap.USERPROFILE) {
                 Assert-RuneProfileUntouched $profilePath
