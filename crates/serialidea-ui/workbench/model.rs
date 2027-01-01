@@ -147,6 +147,9 @@ impl Editor {
 
 pub struct Model {
     pub shell: super::shell::Shell,
+    /// Display batches discarded since startup, across all sessions. This is
+    /// independent of the serial driver's lost bytes and normal log eviction.
+    pub skipped_batches: u64,
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub reveal_tab: bool,

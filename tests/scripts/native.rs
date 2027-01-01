@@ -106,6 +106,8 @@ fn renderer_backpressure_preserves_connections_and_latest_automation_state() {
     assert_eq!(m.tab().hits["rule"], 350);
     assert_eq!(m.tab().counter.rx_rate, 0);
     assert!(m.note.contains("跳过 97 个显示批次"), "{}", m.note);
+    assert_eq!(m.skipped_batches, 97);
+    m.note.clear();
     assert!(!sender.drain(m));
     for n in 1..=350 {
         push(SessionEvent::Rates {
@@ -115,6 +117,7 @@ fn renderer_backpressure_preserves_connections_and_latest_automation_state() {
     }
     assert!(sender.drain(m));
     assert_eq!(m.tab().counter.rx_rate, 350);
+    assert_eq!(m.skipped_batches, 97 + 94);
     push(SessionEvent::Closed);
     for n in 1..=350 {
         push(SessionEvent::Rates {
@@ -755,8 +758,46 @@ fn startup_flags_isolate_device_access_and_keep_scenes_deterministic() {
     assert!(args.is_empty());
 }
 
+// Validate every FAST frame before the ring turns over, including the ninth
+// digit that appears after ~12 hours. The final viewport alone cannot detect
+// a gap that happened hours ago. Counters include the two line ending bytes.
+#[derive(Default, Clone, Copy)]
+struct FastStream {
+    frames: u64,
+    bytes: u64,
+}
+thread_local! {
+    static FAST_STREAM: std::cell::Cell<Option<FastStream>> = const { std::cell::Cell::new(None) };
+}
+
+// The observer lives on the test's own Rune UI thread. The app may receive
+// over 4096 frames while initializing the remaining four simulated devices.
+pub(crate) fn observe_packets(tab: &Tab, packets: &[serialidea_core::codec::Packet], rx: u64) {
+    if tab.cfg.port != "SIM:FAST" {
+        return;
+    }
+    let Some(mut stream) = FAST_STREAM.get() else {
+        return;
+    };
+    for p in packets {
+        assert!(!p.tx);
+        let line = std::str::from_utf8(&p.bytes).unwrap();
+        let (seq, _) = line.strip_prefix('#').unwrap().split_once(' ').unwrap();
+        assert_eq!(
+            seq.parse::<u64>().unwrap(),
+            stream.frames,
+            "FAST sequence gap"
+        );
+        assert!(line.ends_with("\r\n"));
+        stream.frames += 1;
+        stream.bytes += p.bytes.len() as u64;
+    }
+    assert_eq!(stream.bytes, rx);
+    FAST_STREAM.set(Some(stream));
+}
 #[test]
 fn five_simulators_remain_independent_and_bounded_under_load() {
+    FAST_STREAM.set(Some(FastStream::default()));
     let mut args = vec!["--simulate=all".to_string()];
     let state = initial_state(&mut args);
     assert!(args.is_empty());
@@ -793,6 +834,7 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
     let mut last_rx = 0;
     let mut next_sample = 10;
     let mut minimum_rate = u64::MAX;
+
     while start.elapsed().as_secs() < duration {
         let sec = start.elapsed().as_secs();
         if sec >= next_plug {
@@ -816,7 +858,9 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
         assert!(fast.counter.rx >= last_rx);
         assert!(fast.packets.len() <= 4096);
         assert_eq!(fast.counter.lost, 0);
-        assert!(!m.note.contains("跳过"), "{}", m.note);
+        assert_eq!(m.skipped_batches, 0, "{}", m.note);
+        let validated = FAST_STREAM.get().unwrap();
+        assert_eq!(validated.bytes, fast.counter.rx);
         last_rx = fast.counter.rx;
         for tab in &m.tabs {
             assert!(tab.trace.series.samples.len() <= serialidea_core::plotter::MAX_PLOT_SAMPLES);
@@ -827,11 +871,13 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
                 minimum_rate = minimum_rate.min(fast.counter.rx_rate);
             }
             eprintln!(
-                "t={sec}s frames={frames} switches={switches} fast_rx={last_rx} rate={} lost={} expired={} hits={} hotplugs={hotplugs}",
+                "t={sec}s frames={frames} switches={switches} fast_rx={last_rx} rate={} lost={} expired={} hits={} hotplugs={hotplugs} ui_skipped={} validated_frames={}",
                 fast.counter.rx_rate,
                 fast.counter.lost,
                 fast.counter.expired,
-                m.tabs[2].hits.get("ar-at-ok").unwrap_or(&0)
+                m.tabs[2].hits.get("ar-at-ok").unwrap_or(&0),
+                m.skipped_batches,
+                validated.frames
             );
             next_sample += 10;
         }
@@ -856,18 +902,14 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
         "{} bytes in {duration}s",
         fast.counter.rx
     );
-    let mut previous = None;
-    for p in &fast.packets {
-        assert_eq!(p.bytes[0], b'#');
-        let n = std::str::from_utf8(&p.bytes[1..9])
-            .unwrap()
-            .parse::<usize>()
-            .unwrap();
-        if let Some(last) = previous {
-            assert_eq!(n, last + 1);
-        }
-        previous = Some(n);
-    }
+    let validated = FAST_STREAM.get().unwrap();
+    assert_eq!(validated.bytes, fast.counter.rx);
+    assert_eq!(fast.counter.lost, 0);
+    assert_eq!(m.skipped_batches, 0);
+    assert_eq!(
+        validated.frames,
+        fast.counter.expired + fast.packets.len() as u64
+    );
     assert!(m.tabs[2].hits.get("ar-at-ok").copied().unwrap_or_default() > 0);
     assert!(
         m.tabs[2]
@@ -884,10 +926,12 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
             .all(|p| !p.tx && p.bytes.len() % 16 == 0)
     );
     eprintln!(
-        "completed {duration}s frames={frames} switches={switches} fast_rx={} min_sampled_rate={:?} lost={} expired={} hotplugs={hotplugs}",
+        "completed {duration}s frames={frames} switches={switches} fast_rx={} min_sampled_rate={:?} lost={} expired={} hotplugs={hotplugs} ui_skipped={} validated_frames={}",
         fast.counter.rx,
         (minimum_rate != u64::MAX).then_some(minimum_rate),
         fast.counter.lost,
-        fast.counter.expired
+        fast.counter.expired,
+        m.skipped_batches,
+        validated.frames
     );
 }

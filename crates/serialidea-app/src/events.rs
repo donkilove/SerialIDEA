@@ -127,6 +127,7 @@ impl Sender {
             dirty |= apply(m, b);
         }
         if q.skipped > 0 {
+            m.skipped_batches = m.skipped_batches.saturating_add(q.skipped);
             m.note = format!("界面繁忙，跳过 {} 个显示批次", q.skipped);
             dirty = true;
         }
@@ -200,6 +201,8 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                     continue;
                 }
                 tab.epoch = batch.clear_epoch;
+                #[cfg(test)]
+                crate::tests::observe_packets(tab, &packets, rx);
                 for p in packets {
                     tab.push(p);
                 }

@@ -67,6 +67,7 @@ pub fn workbench(isolated: bool) -> Workbench {
     }
     let model = Model {
         shell: Default::default(),
+        skipped_batches: 0,
         tabs: vec![tab],
         active: 0,
         reveal_tab: false,
