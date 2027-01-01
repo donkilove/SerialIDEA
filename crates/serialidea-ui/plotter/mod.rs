@@ -1,119 +1,199 @@
+//! Tab-local oscilloscope. The host still owns acquisition, file I/O and epochs.
+mod chart;
+mod controls;
+mod graph;
+mod image;
 pub(crate) mod state;
+#[cfg(test)]
+mod tests;
+
 use crate::{
-    Action, Model, Workbench,
+    Model, Workbench,
     components::{icons::*, *},
-    theme::*,
+    theme::c,
 };
-use rune::{El, LineCap, Shape, canvas, col, row};
-use serialidea_core::plotter::{PlotProtocol, PlotSample};
+use chart::{Chart, number, reading};
+use rune::{El, TextStyle, col, row};
+use state::{Panel, Trace};
 
-const WINDOWS: [usize; 6] = [50, 100, 200, 500, 1000, 2000];
-
-fn bounds(samples: &[PlotSample], hidden: &[usize]) -> (f32, f32) {
-    let mut lo = f32::INFINITY;
-    let mut hi = f32::NEG_INFINITY;
-    for sample in samples {
-        for (i, x) in sample.values.iter().enumerate() {
-            if let Some(x) = x
-                && !hidden.contains(&i)
-                && x.is_finite()
-            {
-                let value = (*x as f32).clamp(-1.0e30, 1.0e30);
-                lo = lo.min(value);
-                hi = hi.max(value);
+fn readouts(t: &Trace, chart: &Chart, width: f32) -> El {
+    let p = chart.colors;
+    let mut bar = line().key("plot-readout").px(9.).h(21.).gap(5.);
+    let [a, b] = chart.markers;
+    if let Some(a) = a {
+        let mut values = row()
+            .key(if b.is_some() {
+                "plot-measure-pair"
+            } else {
+                "plot-measure-first"
+            })
+            .center_y()
+            .min_w(0.)
+            .grow(1.)
+            .gap(10.)
+            .scroll_x();
+        if let Some(b) = b {
+            if width >= 800. {
+                values = values.child(code(
+                    format!("A #{}  {}    B #{}  {}", a.seq, a.time, b.seq, b.time),
+                    p.warning,
+                ));
+            } else if width >= 610. {
+                values = values.child(code(format!("A #{}   B #{}", a.seq, b.seq), p.warning));
             }
+            values = values.child(code(chart.interval(), p.soft));
+            let mut visible = chart
+                .channels
+                .iter()
+                .enumerate()
+                .cycle()
+                .skip(chart.selected)
+                .take(chart.channels.len())
+                .filter(|(_, ch)| ch.on);
+            if let Some((i, ch)) = visible.next() {
+                let full = chart.measurement(i);
+                let name = code(ch.name, ch.color).max_w(if width < 530. { 55. } else { 95. });
+                values = if let Some((next, _)) = visible.next() {
+                    values.child(
+                        button("plot-measure-channel", "切换测量通道", false)
+                            .h(20.)
+                            .px(4.)
+                            .gap(3.)
+                            .fill(c(p.surface))
+                            .hover(c(p.hover))
+                            .press(c(p.active))
+                            .help(format!("{}  {full} · 点击切换通道", ch.name))
+                            .child(name)
+                            .child(glyph(&CHEVRON_DOWN, 11., p.muted))
+                            .on_press(move |s: &mut Workbench| {
+                                s.model.tab_mut().trace.scope.selected = next
+                            }),
+                    )
+                } else {
+                    values.child(name)
+                };
+                values = values.child(if width < 530. {
+                    code(format!("ΔY {}", reading(chart.delta(i))), ch.color).help(full)
+                } else {
+                    code(full, ch.color)
+                });
+            }
+        } else {
+            values = values
+                .child(code(format!("A #{}  {}", a.seq, a.time), p.warning))
+                .child(small("再单击放置 B 游标", p.soft));
         }
+        return bar.child(values).child(
+            button("plot-cursors-clear", "清除游标", false)
+                .h(20.)
+                .px(4.)
+                .fill(c(p.surface))
+                .hover(c(p.hover))
+                .press(c(p.active))
+                .child(small("清除游标", p.accent))
+                .on_press(|s: &mut Workbench| s.model.tab_mut().trace.clear_markers()),
+        );
     }
-    if !lo.is_finite() {
-        return (0., 1.);
+    if let Some((index, y)) = chart.hover {
+        let s = &chart.samples[index];
+        return bar
+            .child(code(format!("#{}  {}", s.seq, s.time), p.soft).key("plot-hover-sample"))
+            .child(spacer().key("plot-hover-spacer"))
+            .child(
+                code(format!("Y  {}", number(chart.scale.at(y))), p.accent).key("plot-hover-y"),
+            );
     }
-    let span = (hi - lo).max(1.0e-6).max(hi.abs() * 0.001);
-    (lo - 0.12 * span, hi + 0.12 * span)
+    if t.scope.panel == Panel::Channels
+        && let Some(ch) = chart.channels.get(chart.selected)
+    {
+        return bar.child(
+            row()
+                .key("plot-channel-summary")
+                .grow(1.)
+                .min_w(0.)
+                .gap(8.)
+                .center_y()
+                .scroll_x()
+                .child(code(ch.name, ch.color).max_w(86.))
+                .child(code(ch.summary(), p.soft)),
+        );
+    }
+    let first = &chart.samples[0];
+    let last = &chart.samples[chart.samples.len() - 1];
+    let endpoint = |sample: &serialidea_core::plotter::PlotSample| {
+        if width >= 510. {
+            format!("#{}  {}", sample.seq, sample.time)
+        } else {
+            format!("#{}", sample.seq)
+        }
+    };
+    bar = bar
+        .child(code(endpoint(first), p.muted).key("plot-first"))
+        .child(spacer().key("plot-left-space"));
+    if t.historical() && t.frozen.is_none() {
+        bar = bar.child(
+            button("plot-live", "跟随最新波形", false)
+                .h(20.)
+                .px(4.)
+                .fill(c(p.surface))
+                .hover(c(p.hover))
+                .press(c(p.active))
+                .child(small("返回实时", p.accent))
+                .on_press(|s: &mut Workbench| s.model.tab_mut().trace.resume()),
+        );
+    } else {
+        let hint = if width >= 640. {
+            "滚轮缩放 · 拖动平移 · 单击放置 A/B 游标"
+        } else {
+            "单击测量 A/B"
+        };
+        bar = bar.child(small(hint, p.muted).key("plot-instructions"));
+    }
+    bar.child(spacer().key("plot-right-space"))
+        .child(code(endpoint(last), p.muted).key("plot-last"))
+}
+
+fn statistics(chart: &Chart) -> El {
+    let p = chart.colors;
+    let font = TextStyle::new(11., 450.).mono();
+    let mut entries = row()
+        .key("plot-stats")
+        .w_full()
+        .h(21.)
+        .px(10.)
+        .gap(14.)
+        .center_y()
+        .scroll_x();
+    for (i, ch) in chart.channels.iter().enumerate().filter(|(_, ch)| ch.on) {
+        entries = entries.child(
+            row()
+                .key(format!("plot-stats-{i}"))
+                .center_y()
+                .gap(6.)
+                .child(code(ch.name, ch.color).font(font).max_w(90.))
+                .child(code(ch.summary(), p.soft).font(font)),
+        );
+    }
+    entries
 }
 
 pub fn view(m: &Model, height: f32, width: f32) -> El {
     let t = &m.tab().trace;
-    let data = t.visible();
-    let zoom = t.zoom.min(WINDOWS.len() - 1);
-    let len = data.samples.len().min(WINDOWS[zoom]);
-    let samples = &data.samples[data.samples.len() - len..];
-    let cursor = t
-        .cursor
-        .map(|x| (x * len.saturating_sub(1) as f32).round() as usize);
-    let index = cursor.unwrap_or(len.saturating_sub(1));
-    let mut bar = line()
-        .h(35.)
-        .gap(4.)
-        .px(10.)
-        .child(glyph(&WAVE, 16., GREEN))
-        .child(bold("实时波形"));
-    if width > 490. {
-        let (name, next) = match t.protocol {
-            PlotProtocol::Auto => ("自动识别", PlotProtocol::Text),
-            PlotProtocol::Text => ("文本", PlotProtocol::JustFloat),
-            PlotProtocol::JustFloat => ("JustFloat", PlotProtocol::Auto),
-        };
-        bar = bar.child(act("protocol", name, false, Action::Protocol(next)).help("切换解析协议"));
-    }
-    if width > 630.
-        && let Some(s) = samples.get(index)
-    {
-        bar = bar.child(code(format!("  {}   #{}", s.time, s.seq), MUTED));
-    }
-    bar = bar
-        .child(spacer())
-        .child(
-            tool("zoom-out", "增大采样窗口", &MINUS, false).on_press(|s: &mut Workbench| {
-                let trace = &mut s.model.tab_mut().trace;
-                trace.zoom = (trace.zoom + 1).min(WINDOWS.len() - 1);
-            }),
-        )
-        .child(code(format!("{} 点", WINDOWS[zoom]), SOFT))
-        .child(
-            tool("zoom-in", "缩小采样窗口", &ZOOM, false).on_press(|s: &mut Workbench| {
-                let trace = &mut s.model.tab_mut().trace;
-                trace.zoom = trace.zoom.saturating_sub(1);
-            }),
-        )
-        .child(vline())
-        .child(
-            tool(
-                "pause-plot",
-                "暂停或恢复波形",
-                if t.frozen.is_some() { &PLAY } else { &PAUSE },
-                t.frozen.is_some(),
-            )
-            .on_press(|s: &mut Workbench| {
-                let trace = &mut s.model.tab_mut().trace;
-                trace.frozen = if trace.frozen.is_some() {
-                    None
-                } else {
-                    Some(trace.series.clone())
-                };
-            }),
-        )
-        .child(tool_action(
-            "clear-plot",
-            "清空波形",
-            &CLEAR,
-            false,
-            Action::ClearPlot,
-        ))
-        .child(tool_action(
-            "hide-plot",
-            "收起波形",
-            &CLOSE,
-            false,
-            Action::SetPlot(false),
-        ));
-    let panel = col()
+    let chart = Chart::new(t, m.shell.light);
+    let p = chart.colors;
+    let mut panel = col()
         .key("plotter")
         .h(height)
         .w_full()
-        .radius(8.)
-        .fill(c(SURFACE))
-        .child(bar);
-    if len == 0 {
+        .clip_rounded(7.)
+        .fill(c(p.surface))
+        .child(controls::toolbar(t, &chart, width));
+    let mut free = height - 33.;
+    if t.scope.panel != Panel::Closed {
+        panel = panel.child(controls::settings(t, &chart, width));
+        free -= 30.;
+    }
+    if chart.samples.is_empty() {
         return panel.child(
             col()
                 .key("plot-empty")
@@ -121,123 +201,21 @@ pub fn view(m: &Model, height: f32, width: f32) -> El {
                 .grow(1.)
                 .center()
                 .gap(6.)
-                .child(glyph(&WAVE, 26., MUTED))
-                .child(small("等待 CSV、键值对或 JustFloat 数据", MUTED)),
+                .child(glyph(&WAVE, 22., p.muted))
+                .child(small("等待 CSV、键值对或 JustFloat 数据", p.muted)),
         );
     }
-    let (lo, hi) = bounds(samples, &t.hidden);
-    let w = (width - 76.).max(1.);
-    let h = (height - 81.).max(1.);
-    let mut shape = Shape::new();
-    let mut labels = col().w(52.).h_full().justify_between();
-    for i in 0..5 {
-        let y = h * i as f32 / 4.;
-        let value = hi - (hi - lo) * i as f32 / 4.;
-        let tick = if value.abs() > 9999. {
-            format!("{value:.0e}")
-        } else {
-            format!("{value:.1}")
-        };
-        labels = labels.child(code(tick, MUTED));
-        shape = shape.line([0., y], [w, y], 0.85, LineCap::Butt, c(BORDER));
+    let show_stats = free >= 155. && t.scope.panel != Panel::Channels;
+    let show_readout = free >= 105. || t.scope.panel != Panel::Range;
+    let graph_height =
+        free - 29. - if show_readout { 21. } else { 0. } - if show_stats { 21. } else { 0. };
+    panel = panel.child(graph::axes(&chart, width, graph_height, true));
+    if show_readout {
+        panel = panel.child(readouts(t, &chart, width));
     }
-    for i in 0..=10 {
-        let x = w * i as f32 / 10.;
-        shape = shape.line([x, 0.], [x, h], 0.7, LineCap::Butt, c(0x343944));
+    panel = panel.child(controls::legend(t, &chart, width));
+    if show_stats {
+        panel = panel.child(statistics(&chart));
     }
-    let x = |i: usize| i as f32 / len.saturating_sub(1).max(1) as f32 * w;
-    let y =
-        |value: f64| ((hi - (value as f32).clamp(-1.0e30, 1.0e30)) / (hi - lo) * h).clamp(0., h);
-    let mut legend = row().scroll_x().min_w(0.).grow(1.).gap(9.).center_y();
-    for (ch, name) in data.channels.iter().enumerate() {
-        let color = TRACES[ch % TRACES.len()];
-        let on = !t.hidden.contains(&ch);
-        let v = samples[index].values.get(ch).copied().flatten();
-        let formatted = v.map_or_else(|| "—".into(), |v| format!("{v:.2}"));
-        legend = legend.child(
-            button(format!("channel-{ch}"), name, false)
-                .px(4.)
-                .child(dot(if on { color } else { MUTED }))
-                .child(code(name, if on { SOFT } else { MUTED }))
-                .child(code(formatted, if on { color } else { MUTED }))
-                .on_press(move |s: &mut Workbench| {
-                    let h = &mut s.model.tab_mut().trace.hidden;
-                    if h.contains(&ch) {
-                        h.retain(|i| *i != ch);
-                    } else {
-                        h.push(ch);
-                    }
-                }),
-        );
-        if !on {
-            continue;
-        }
-        let mut points = Vec::with_capacity(len);
-        for (i, sample) in samples.iter().enumerate() {
-            match sample
-                .values
-                .get(ch)
-                .copied()
-                .flatten()
-                .filter(|v| v.is_finite())
-            {
-                Some(value) => points.push([x(i), y(value)]),
-                None => {
-                    if points.len() > 1 {
-                        shape = shape.stroke(std::mem::take(&mut points), 1.8, c(color));
-                    } else {
-                        points.clear();
-                    }
-                }
-            }
-        }
-        if points.len() > 1 {
-            shape = shape.stroke(points, 1.8, c(color));
-        }
-        if let Some(v) = v {
-            let (px, py) = (x(index), y(v));
-            shape = shape.line(
-                [px - 0.25, py],
-                [px + 0.25, py],
-                4.5,
-                LineCap::Round,
-                c(color),
-            );
-        }
-    }
-    if let Some(cursor) = cursor {
-        shape = shape.line([x(cursor), 0.], [x(cursor), h], 1., LineCap::Butt, c(MUTED));
-    }
-    let graph = canvas(shape.view_box(w, h))
-        .key("graph")
-        .min_w(0.)
-        .grow(1.)
-        .h_full()
-        .on_pointer_move_local(|s: &mut Workbench, e, _| {
-            s.model.tab_mut().trace.cursor = Some((e.x / e.w.max(1.)).clamp(0., 1.));
-        })
-        .on_hover_change(|s: &mut Workbench, on, _| {
-            if !on {
-                s.model.tab_mut().trace.cursor = None;
-            }
-        });
     panel
-        .child(
-            line()
-                .key("axes")
-                .grow(1.)
-                .px(12.)
-                .py(6.)
-                .gap(0.)
-                .child(labels)
-                .child(graph),
-        )
-        .child(
-            line()
-                .key("legend")
-                .px(12.)
-                .h(34.)
-                .child(legend)
-                .child(code(format!("{len} / {}", data.samples.len()), MUTED)),
-        )
 }
