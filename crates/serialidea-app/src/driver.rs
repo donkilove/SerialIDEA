@@ -31,6 +31,7 @@ pub struct Driver {
     preferences: Option<preferences::Store>,
     replay: Option<replay::Job>,
     image: crate::image_export::ImageExport,
+    caption: Option<(String, Status)>,
 }
 
 pub fn workbench(isolated: bool) -> Workbench {
@@ -118,6 +119,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         preferences: None,
         replay: None,
         image: Default::default(),
+        caption: None,
     };
     Workbench {
         model,
@@ -412,7 +414,7 @@ impl Controller for Driver {
             .start_port_monitor(interval, move |ports| tx.ports(ports))
     }
 
-    fn poll(&mut self, m: &mut Model, _: &mut Tx) -> bool {
+    fn poll(&mut self, m: &mut Model, tx: &mut Tx) -> bool {
         if let Some(store) = &mut self.preferences
             && let Err(message) = store.observe(m)
         {
@@ -421,7 +423,23 @@ impl Controller for Driver {
             return true;
         }
         let replay = self.poll_replay(m);
-        self.sender.drain(m) || replay
+        let changed = self.sender.drain(m);
+        let t = m.tab();
+        if self
+            .caption
+            .as_ref()
+            .is_none_or(|(name, status)| *name != t.cfg.port || *status != t.status)
+        {
+            let port = if t.cfg.port.is_empty() {
+                "未选择端口"
+            } else {
+                t.cfg.port.as_str()
+            };
+            tx.set_title(format!("SerialIDEA · {port} · {}", t.status.label()));
+            self.caption = Some((t.cfg.port.clone(), t.status));
+            return true;
+        }
+        changed || replay
     }
 
     fn handle(&mut self, m: &mut Model, action: Action) -> Result<(), String> {

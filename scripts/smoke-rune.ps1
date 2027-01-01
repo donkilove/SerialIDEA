@@ -1,6 +1,6 @@
 # Launch only our portable binary, on an isolated bus. Requires a Windows desktop.
 param(
-    [ValidateSet("all","wave","fast","at","loop","float","idle")][string]$Mode = "all",
+    [ValidateSet("all","wave","fast","at","loop","float","idle","modbus","gbk","noise","burst","long","flaky","replay")][string]$Mode = "all",
     [ValidateRange(3,86400)][int]$Seconds = 15
 )
 $ErrorActionPreference = "Stop"
