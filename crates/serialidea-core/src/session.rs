@@ -2,7 +2,7 @@ use crate::automation::{ReadyAutoReply, RxAutomationEngine, SequenceRunState, ru
 use crate::codec::{Log, Packet};
 use crate::highlight::{self, CompiledHighlightRule, OwnedHighlightedLine};
 use crate::link::{self, Config, Event, LineStates, LinkHandle, PortInfo};
-use crate::plotter::{PlotProtocol, PlotSample, PlotterSnapshot, PlotterState};
+use crate::plotter::{MAX_PLOT_SAMPLES, PlotProtocol, PlotSample, PlotterSnapshot, PlotterState};
 use crate::rx_stream::TextEncoding;
 use crate::settings::{self, AutoReplyRule, CommandSequence, HighlightRule};
 use serde::Serialize;
@@ -305,6 +305,21 @@ impl SessionRecord {
 
 type PendingPacket = (u64, Packet);
 type PendingPlotSample = (u64, PlotSample);
+
+// A single packet may already contain an entire graph. A burst of 128
+// packets should never enqueue 128 copies of the full display history.
+fn queue_plot_samples(
+    queue: &mut VecDeque<PendingPlotSample>,
+    epoch: u64,
+    samples: Vec<PlotSample>,
+) {
+    for sample in samples {
+        if queue.len() == MAX_PLOT_SAMPLES {
+            queue.pop_front();
+        }
+        queue.push_back((epoch, sample));
+    }
+}
 
 /// Lock order: sessions -> connection state -> log -> plotter -> automation.
 /// Never join a worker or call a sink while holding the sessions lock.
@@ -1303,7 +1318,7 @@ fn pump_events(ctx: PumpContext) {
     } = ctx;
 
     let mut pending_packets: Vec<PendingPacket> = Vec::with_capacity(64);
-    let mut pending_plot_samples: Vec<PendingPlotSample> = Vec::with_capacity(64);
+    let mut pending_plot_samples = VecDeque::with_capacity(64);
     let mut pending_events: Vec<SessionEvent> = Vec::with_capacity(8);
     let mut last_flush = Instant::now();
     let mut had_opened = was_reconnecting;
@@ -1316,7 +1331,7 @@ fn pump_events(ctx: PumpContext) {
     }
 
     let flush = |packets: &mut Vec<PendingPacket>,
-                 plot_samples: &mut Vec<PendingPlotSample>,
+                 plot_samples: &mut VecDeque<PendingPlotSample>,
                  events: &mut Vec<SessionEvent>,
                  log: &Arc<Mutex<Log>>,
                  plotter: &Arc<Mutex<PlotterState>>,
@@ -1356,8 +1371,8 @@ fn pump_events(ctx: PumpContext) {
             && let Ok(p_guard) = plotter.lock()
         {
             let current_epoch = p_guard.epoch();
-            let filtered: Vec<PlotSample> = std::mem::take(plot_samples)
-                .into_iter()
+            let filtered: Vec<PlotSample> = plot_samples
+                .drain(..)
                 .filter_map(|(sample_epoch, sample)| {
                     (sample_epoch == current_epoch).then_some(sample)
                 })
@@ -1469,9 +1484,7 @@ fn pump_events(ctx: PumpContext) {
                                         limited: true,
                                     });
                                 }
-                                for sample in samples {
-                                    pending_plot_samples.push((plot_epoch, sample));
-                                }
+                                queue_plot_samples(&mut pending_plot_samples, plot_epoch, samples);
                             }
                             if !tx {
                                 let (immediate, seq_matched) = automation
@@ -2150,6 +2163,32 @@ mod tests {
         assert_eq!(fresh.series.samples.len(), 1);
         assert_eq!(fresh.series.samples[0].values, [Some(3.)]);
         assert_eq!(log.lock().unwrap().rows.len(), 2);
+    }
+
+    #[test]
+    fn plot_bursts_queue_only_the_latest_visible_history() {
+        let mut queue = VecDeque::new();
+        let count = MAX_PLOT_SAMPLES as u64;
+        let frames = |start: u64, end: u64| {
+            (start..end)
+                .map(|seq| PlotSample {
+                    seq,
+                    time: String::new(),
+                    values: vec![Some(seq as f64)],
+                })
+                .collect()
+        };
+        queue_plot_samples(&mut queue, 4, frames(0, count));
+        queue_plot_samples(&mut queue, 4, frames(count, 2 * count));
+        queue_plot_samples(&mut queue, 5, frames(1, 4));
+        assert_eq!(queue.len(), MAX_PLOT_SAMPLES);
+        assert_eq!(queue.front().unwrap().1.seq, count + 3);
+        let current: Vec<_> = queue
+            .drain(..)
+            .filter(|(epoch, _)| *epoch == 5)
+            .map(|(_, sample)| sample.seq)
+            .collect();
+        assert_eq!(current, vec![1, 2, 3]);
     }
 
     #[test]
