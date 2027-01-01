@@ -144,9 +144,13 @@ try {
     if (!$ScenesOnly) {
         $deps = cargo tree --locked -p serialidea-app --edges normal --prefix none
         Assert-NativeResult "native dependency tree"
-        $webDeps = $deps -match '^(tauri|tauri-runtime(-wry)?|wry|webview2-com(-sys)?|cef|rune-tooling) v'
-        if ($webDeps) { throw "Unexpected native release dependencies $webDeps" }
+        $unexpected = $deps -match '^(tauri|tauri-runtime(-wry)?|wry|webview2-com(-sys)?|cef|rune-(tooling|devtools|preview)) v'
+        if ($unexpected) { throw "Unexpected native release dependencies $unexpected" }
         $deps | Set-Content -LiteralPath (Join-Path $artifactDir "native-deps.txt") -Encoding UTF8
+        $tools = cargo tree --locked -p serialidea-app --features devtools --edges normal --prefix none
+        Assert-NativeResult "development dependency tree"
+        if (!($tools -match '^rune-devtools v')) { throw "Missing Rune devtools in the development build" }
+        $tools | Set-Content -LiteralPath (Join-Path $artifactDir "devtools-deps.txt") -Encoding UTF8
         cargo fmt --all -- --check
         Assert-NativeResult "rustfmt"
         cargo clippy --locked -p serialidea-core -p serialidea-ui -p serialidea-app --features devtools --all-targets -- -D warnings
