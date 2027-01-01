@@ -167,7 +167,9 @@ const COLORS: [&str; 5] = ["红色", "橙色", "绿色", "蓝色", "紫色"];
 
 fn highlight_editor(m: &mut Model, index: Option<usize>) {
     let e = if let Some(i) = index {
-        let Some(r) = m.highlights.get(i) else { return };
+        let Some(r) = m.tab().highlights.rules.get(i) else {
+            return;
+        };
         let mut e = Editor::new(index, &[&r.pattern]);
         e.mode = Editor::COLORS
             .iter()
@@ -193,14 +195,18 @@ pub fn highlights(m: &Model) -> El {
             Action::SaveHighlight,
         );
     }
+    let highlights = &m.tab().highlights;
     let mut body = scroll_panel()
         .gap(6.)
         .child(
             line()
                 .gap(2.)
                 .child(
-                    check("toggle-highlights", "启用高亮", m.highlighting)
-                        .on_press(|s: &mut Workbench| s.model.highlighting = !s.model.highlighting),
+                    check("toggle-highlights", "启用高亮", highlights.enabled)
+                        .help("仅更改当前标签页，新标签页沿用最近的设置")
+                        .on_press(|s: &mut Workbench| {
+                            s.model.set_highlighting(!s.model.tab().highlights.enabled)
+                        }),
                 )
                 .child(spacer())
                 .child(
@@ -220,8 +226,8 @@ pub fn highlights(m: &Model) -> El {
             "表达式、关键词或颜色",
         ));
     let search = query(m);
-    let indices: Vec<_> = m
-        .highlights
+    let indices: Vec<_> = highlights
+        .rules
         .iter()
         .enumerate()
         .filter_map(|(i, r)| {
@@ -252,7 +258,7 @@ pub fn highlights(m: &Model) -> El {
         ));
     }
     for (pos, &i) in indices.iter().enumerate() {
-        let r = &m.highlights[i];
+        let r = &highlights.rules[i];
         let color = HighlightColor::parse(&r.color)
             .map(highlight)
             .unwrap_or(MUTED);

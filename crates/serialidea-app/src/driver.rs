@@ -4,13 +4,12 @@ use crate::{
 };
 use rune::{TextEdit, Tx, Waker};
 use serialidea_core::{
-    highlight,
     plotter::PlotProtocol,
     session::SessionManager,
     settings::{self, Settings, WorkbenchLayout},
     simulator::Simulator,
 };
-use serialidea_ui::{Action, Controller, Model, Status, Tab, Workbench};
+use serialidea_ui::{Action, Controller, Highlights, Model, Status, Tab, Workbench};
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,15 +73,16 @@ pub fn workbench(isolated: bool) -> Workbench {
         layout.composer_height = 150;
         layout.plotter_height = 225;
     }
-    let mut tab = Tab::new("s1".into(), cfg);
-    if tab.cfg.port == "SIM:WAVE" {
-        tab.trace.protocol = PlotProtocol::Text;
-    }
     let prefs = if isolated {
         settings::NativePreferences::default()
     } else {
         settings::NativePreferences::load()
     };
+    let highlight_defaults = Highlights::new(highlights, prefs.highlighting);
+    let mut tab = Tab::with_highlights("s1".into(), cfg, highlight_defaults.clone());
+    if tab.cfg.port == "SIM:WAVE" {
+        tab.trace.protocol = PlotProtocol::Text;
+    }
     let mut model = Model {
         replay_name: None,
         replay_loading: false,
@@ -98,10 +98,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         commands,
         rules,
         sequences,
-        compiled: highlight::compile_highlight_rules(&highlights),
-        highlights,
-        highlighting: prefs.highlighting,
-        highlight_revision: 0,
+        highlight_defaults,
         note: String::new(),
         palette: None,
         picker: None,
@@ -231,7 +228,7 @@ impl Driver {
             .min_by_key(|p| p.name.starts_with("SIM:"))
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        let mut tab = Tab::new(id, self.remember.clone());
+        let mut tab = Tab::with_highlights(id, self.remember.clone(), m.highlight_defaults.clone());
         Self::choose(&mut tab, port);
         m.tabs.push(tab);
         self.switch(m, m.tabs.len() - 1);

@@ -3,6 +3,8 @@
 use super::*;
 #[path = "automation_tests.rs"]
 mod automation_tests;
+#[path = "highlight_tabs.rs"]
+mod highlight_tabs;
 #[path = "inspector.rs"]
 mod inspector;
 #[path = "integration_edges.rs"]
@@ -878,14 +880,14 @@ fn simulation_never_overwrites_existing_hardware_preferences() {
     assert_eq!(normal.model.tab().baud.text, "57600");
     normal.model.layout.left_width = 344;
     normal.model.shell.light = true;
-    normal.model.highlighting = false;
+    normal.model.set_highlighting(false);
     normal.model.advanced = true;
     normal.dispatch(Action::Save);
     assert!(normal.model.note.is_empty(), "{}", normal.model.note);
     assert_eq!(settings::load_layout().left_width, 344);
     let restored = driver::workbench(false);
     assert!(restored.model.shell.light && restored.model.advanced);
-    assert!(!restored.model.highlighting);
+    assert!(!restored.model.tab().highlights.enabled);
     assert_eq!(restored.model.tab().cfg, expected);
 
     // Dragging must persist the final geometry. No hardware, live port
@@ -898,7 +900,7 @@ fn simulation_never_overwrites_existing_hardware_preferences() {
     drop(store);
     assert_eq!(settings::load_layout().left_width, 390);
     let sandbox = driver::workbench(true);
-    assert!(!sandbox.model.shell.light && sandbox.model.highlighting);
+    assert!(!sandbox.model.shell.light && sandbox.model.tab().highlights.enabled);
     assert_eq!(sandbox.model.layout.left_width, 262);
     normal.model.shell.light = false;
     normal.dispatch(Action::Save);

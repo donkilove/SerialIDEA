@@ -108,7 +108,7 @@ impl Snapshot {
     fn prefs(m: &Model) -> NativePreferences {
         NativePreferences {
             light: m.shell.light,
-            highlighting: m.highlighting,
+            highlighting: m.highlight_defaults.enabled,
             advanced: m.advanced,
         }
     }

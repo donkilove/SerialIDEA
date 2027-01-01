@@ -30,9 +30,10 @@ fn marked(m: &Model, mut body: String, color: u32, packet: Option<u64>, full: bo
     } else {
         body.floor_char_boundary(512)
     };
-    if data && m.highlighting && !m.compiled.is_empty() {
+    let highlights = &m.tab().highlights;
+    if data && highlights.enabled && !highlights.compiled.is_empty() {
         let mut offset = 0;
-        for part in highlight::split_highlighted_text(&body, &m.compiled).segments {
+        for part in highlight::split_highlighted_text(&body, &highlights.compiled).segments {
             if offset >= limit {
                 break;
             }
@@ -128,8 +129,8 @@ pub(super) fn packet_row(s: &Workbench, index: usize, narrow: bool) -> El {
         bookmarked,
         t.cfg.show_time,
         t.cfg.view_mode,
-        m.highlighting,
-        m.highlight_revision,
+        t.highlights.enabled,
+        t.highlights.revision,
         m.shell.light,
         narrow,
         t.raw.as_ref().map(|raw| raw.prefix_hit(pkt.id)),
@@ -258,8 +259,8 @@ pub(super) fn reader(m: &Model, pkt: &Packet, width: f32) -> El {
         (
             t.stream_id,
             id,
-            m.highlighting,
-            m.highlight_revision,
+            t.highlights.enabled,
+            t.highlights.revision,
             m.shell.light,
             t.raw.as_ref().map(|raw| raw.prefix_hit(id)),
         ),

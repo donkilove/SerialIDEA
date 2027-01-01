@@ -144,10 +144,10 @@ fn small_panel_rule_defaults_modes_and_highlight_reset() {
     click(&mut rt, "add-highlight");
     text(&mut rt, "field-0", "ALARM");
     click(&mut rt, "submit-edit");
-    assert_eq!(rt.state.model.highlights[3].color, "blue");
+    assert_eq!(rt.state.model.tab().highlights.rules[3].color, "blue");
     click(&mut rt, "reset-highlights");
-    assert!(rt.state.model.highlighting);
-    assert_eq!(rt.state.model.compiled.len(), 3);
+    assert!(rt.state.model.tab().highlights.enabled);
+    assert_eq!(rt.state.model.tab().highlights.compiled.len(), 3);
 }
 
 #[test]

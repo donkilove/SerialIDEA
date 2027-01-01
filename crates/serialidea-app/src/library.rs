@@ -160,7 +160,7 @@ fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<()
 }
 
 fn highlights(m: &mut Model, action: Action) -> Result<(), String> {
-    let mut rules = m.highlights.clone();
+    let mut rules = m.tab().highlights.rules.to_vec();
     match action {
         Action::ToggleHighlight(i) => {
             let r = rules.get_mut(i).ok_or(STALE)?;
@@ -192,12 +192,10 @@ fn highlights(m: &mut Model, action: Action) -> Result<(), String> {
         settings::save_highlights(&rules).map_err(|e| format!("保存高亮规则失败：{e}"))?;
     }
     if matches!(action, Action::ResetHighlights) {
-        m.highlighting = true;
+        m.set_highlighting(true);
         m.editor = None;
     }
-    m.compiled = highlight::compile_highlight_rules(&rules);
-    m.highlight_revision = m.highlight_revision.wrapping_add(1);
-    m.highlights = rules;
+    m.set_highlight_rules(rules);
     Ok(())
 }
 

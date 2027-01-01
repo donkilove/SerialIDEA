@@ -1,12 +1,12 @@
 pub use crate::{composer::state::FileTask, plotter::state::Trace, terminal::state::Tab};
 use rune::{TextEdit, Tx, Waker};
 use serialidea_core::{
-    highlight::CompiledHighlightRule,
+    highlight::{CompiledHighlightRule, compile_highlight_rules},
     link::PortInfo,
     plotter::PlotProtocol,
     settings::{AutoReplyRule, CommandPreset, CommandSequence, HighlightRule, WorkbenchLayout},
 };
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
@@ -175,6 +175,26 @@ pub struct Inspection {
     pub pages: [usize; 4],
 }
 
+// Tabs share immutable snapshots until an edit replaces the active tab's pair.
+#[derive(Clone)]
+pub struct Highlights {
+    pub rules: Arc<[HighlightRule]>,
+    pub compiled: Arc<[CompiledHighlightRule]>,
+    pub enabled: bool,
+    pub revision: u64,
+}
+
+impl Highlights {
+    pub fn new(rules: Vec<HighlightRule>, enabled: bool) -> Self {
+        Self {
+            compiled: compile_highlight_rules(&rules).into(),
+            rules: rules.into(),
+            enabled,
+            revision: 0,
+        }
+    }
+}
+
 pub struct Model {
     pub replay_name: Option<String>,
     pub replay_loading: bool,
@@ -192,10 +212,7 @@ pub struct Model {
     pub commands: Vec<CommandPreset>,
     pub rules: Vec<AutoReplyRule>,
     pub sequences: Vec<CommandSequence>,
-    pub highlights: Vec<HighlightRule>,
-    pub compiled: Vec<CompiledHighlightRule>,
-    pub highlighting: bool,
-    pub highlight_revision: u64,
+    pub highlight_defaults: Highlights,
     pub note: String,
     pub palette: Option<TextEdit>,
     pub picker: Option<&'static str>,
@@ -209,6 +226,21 @@ impl Model {
     }
     pub fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.active]
+    }
+    // Rules and the master switch are saved separately. Editing one on a
+    // previously opened tab must not restore that tab's older value of the other.
+    pub fn set_highlighting(&mut self, enabled: bool) {
+        self.tab_mut().highlights.enabled = enabled;
+        self.highlight_defaults.enabled = enabled;
+    }
+    pub fn set_highlight_rules(&mut self, rules: Vec<HighlightRule>) {
+        self.highlight_defaults = Highlights::new(rules, self.highlight_defaults.enabled);
+        let current = &mut self.tabs[self.active].highlights;
+        *current = Highlights {
+            enabled: current.enabled,
+            revision: current.revision.wrapping_add(1),
+            ..self.highlight_defaults.clone()
+        };
     }
     pub fn sync_filter(&mut self) -> bool {
         self.tab_mut().sync_filter(false)

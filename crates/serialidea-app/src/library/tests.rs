@@ -60,7 +60,7 @@ fn invalid_input_keeps_edits_and_does_not_mutate_any_live_rule() {
         assert_eq!(w.model.editor.as_ref().unwrap().error, w.model.note);
         assert_eq!(w.model.commands[0].payload, "AT");
         assert_eq!(w.model.rules[0].delay_ms, 10);
-        assert_eq!(w.model.highlight_revision, 0);
+        assert_eq!(w.model.tab().highlights.revision, 0);
         assert_eq!(w.model.sequences[0].loops, 3);
         assert_eq!(w.model.sequences[0].steps.len(), 2);
     }
@@ -70,8 +70,10 @@ fn invalid_input_keeps_edits_and_does_not_mutate_any_live_rule() {
 fn re_enabling_invalid_legacy_entries_requires_repair() {
     let mut w = driver::workbench(true);
     w.model.rules[1].match_pattern = "1".into();
-    w.model.highlights[0].enabled = false;
-    w.model.highlights[0].pattern = "(".into();
+    let mut legacy = settings::default_highlights();
+    legacy[0].enabled = false;
+    legacy[0].pattern = "(".into();
+    w.model.tab_mut().highlights = serialidea_ui::Highlights::new(legacy, true);
     w.model.sequences[0].steps[1].enabled = false;
     w.model.sequences[0].steps[1].expect_pattern = "00 0".into();
     for a in [
@@ -83,9 +85,9 @@ fn re_enabling_invalid_legacy_entries_requires_repair() {
         assert!(!w.model.note.is_empty());
     }
     assert!(!w.model.rules[1].enabled);
-    assert!(!w.model.highlights[0].enabled);
+    assert!(!w.model.tab().highlights.rules[0].enabled);
     assert!(!w.model.sequences[0].steps[1].enabled);
-    assert_eq!(w.model.highlight_revision, 0);
+    assert_eq!(w.model.tab().highlights.revision, 0);
 }
 
 #[test]
@@ -119,7 +121,7 @@ fn command_group_and_rule_edits_preserve_identity_counts_and_disabled_state() {
     assert_eq!(w.model.tab().hits[&id], 5);
     w.dispatch(Action::DeleteRule(1));
     assert!(w.model.tab().hits.is_empty());
-    let id = w.model.highlights[0].id.clone();
+    let id = w.model.tab().highlights.rules[0].id.clone();
     w.dispatch(Action::ToggleHighlight(0));
     w.dispatch(Action::MoveHighlight(0, 1));
     submit(
@@ -127,17 +129,17 @@ fn command_group_and_rule_edits_preserve_identity_counts_and_disabled_state() {
         Editor::new(Some(1), &["FAIL"]),
         Action::SaveHighlight,
     );
-    assert_eq!(w.model.highlights[1].id, id);
-    assert!(!w.model.highlights[1].enabled);
-    assert_eq!(w.model.compiled.len(), 2);
+    assert_eq!(w.model.tab().highlights.rules[1].id, id);
+    assert!(!w.model.tab().highlights.rules[1].enabled);
+    assert_eq!(w.model.tab().highlights.compiled.len(), 2);
     w.dispatch(Action::ToggleHighlight(1));
-    assert_eq!(w.model.compiled[1].id, id);
+    assert_eq!(w.model.tab().highlights.compiled[1].id, id);
     w.dispatch(Action::DeleteHighlight(1));
-    w.model.highlighting = false;
+    w.model.set_highlighting(false);
     w.dispatch(Action::ResetHighlights);
-    assert!(w.model.highlighting);
-    assert_eq!(w.model.compiled.len(), 3);
-    assert_eq!(w.model.compiled[0].id, "hl-error");
+    assert!(w.model.tab().highlights.enabled);
+    assert_eq!(w.model.tab().highlights.compiled.len(), 3);
+    assert_eq!(w.model.tab().highlights.compiled[0].id, "hl-error");
 }
 
 #[test]
@@ -195,11 +197,12 @@ fn library_files_round_trip_and_failed_writes_keep_the_old_model() {
     w.model.isolated = false;
     let blocked = root.join("SerialIDEA");
     fs::write(&blocked, b"blocked").unwrap();
-    w.model.highlighting = false;
+    w.model.set_highlighting(false);
     w.dispatch(Action::ResetHighlights);
     assert!(!w.model.note.is_empty());
-    assert!(!w.model.highlighting);
-    assert_eq!(w.model.highlight_revision, 0);
+    assert!(!w.model.tab().highlights.enabled);
+    assert!(!w.model.highlight_defaults.enabled);
+    assert_eq!(w.model.tab().highlights.revision, 0);
     let mut rule = Editor::new(None, &["", "PING", "PONG", "50"]);
     rule.wire = Some(('T', 'N', 0));
     rule.option = true;

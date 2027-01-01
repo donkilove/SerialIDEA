@@ -3,8 +3,7 @@ use crate::{Controller, Tab};
 use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime, Waker};
 use serialidea_core::{
     codec::{LIMIT, Packet},
-    highlight,
-    settings::{self, Settings},
+    settings::Settings,
 };
 
 fn tab() -> Tab {
@@ -391,7 +390,7 @@ impl Controller for Offline {
 }
 
 fn runtime(t: Tab, size: (f32, f32)) -> Runtime<Workbench> {
-    let highlights = settings::default_highlights();
+    let highlight_defaults = t.highlights.clone();
     let model = Model {
         replay_name: None,
         replay_loading: false,
@@ -407,10 +406,7 @@ fn runtime(t: Tab, size: (f32, f32)) -> Runtime<Workbench> {
         commands: vec![],
         rules: vec![],
         sequences: vec![],
-        compiled: highlight::compile_highlight_rules(&highlights),
-        highlights,
-        highlighting: true,
-        highlight_revision: 0,
+        highlight_defaults,
         note: String::new(),
         palette: None,
         picker: None,

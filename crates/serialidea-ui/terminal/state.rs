@@ -1,6 +1,6 @@
 use super::filter::Filter;
 use super::raw::{Boundaries, RawText};
-use crate::{Counters, Status, Trace};
+use crate::{Counters, Highlights, Status, Trace};
 use rune::TextEdit;
 use serialidea_core::{
     automation::SequenceRunState,
@@ -8,7 +8,7 @@ use serialidea_core::{
     highlight::{ByteInspection, format_bytes_text, inspect_bytes},
     link::{Config, LineStates},
     rx_stream::TextEncoding,
-    settings::Settings,
+    settings::{Settings, default_highlights},
 };
 use std::{
     cell::RefCell,
@@ -141,6 +141,7 @@ pub struct Tab {
     pub frozen: Option<Rows>,
     pub selected: Option<Arc<Packet>>,
     inspected: RefCell<Option<Arc<InspectedFrame>>>,
+    pub highlights: Highlights,
     pub search: TextEdit,
     pub search_open: bool,
     pub direction: Option<bool>,
@@ -178,7 +179,10 @@ pub struct Tab {
     pub error: String,
 }
 impl Tab {
-    pub fn new(id: String, mut cfg: Settings) -> Self {
+    pub fn new(id: String, cfg: Settings) -> Self {
+        Self::with_highlights(id, cfg, Highlights::new(default_highlights(), true))
+    }
+    pub fn with_highlights(id: String, mut cfg: Settings, highlights: Highlights) -> Self {
         let mut before_gbk = None;
         sync_gbk_defaults(&mut cfg, &mut before_gbk);
         let field = |value: &str| TextEdit::new(value);
@@ -207,6 +211,7 @@ impl Tab {
             frozen: None,
             selected: None,
             inspected: RefCell::default(),
+            highlights,
             search: field(""),
             search_open: false,
             direction: None,

@@ -291,7 +291,10 @@ fn legacy_json() -> Value {
 
 fn assert_libraries(w: &Workbench, expected: &Value) {
     assert_eq!(json!(w.model.commands), expected["commands.json"]);
-    assert_eq!(json!(w.model.highlights), expected["highlights.json"]);
+    assert_eq!(
+        json!(w.model.tab().highlights.rules.as_ref()),
+        expected["highlights.json"]
+    );
     assert_eq!(json!(w.model.rules), expected["autoreply.json"]);
     assert_eq!(json!(w.model.sequences), expected["sequences.json"]);
 }
@@ -366,7 +369,7 @@ fn migrate(current: &Path) {
     assert!(w.model.tab().virtual_port());
     w.model.tab_mut().baud.replace_text("921600");
     w.model.shell.light = true;
-    w.model.highlighting = false;
+    w.model.set_highlighting(false);
     w.model.advanced = true;
     w.model.layout = saved_layout();
     w.model.layout.left_panel = Some("highlights".into());
@@ -434,7 +437,7 @@ fn restored() -> Workbench {
     assert_eq!(t.footer.text, "0D 0A");
     assert!(!t.auto_send && !t.auto_reply && !t.running && t.input.text.is_empty());
     assert_eq!(w.model.layout, saved_layout());
-    assert!(w.model.shell.light && !w.model.highlighting && w.model.advanced);
+    assert!(w.model.shell.light && !w.model.tab().highlights.enabled && w.model.advanced);
     let mut files = legacy_json();
     files["commands.json"][0]["payload"] = json!("AT+GMR");
     files["highlights.json"][0]["enabled"] = json!(false);
@@ -460,7 +463,7 @@ fn simulate() {
             ..Settings::default()
         }
     );
-    assert!(!m.shell.light && m.highlighting && !m.advanced);
+    assert!(!m.shell.light && m.tab().highlights.enabled && !m.advanced);
     assert_eq!(m.layout.window_x, None);
     assert_eq!(m.layout.window_width, None);
     assert!(!m.layout.window_maximized);
