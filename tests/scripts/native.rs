@@ -790,6 +790,66 @@ fn simulation_never_overwrites_existing_hardware_preferences() {
         std::path::PathBuf::from(std::env::var_os(key).unwrap()).join("SerialIDEA/rune.json");
     fs::write(native, "{broken").unwrap();
     assert!(driver::workbench(false).model.shell.light);
+
+    // Every "COM" name below is a form value in the isolated child. No
+    // monitor or device is opened. Save while a simulator has focus.
+    normal.model.tab_mut().baud.replace_text(" 230400 ");
+    normal.model.tab_mut().header.replace_text("aa55");
+    normal.model.tab_mut().interval.replace_text("invalid");
+    normal.model.tab_mut().cfg.show_time = false;
+    normal.dispatch(Action::New);
+    assert!(normal.model.tab().virtual_port());
+    normal.model.tab_mut().baud.replace_text("921600");
+    normal.dispatch(Action::Save);
+    expected.baud = "230400".into();
+    expected.frame_header = "AA 55".into();
+    expected.show_time = false;
+    assert_eq!(Settings::load(), expected);
+    normal.dispatch(Action::Switch(0));
+    normal.model.tab_mut().interval.replace_text("120");
+    normal.model.tab_mut().timeout.replace_text("5001");
+    normal.model.tab_mut().baud.replace_text("0");
+    normal.model.tab_mut().header.replace_text("a");
+    normal.model.tab_mut().footer.replace_text("ee");
+    normal.dispatch(Action::Save);
+    for key in ["分帧超时", "波特率", "帧头"] {
+        assert!(normal.model.note.contains(key), "{}", normal.model.note);
+    }
+    expected.interval_ms = 120;
+    expected.frame_footer = "EE".into();
+    assert_eq!(Settings::load(), expected);
+    normal.model.tab_mut().input.replace_text("AT+VERSION");
+    normal.model.tab_mut().baud.replace_text("38400");
+    normal.dispatch(Action::StoreSlot(2));
+    expected.presets[2] = "AT+VERSION".into();
+    expected.baud = "38400".into();
+    assert_eq!(Settings::load(), expected);
+    normal.model.tab_mut().timeout.replace_text("77");
+    normal.dispatch(Action::Close(0));
+    assert!(normal.model.tab().virtual_port());
+    drop(normal);
+    expected.frame_timeout_ms = 77;
+    assert_eq!(Settings::load(), expected);
+}
+
+#[test]
+fn closing_middle_tab_selects_left_neighbor_without_reusing_its_draft() {
+    let mut bench = driver::workbench(true);
+    bench.model.tab_mut().input.replace_text("first");
+    bench.dispatch(Action::New);
+    bench.model.tab_mut().input.replace_text("middle");
+    bench.dispatch(Action::New);
+    bench.model.tab_mut().input.replace_text("last");
+    bench.dispatch(Action::Switch(1));
+    bench.dispatch(Action::Close(1));
+    assert_eq!(bench.model.active, 0);
+    assert_eq!(bench.model.tab().input.text, "first");
+    bench.dispatch(Action::Switch(1));
+    bench.dispatch(Action::Close(0));
+    assert_eq!(bench.model.tab().input.text, "last");
+    bench.dispatch(Action::Close(0));
+    assert_eq!(bench.model.tabs.len(), 1);
+    assert!(bench.model.tab().input.text.is_empty());
 }
 
 #[test]

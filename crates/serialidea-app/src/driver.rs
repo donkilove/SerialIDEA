@@ -28,6 +28,7 @@ pub struct Driver {
     next_generation: u64,
     connected: Vec<String>,
     remember: Settings,
+    draft: Option<preferences::DeviceDraft>,
     preferences: Option<preferences::Store>,
     replay: Option<replay::Job>,
     image: crate::image_export::ImageExport,
@@ -116,6 +117,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         next_generation: 1,
         connected: Vec::new(),
         remember,
+        draft: preferences::DeviceDraft::read(model.tab()),
         preferences: None,
         replay: None,
         image: Default::default(),
@@ -146,6 +148,7 @@ impl Driver {
             m.tab_mut().search.cancel_composition();
         }
         m.active = index;
+        self.draft = preferences::DeviceDraft::read(m.tab());
         m.reveal_tab = true;
         m.picker = None;
         m.tab_mut().scroll_pending = true;
@@ -361,30 +364,37 @@ impl Driver {
             .ok_or_else(|| "配置写入不可用".into())
     }
 
-    fn save(&mut self, m: &mut Model) -> Result<(), String> {
-        if !m.isolated {
-            self.store(m)?.flush(m)?;
+    fn observe_device(&mut self, m: &Model, explicit: bool) -> Result<(), String> {
+        if m.isolated {
+            return Ok(());
         }
         let t = m.tab();
-        // Never replace a user's hardware port or its line settings with the demo device.
-        let mut cfg = if t.virtual_port() || t.cfg.port.is_empty() {
-            self.remember.clone()
-        } else {
-            t.cfg.clone()
+        let unchanged = self.draft.as_ref().is_some_and(|last| last.matches(t));
+        if !explicit && unchanged {
+            return Ok(());
+        }
+        let Some(draft) = preferences::DeviceDraft::read(t) else {
+            self.draft = None;
+            return Ok(());
         };
-        if !t.virtual_port() && !t.cfg.port.is_empty() {
-            cfg.baud = t.baud.text.to_string();
-            cfg.frame_timeout_ms = t.timeout_ms()?;
-            cfg.frame_header = t.header.text.to_string();
-            cfg.frame_footer = t.footer.text.to_string();
-            cfg.interval_ms = settings::parse_interval(t.interval.text.trim())
-                .ok_or("间隔应为 1 到 3600000 ms")?;
+        let (next, invalid) = draft.settings(&self.remember);
+        if !unchanged && self.remember != next {
+            self.store(m)?.device(&next)?;
+            self.remember = next;
         }
-        cfg.presets = t.cfg.presets.clone();
-        if !m.isolated && self.remember != cfg {
-            cfg.save().map_err(|e| e.to_string())?;
+        self.draft = Some(draft);
+        if explicit && !invalid.is_empty() {
+            return Err(format!("{}输入无效，已保留上次有效值", invalid.join("、")));
         }
-        self.remember = cfg;
+        Ok(())
+    }
+
+    fn save(&mut self, m: &mut Model) -> Result<(), String> {
+        if !m.isolated {
+            let result = self.observe_device(m, true);
+            self.store(m)?.flush(m)?;
+            result?;
+        }
         Ok(())
     }
 }
@@ -408,6 +418,10 @@ impl Controller for Driver {
     }
 
     fn poll(&mut self, m: &mut Model, tx: &mut Tx) -> bool {
+        if let Err(message) = self.observe_device(m, false) {
+            m.note = message;
+            return true;
+        }
         if let Some(store) = &mut self.preferences
             && let Err(message) = store.observe(m)
         {
@@ -438,6 +452,15 @@ impl Controller for Driver {
     fn handle(&mut self, m: &mut Model, action: Action) -> Result<(), String> {
         use Action::*;
         let plot = m.layout.plotter_open;
+        // Rune may route several inputs before the next poll. Remember the
+        // outgoing form while its tab and device still exist.
+        if matches!(
+            action,
+            New | Switch(_) | Close(_) | Choose(_) | StoreSlot(_)
+        ) && let Err(e) = self.observe_device(m, false)
+        {
+            m.note = e;
+        }
         match action {
             New => self.create_tab(m),
             Switch(i) => self.switch(m, i),
@@ -453,7 +476,7 @@ impl Controller for Driver {
                 if m.tabs.is_empty() {
                     self.create_tab(m);
                 } else {
-                    let index = if i < m.active {
+                    let index = if i <= m.active && m.active > 0 {
                         m.active - 1
                     } else {
                         m.active.min(m.tabs.len() - 1)
@@ -491,6 +514,7 @@ impl Controller for Driver {
                     }
                 }
                 Self::choose(m.tab_mut(), port);
+                self.observe_device(m, false)?;
                 m.picker = None;
             }
             LoadReplay(id, path, auto_connect) => {
@@ -642,12 +666,16 @@ impl Controller for Driver {
                 let mut next = self.remember.clone();
                 *next.presets.get_mut(index).ok_or("快捷槽编号无效")? = payload;
                 if !m.isolated {
+                    // Drain pending device changes before writing the shared
+                    // INI. A delayed worker must never restore an old slot.
+                    self.store(m)?.flush(m)?;
                     next.save().map_err(|e| format!("保存快捷槽失败 {e}"))?;
                 }
                 self.remember = next;
                 for tab in &mut m.tabs {
                     tab.cfg.presets.clone_from(&self.remember.presets);
                 }
+                self.draft = preferences::DeviceDraft::read(m.tab());
                 m.note = format!("已保存到快捷槽 {}", index + 1);
             }
             Slot(index, direct) => {
