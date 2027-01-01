@@ -113,7 +113,8 @@ fn port_options(ports: &[PortInfo], selected: &str) -> El {
                 .w_full()
                 .h(ROW_HEIGHT)
                 .help(format!("{name}  {}", p.description))
-                .child(code(&name, TEXT).min_w(0.).shrink())
+                // Truncate a long description before shortening the port identifier.
+                .child(code(&name, TEXT).max_w(104.).shrink_by(0.))
                 .child(spacer())
                 .child(small(&p.description, MUTED).min_w(0.).shrink())
                 .on_press(move |s: &mut Workbench| s.dispatch(Action::Choose(name.clone()))),
