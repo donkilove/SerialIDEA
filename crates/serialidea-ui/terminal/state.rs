@@ -1,3 +1,5 @@
+use super::filter::Filter;
+use super::raw::{Boundaries, RawText};
 use crate::{Counters, Status, Trace};
 use rune::TextEdit;
 use serialidea_core::{
@@ -8,7 +10,10 @@ use serialidea_core::{
     rx_stream::TextEncoding,
     settings::Settings,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::Arc,
+};
 
 // A filtered or frozen list has its own sequence of visible rows. Its eviction
 // count can differ from both the raw packet count and the backend's statistics.
@@ -16,6 +21,71 @@ fn new_stream_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn encoding(cfg: &Settings) -> TextEncoding {
+    if cfg.text_encoding == "gb18030" {
+        TextEncoding::Gb18030
+    } else {
+        TextEncoding::Utf8
+    }
+}
+
+fn raw_encoding(cfg: &Settings) -> Option<TextEncoding> {
+    (cfg.frame_mode == 'R' && cfg.view_mode == 'T').then(|| encoding(cfg))
+}
+
+// Driver::choose writes the new port before Workbench::dispatch syncs the
+// active tab. Apply this simulator's defaults only on entry, so a later
+// explicit choice of raw framing, encoding or display mode stays in effect.
+fn sync_gbk_defaults(cfg: &mut Settings, saved: &mut Option<String>) {
+    if cfg.port == "SIM:GBK" {
+        if saved.is_none() {
+            *saved = Some(std::mem::replace(&mut cfg.text_encoding, "gb18030".into()));
+            cfg.frame_mode = 'N';
+            cfg.view_mode = 'T';
+        }
+    } else if let Some(previous) = saved.take()
+        && cfg.text_encoding == "gb18030"
+    {
+        cfg.text_encoding = previous;
+    }
+}
+
+// Keep packet IDs rather than virtual row indices. The deque can roll over
+// between two events of a single drag, even with an active filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Selection {
+    pub anchor: u64,
+    pub head: u64,
+}
+
+impl Selection {
+    pub fn single(id: u64) -> Self {
+        Self {
+            anchor: id,
+            head: id,
+        }
+    }
+
+    pub fn contains(self, id: u64) -> bool {
+        (self.anchor.min(self.head)..=self.anchor.max(self.head)).contains(&id)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Interaction {
+    pub selection: Option<Selection>,
+    pub drag: Option<DragStart>,
+    pub bookmarks: BTreeSet<u64>,
+    pub expanded: Option<u64>,
+    pub paused: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DragStart {
+    pub id: u64,
+    pub previous: Option<Selection>,
 }
 
 pub struct Tab {
@@ -36,7 +106,12 @@ pub struct Tab {
     pub search_open: bool,
     pub direction: Option<bool>,
     pub scroll_pending: bool,
-    filter: (String, Option<bool>, char, TextEncoding),
+    pub(super) regex: bool,
+    pub(super) filter: Filter,
+    pub(super) raw: Option<RawText>,
+    boundaries: Boundaries,
+    before_gbk: Option<String>,
+    pub(super) interaction: Interaction,
     filtered: Rows,
     pub(crate) stream_id: u64,
     pub(crate) evicted_rows: u64,
@@ -60,10 +135,16 @@ pub struct Tab {
     pub error: String,
 }
 impl Tab {
-    pub fn new(id: String, cfg: Settings) -> Self {
+    pub fn new(id: String, mut cfg: Settings) -> Self {
+        let mut before_gbk = None;
+        sync_gbk_defaults(&mut cfg, &mut before_gbk);
         let field = |value: &str| TextEdit::new(value);
+        let filter = Filter::new("", false, None, cfg.view_mode, encoding(&cfg));
         Self {
             id,
+            raw: raw_encoding(&cfg).map(RawText::new),
+            boundaries: Boundaries::default(),
+            before_gbk,
             baud: field(&cfg.baud),
             interval: field(&cfg.interval_ms.to_string()),
             timeout: field(&cfg.frame_timeout_ms.to_string()),
@@ -85,7 +166,9 @@ impl Tab {
             search_open: false,
             direction: None,
             scroll_pending: false,
-            filter: (String::new(), None, 'T', TextEncoding::Utf8),
+            regex: false,
+            filter,
+            interaction: Interaction::default(),
             filtered: Rows::new(),
             stream_id: new_stream_id(),
             evicted_rows: 0,
@@ -114,11 +197,7 @@ impl Tab {
         self.cfg.port.starts_with("SIM:")
     }
     pub fn encoding(&self) -> TextEncoding {
-        if self.cfg.text_encoding == "gb18030" {
-            TextEncoding::Gb18030
-        } else {
-            TextEncoding::Utf8
-        }
+        encoding(&self.cfg)
     }
     pub fn config(&self) -> Result<Config, String> {
         Ok(Config {
@@ -152,72 +231,172 @@ impl Tab {
         self.frozen.as_ref().unwrap_or(&self.packets)
     }
     pub fn visible(&self) -> &Rows {
-        if self.direction.is_none() && self.filter.0.is_empty() {
-            self.rows()
-        } else {
+        if self.filter.active() {
             &self.filtered
+        } else {
+            self.rows()
         }
     }
-    fn accepts(&self, packet: &Packet) -> bool {
-        self.direction.is_none_or(|dir| packet.tx == dir)
-            && (self.filter.0.is_empty()
-                || format_bytes_text(&packet.bytes, self.cfg.view_mode, self.encoding())
-                    .to_lowercase()
-                    .contains(&self.filter.0))
+    pub(super) fn following(&self) -> bool {
+        self.cfg.follow && !self.interaction.paused
+    }
+
+    pub(super) fn body(&self, p: &Packet) -> String {
+        if let Some(text) = self.raw.as_ref().and_then(|raw| raw.get(p.id)) {
+            return text.to_owned();
+        }
+        format_bytes_text(&p.bytes, self.cfg.view_mode, self.encoding())
     }
     pub fn sync_filter(&mut self, force: bool) -> bool {
-        let next = (
-            self.search.text.trim().to_lowercase(),
-            self.direction,
-            self.cfg.view_mode,
-            self.encoding(),
-        );
-        if !force && next == self.filter {
+        sync_gbk_defaults(&mut self.cfg, &mut self.before_gbk);
+        // Switching tabs requests a reveal. Respect a reader parked in history.
+        self.scroll_pending &= self.following();
+        let text = if self.regex {
+            self.search.text.as_ref()
+        } else {
+            self.search.text.trim()
+        };
+        let mode = self.cfg.view_mode;
+        let encoding = self.encoding();
+        let raw = raw_encoding(&self.cfg);
+        let reset_decoder = raw != self.raw.as_ref().map(|decoder| decoder.encoding);
+        let changed = !self
+            .filter
+            .unchanged(text, self.regex, self.direction, mode, encoding);
+        if !force && !changed && !reset_decoder {
             return false;
         }
-        self.filter = next;
+        if changed {
+            self.filter = Filter::new(text, self.regex, self.direction, mode, encoding);
+        }
+        if changed || reset_decoder {
+            // A broader filter must never silently add packets to a selection.
+            self.interaction.selection = None;
+        }
+        self.interaction.drag = None;
         self.stream_id = new_stream_id();
         self.evicted_rows = 0;
         self.filtered.clear();
-        if self.direction.is_some() || !self.filter.0.is_empty() {
-            self.filtered = self
-                .rows()
+        let rows = self.frozen.as_ref().unwrap_or(&self.packets);
+        if reset_decoder {
+            self.raw = raw.map(|encoding| {
+                let mut decoder = RawText::new(encoding);
+                for p in rows {
+                    decoder.append(p, self.boundaries.contains(p.id));
+                }
+                decoder
+            });
+        } else if let Some(decoder) = &mut self.raw {
+            decoder.reset_matches();
+        }
+        if self.filter.active() {
+            self.filtered = rows
                 .iter()
-                .filter(|p| self.accepts(p))
+                .filter(|p| self.filter.accepts(p, self.raw.as_mut()))
                 .cloned()
                 .collect();
         }
-        self.scroll_pending = true;
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|p| self.index_of(p.id).is_none())
+        {
+            self.selected = None;
+        }
+        if self
+            .interaction
+            .expanded
+            .is_some_and(|id| self.index_of(id).is_none())
+        {
+            self.interaction.expanded = None;
+        }
+        self.trim_selection();
+        self.scroll_pending = self.following() && self.frozen.is_none();
         true
     }
+    fn remove_visible(&mut self, id: u64, index: usize) {
+        if self.filter.active() {
+            self.filtered.remove(index);
+        }
+        if index == 0 {
+            self.evicted_rows += 1;
+        } else {
+            // A boundary-spanning match can expire after an unrelated TX
+            // match. Removing a middle row breaks append-only indexing.
+            self.stream_id = new_stream_id();
+            self.evicted_rows = 0;
+        }
+        if self.selected.as_ref().is_some_and(|p| p.id == id) {
+            self.selected = None;
+        }
+        if self.interaction.expanded == Some(id) {
+            self.interaction.expanded = None;
+        }
+        if self
+            .interaction
+            .selection
+            .is_some_and(|sel| sel.anchor == id || sel.head == id)
+        {
+            self.trim_selection();
+        }
+    }
+
     pub fn push(&mut self, packet: Packet) {
         if self.packets.len() == codec::LIMIT {
             let old = self.packets.pop_front().unwrap();
+            self.boundaries.evict(old.id);
             if self.frozen.is_none() {
-                if self.direction.is_none() && self.filter.0.is_empty() {
-                    self.evicted_rows += 1;
-                } else if self.filtered.front().is_some_and(|p| p.id == old.id) {
-                    self.filtered.pop_front();
-                    self.evicted_rows += 1;
+                self.interaction.bookmarks.remove(&old.id);
+                if !self.filter.active() || self.filtered.front().is_some_and(|p| p.id == old.id) {
+                    self.remove_visible(old.id, 0);
+                }
+                if let Some(raw) = &mut self.raw {
+                    for end in raw.evict(old.id) {
+                        if let Some(i) = self.index_of(end) {
+                            // A later overlapping occurrence may still match.
+                            if !self.filter.accepts(&self.filtered[i], self.raw.as_mut()) {
+                                self.remove_visible(end, i);
+                            }
+                        }
+                    }
                 }
             }
         }
+        let reset = self
+            .boundaries
+            .push(packet.id, self.generation, self.reconnect_count);
         let packet = Arc::new(packet);
-        if self.frozen.is_none() {
-            if (self.direction.is_some() || !self.filter.0.is_empty()) && self.accepts(&packet) {
-                self.filtered.push_back(packet.clone());
-            }
-            self.scroll_pending = true;
+        if self.frozen.is_none()
+            && let Some(raw) = &mut self.raw
+        {
+            raw.append(&packet, reset);
+        }
+        // Rune's sticky viewport follows appends and front evictions itself.
+        // A forced scroll here would override wheel input in the same poll.
+        if self.frozen.is_none()
+            && self.filter.active()
+            && self.filter.accepts(&packet, self.raw.as_mut())
+        {
+            self.filtered.push_back(packet.clone());
         }
         self.packets.push_back(packet);
     }
     pub fn freeze(&mut self) {
-        self.frozen = if self.frozen.is_some() {
-            None
+        if self.frozen.take().is_some() {
+            self.boundaries.freeze(false);
+            if let Some(raw) = &mut self.raw {
+                raw.resume(&self.packets, &self.boundaries);
+            }
+            self.interaction
+                .bookmarks
+                .retain(|id| self.packets.binary_search_by_key(id, |p| p.id).is_ok());
+            self.sync_filter(true);
         } else {
-            Some(self.packets.clone())
-        };
-        self.sync_filter(true);
+            // The displayed rows and already filtered subset are unchanged.
+            self.boundaries.freeze(true);
+            self.frozen = Some(self.packets.clone());
+            self.scroll_pending = self.following();
+        }
     }
     pub fn clear(&mut self, epoch: u64) {
         self.stream_id = new_stream_id();
@@ -227,21 +406,96 @@ impl Tab {
         self.filtered.clear();
         self.frozen = None;
         self.selected = None;
+        self.interaction = Interaction::default();
+        self.boundaries = Boundaries::default();
+        self.raw = raw_encoding(&self.cfg).map(RawText::new);
+        self.scroll_pending = false;
         self.counter = Counters::default();
     }
+
+    pub(super) fn index_of(&self, id: u64) -> Option<usize> {
+        self.visible().binary_search_by_key(&id, |p| p.id).ok()
+    }
+
+    pub(super) fn selection(&self) -> Option<Selection> {
+        self.interaction
+            .selection
+            .or_else(|| self.selected.as_ref().map(|p| Selection::single(p.id)))
+    }
+
+    fn trim_selection(&mut self) {
+        let Some(mut range) = self.interaction.selection else {
+            return;
+        };
+        let rows = self.visible();
+        let start = rows.partition_point(|p| p.id < range.anchor.min(range.head));
+        let end = rows.partition_point(|p| p.id <= range.anchor.max(range.head));
+        if start < end {
+            let lo = rows[start].id;
+            let hi = rows[end - 1].id;
+            range.anchor = range.anchor.clamp(lo, hi);
+            range.head = range.head.clamp(lo, hi);
+            self.interaction.selection = Some(range);
+        } else {
+            self.interaction.selection = None;
+        }
+    }
+
+    pub(super) fn cancel_drag(&mut self, previous: Option<Selection>) {
+        self.interaction.selection = previous;
+        self.trim_selection();
+    }
+
+    pub(super) fn selected_rows(&self) -> Rows {
+        let Some(range) = self.selection() else {
+            return Rows::new();
+        };
+        let rows = self.visible();
+        let start = rows.partition_point(|p| p.id < range.anchor.min(range.head));
+        let end = rows.partition_point(|p| p.id <= range.anchor.max(range.head));
+        rows.range(start..end).cloned().collect()
+    }
+
+    pub(super) fn select(&mut self, id: u64) {
+        if let Some(i) = self.index_of(id) {
+            self.selected = self.visible().get(i).cloned();
+            self.interaction.selection = Some(Selection::single(id));
+        }
+    }
+
+    pub(super) fn toggle_bookmark(&mut self, id: u64) {
+        if self.index_of(id).is_some() && !self.interaction.bookmarks.remove(&id) {
+            self.interaction.bookmarks.insert(id);
+        }
+    }
+
+    pub(super) fn neighbor(&self, previous: bool, bookmarks: bool) -> Option<u64> {
+        let rows = self.visible();
+        let current = self.selection().and_then(|sel| self.index_of(sel.head));
+        let n = rows.len();
+        (0..n)
+            .map(|step| {
+                let index = if previous {
+                    (current.unwrap_or(n) + n - 1 - step) % n
+                } else {
+                    (current.map_or(0, |i| i + 1) + step) % n
+                };
+                rows[index].id
+            })
+            .find(|id| !bookmarks || self.interaction.bookmarks.contains(id))
+    }
     pub fn copy_log(&self) -> String {
+        self.format_rows(self.visible())
+    }
+
+    pub(super) fn format_rows(&self, rows: &Rows) -> String {
         use std::fmt::Write;
         let mut out = String::new();
-        for p in self.visible() {
+        for p in rows {
             if self.cfg.show_time {
                 let _ = write!(out, "[{}] ", p.time);
             }
-            let _ = writeln!(
-                out,
-                "{}  {}",
-                p.direction(),
-                format_bytes_text(&p.bytes, self.cfg.view_mode, self.encoding())
-            );
+            let _ = writeln!(out, "{}  {}", p.direction(), self.body(p));
         }
         out
     }

@@ -1,20 +1,29 @@
+mod clipboard;
+mod filter;
+mod interaction;
+mod packet;
+mod raw;
 pub(crate) mod state;
+#[cfg(test)]
+mod tests;
 use crate::{
     Action, Model, Status, Workbench,
     components::{icons::*, *},
     theme::*,
 };
-use rune::{Cursor, El, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
+use interaction::{ROW_HEIGHT, navigate};
+use rune::{DragAutoScroll, El, ScrollSpec, TextEdit, Tx, col};
 use rune_kit::{Kit, ScrollBar};
-use serialidea_core::highlight::{self, format_bytes_text};
 
 pub fn search(s: &mut Workbench, tx: &mut Tx) {
     let t = s.model.tab_mut();
+    t.interaction.expanded = None;
     t.search_open = !t.search_open;
     if t.search_open {
         tx.focus("filter", false);
     } else {
         t.search = TextEdit::default();
+        t.regex = false;
         t.sync_filter(true);
         tx.blur();
     }
@@ -22,23 +31,35 @@ pub fn search(s: &mut Workbench, tx: &mut Tx) {
 
 fn toolbar(m: &Model, width: f32) -> El {
     let t = m.tab();
-    let mut bar = line().h(40.).px(9.).gap(3.).fill(c(HEADER));
+    // Preserve all four mode keys at the original 490 point breakpoint.
+    // Below it the active mode cycles, leaving the filter and clock in reach.
+    let cycle = width < 490.;
+    let compact = width < 665.;
+    let mut bar = line()
+        .h(40.)
+        .px(if compact { 4. } else { 9. })
+        .gap(if compact { 2. } else { 3. })
+        .fill(c(HEADER));
     for (v, name) in [
         ('T', "文本"),
         ('H', "HEX"),
         ('S', "HEX + ASCII"),
         ('D', "DEC"),
     ] {
-        if width < 490. && v != t.cfg.view_mode {
+        if cycle && v != t.cfg.view_mode {
             continue;
         }
-        let mut b = pill(format!("mode-{v}"), name, t.cfg.view_mode == v).px(7.);
-        if width < 490. {
+        let name = if compact && v == 'S' { "H+A" } else { name };
+        let mut b =
+            pill(format!("mode-{v}"), name, t.cfg.view_mode == v).px(if compact { 4. } else { 7. });
+        if cycle {
             b = b.help("切换显示模式");
+        } else if compact && v == 'S' {
+            b = b.help("HEX + ASCII");
         }
         bar = bar.child(b.on_press(move |s: &mut Workbench| {
             let t = s.model.tab_mut();
-            t.cfg.view_mode = if width < 490. {
+            t.cfg.view_mode = if cycle {
                 match v {
                     'T' => 'H',
                     'H' => 'S',
@@ -51,19 +72,25 @@ fn toolbar(m: &Model, width: f32) -> El {
             t.sync_filter(false);
         }));
     }
-    if width >= 575. || width < 490. {
-        bar = bar.child(vline()).child(act(
-            "encoding",
-            if t.cfg.text_encoding == "utf-8" {
-                "UTF-8"
-            } else {
-                "GB18030"
-            },
-            false,
-            Action::Encoding,
-        ));
+    if width >= 375. {
+        bar = bar.child(vline()).child(
+            act(
+                "encoding",
+                if t.cfg.text_encoding == "utf-8" {
+                    "UTF-8"
+                } else if width < 555. {
+                    "GBK"
+                } else {
+                    "GB18030"
+                },
+                false,
+                Action::Encoding,
+            )
+            .px(if compact { 4. } else { 8. })
+            .help("切换 UTF-8 / GB18030（兼容 GBK）"),
+        );
     }
-    if width >= 660. {
+    if width >= 310. {
         let dir = match t.direction {
             Some(true) => "TX",
             Some(false) => "RX",
@@ -71,6 +98,7 @@ fn toolbar(m: &Model, width: f32) -> El {
         };
         bar = bar.child(
             pill("direction", dir, t.direction.is_some())
+                .px(if compact { 4. } else { 8. })
                 .help("过滤接收或发送")
                 .on_press(|s: &mut Workbench| {
                     let t = s.model.tab_mut();
@@ -84,12 +112,12 @@ fn toolbar(m: &Model, width: f32) -> El {
         );
     }
     bar = bar.child(spacer());
-    if width > 790. {
+    if width > 820. {
         bar = bar
             .child(code(format!("{} 帧", t.visible().len()), MUTED))
             .child(vline());
     }
-    if width >= 415. {
+    if width >= 375. {
         bar = bar
             .child(
                 tool("time", "显示时间戳", &CLOCK, t.cfg.show_time).on_press(
@@ -109,13 +137,38 @@ fn toolbar(m: &Model, width: f32) -> El {
                 .on_press(|s: &mut Workbench| s.model.toggle_panel("highlights")),
             );
     }
+    if !t.interaction.bookmarks.is_empty() {
+        if width >= 730. {
+            bar = bar.child(
+                pill("prev-bookmark", "↑", false)
+                    .px(4.)
+                    .help("上一书签  Shift+F2")
+                    .on_press(|s: &mut Workbench, tx: &mut Tx| navigate(s, true, true, tx)),
+            );
+        }
+        bar = bar.child(
+            tool(
+                "next-bookmark",
+                "下一书签  F2 · 上一书签  Shift+F2",
+                &packet::BOOKMARK,
+                true,
+            )
+            .on_press(|s: &mut Workbench, tx: &mut Tx| navigate(s, tx.mods().shift, true, tx)),
+        );
+    }
     bar.child(tool("search", "筛选日志  Ctrl+F", &SEARCH, t.search_open).on_press(search))
         .child(
-            tool("follow", "跟随最新数据", &FOLLOW, t.cfg.follow).on_press(|s: &mut Workbench| {
-                let t = s.model.tab_mut();
-                t.cfg.follow = !t.cfg.follow;
-                t.scroll_pending = t.cfg.follow;
-            }),
+            tool(
+                "follow",
+                if t.following() {
+                    "暂停跟随"
+                } else {
+                    "回到最新并恢复跟随"
+                },
+                &FOLLOW,
+                t.following(),
+            )
+            .on_press(interaction::toggle_follow),
         )
         .child(
             tool(
@@ -132,8 +185,8 @@ fn toolbar(m: &Model, width: f32) -> El {
         )
         .child(tool("copy-log", "复制当前筛选结果", &COPY, false).on_press(
             |s: &mut Workbench, tx: &mut Tx| {
-                tx.copy(s.model.tab().copy_log());
-                s.model.note = format!("已复制 {} 帧", s.model.tab().visible().len());
+                let t = s.model.tab();
+                clipboard::copy_text(tx, t.copy_log(), t.visible().len());
             },
         ))
         .child(tool_action(
@@ -145,94 +198,69 @@ fn toolbar(m: &Model, width: f32) -> El {
         ))
 }
 
-fn packet_row(s: &Workbench, index: usize) -> El {
-    let m = &s.model;
+fn search_bar(m: &Model, width: f32) -> El {
     let t = m.tab();
-    let Some(pkt) = t.visible().get(index) else {
-        return el().h(26.);
-    };
-    let selected = t.selected.as_ref().is_some_and(|x| x.id == pkt.id);
-    let rev = (
-        t.stream_id,
-        selected,
-        t.cfg.show_time,
-        t.cfg.view_mode,
-        m.highlighting,
-        m.highlight_revision,
-    );
-    rune::memo(format!("packet-{}", pkt.id), rev, || {
-        render_packet(m, pkt, selected)
-    })
-}
-
-fn render_packet(m: &Model, pkt: &serialidea_core::codec::Packet, selected: bool) -> El {
-    let t = m.tab();
-    let id = pkt.id;
-    let mut line = row()
-        .h(26.)
-        .w_full()
-        .px(11.)
-        .gap(10.)
-        .center_y()
-        .fill(c(if selected {
-            ACTIVE
-        } else if pkt.tx {
-            0x292932
-        } else {
-            INPUT
-        }))
-        .hover(c(HOVER))
-        .cursor(Cursor::Pointer)
-        .on_press(move |s: &mut Workbench| {
-            let t = s.model.tab_mut();
-            t.selected = t.rows().iter().find(|p| p.id == id).cloned();
-            s.model.layout.right_panel = Some("inspector".into());
-        });
-    if t.cfg.show_time {
-        line = line.child(code(pkt.time.clone(), MUTED).w(90.));
-    }
-    line = line.child(code(pkt.direction(), if pkt.tx { YELLOW } else { GREEN }).w(20.));
-    let split = t.cfg.view_mode == 'S';
-    let content = format_bytes_text(
-        &pkt.bytes,
-        if split { 'H' } else { t.cfg.view_mode },
-        t.encoding(),
-    );
-    let marked = |body: String| {
-        let mut spans = vec![];
-        if m.highlighting {
-            let mut offset = 0;
-            for part in highlight::split_highlighted_text(&body, &m.compiled).segments {
-                let end = offset + part.text.len();
-                if let Some(color) = part.color {
-                    spans.push(Span::new(offset, end).color(c(highlight(color))).bold());
-                }
-                offset = end;
-            }
-        }
-        text(body)
-            .font(MONO)
-            .color(c(if pkt.tx { 0xffd5a0 } else { 0xd6deec }))
-            .spans(spans)
-            .selectable(true)
-            .truncate()
-            .min_w(0.)
-    };
-    line = line.child(marked(content).w(0.).grow(1.));
-    if split {
-        line = line.child(vline()).child(
-            marked(highlight::format_ascii_preview(&pkt.bytes))
+    let mut bar = line()
+        .key("search-bar")
+        .h(39.)
+        .px(6.)
+        .gap(3.)
+        .fill(c(SURFACE))
+        .child(
+            field("filter", &t.search, "正文、时间戳或 RX/TX")
                 .w(0.)
-                .grow(0.5),
+                .min_w(0.)
+                .grow(1.)
+                .on_edit(|s: &mut Workbench| &mut s.model.tab_mut().search),
+        )
+        .child(
+            pill("search-regex", ".*", t.regex)
+                .help(if t.raw.is_some() {
+                    "正则按帧匹配。普通关键字可跨同向连续包，结果定位到末帧。"
+                } else {
+                    "正则表达式（忽略大小写）"
+                })
+                .on_press(|s: &mut Workbench| {
+                    let t = s.model.tab_mut();
+                    t.regex = !t.regex;
+                    t.sync_filter(false);
+                }),
         );
+    let count = if width < 310. {
+        t.visible().len().to_string()
+    } else {
+        format!("{} / {}", t.visible().len(), t.rows().len())
+    };
+    if let Some(err) = t.filter.error() {
+        bar = bar.child(small("无效", RED).help(err.to_owned()));
+    } else {
+        if width >= 455.
+            && let Some(index) = t.selection().and_then(|sel| t.index_of(sel.head))
+        {
+            bar = bar.child(code(format!("第 {} 条", index + 1), ACCENT));
+        }
+        bar = bar.child(code(count, MUTED));
     }
-    line.child(code(format!("{} B", pkt.bytes.len()), MUTED))
+    bar.child(
+        pill("search-prev", "↑", false)
+            .px(6.)
+            .help("上一条  Shift+Enter")
+            .on_press(|s: &mut Workbench, tx: &mut Tx| navigate(s, true, false, tx)),
+    )
+    .child(
+        pill("search-next", "↓", false)
+            .px(6.)
+            .help("下一条  Enter")
+            .on_press(|s: &mut Workbench, tx: &mut Tx| navigate(s, false, false, tx)),
+    )
+    .child(tool("end-search", "结束筛选", &CLOSE, false).on_press(search))
 }
 
 pub fn view(m: &Model, width: f32, height: f32) -> El {
     let t = m.tab();
     let mut pane = col()
         .key("terminal")
+        .on_key_preview(interaction::key)
         .w_full()
         .min_h(0.)
         .grow(1.)
@@ -241,23 +269,7 @@ pub fn view(m: &Model, width: f32, height: f32) -> El {
         .child(toolbar(m, width))
         .child(hline());
     if t.search_open {
-        pane = pane.child(
-            line()
-                .key("search-bar")
-                .h(39.)
-                .px(10.)
-                .fill(c(SURFACE))
-                .child(
-                    field("filter", &t.search, "筛选当前视图中的数据")
-                        .grow(1.)
-                        .on_edit(|s: &mut Workbench| &mut s.model.tab_mut().search),
-                )
-                .child(code(
-                    format!("{} / {}", t.visible().len(), t.rows().len()),
-                    MUTED,
-                ))
-                .child(tool("end-search", "结束筛选", &CLOSE, false).on_press(search)),
-        );
+        pane = pane.child(search_bar(m, width));
     }
     if t.frozen.is_some() {
         pane = pane.child(
@@ -265,12 +277,31 @@ pub fn view(m: &Model, width: f32, height: f32) -> El {
                 .key("frozen-bar")
                 .px(14.)
                 .h(26.)
-                .fill(c(0x3b3228))
-                .child(small("已冻结显示，后台继续接收", YELLOW))
+                .fill(c(HEADER))
+                .child(small("已冻结显示，后台继续接收", YELLOW).min_w(0.).shrink())
                 .child(spacer())
                 .child(
                     pill("resume", "恢复显示", false)
                         .on_press(|s: &mut Workbench| s.model.tab_mut().freeze()),
+                ),
+        );
+    }
+    if let Some(i) = t.interaction.expanded.and_then(|id| t.index_of(id)) {
+        return pane.child(packet::reader(m, &t.visible()[i], width));
+    }
+    if let Some(error) = t.filter.error() {
+        return pane.child(
+            col()
+                .key("search-error")
+                .w_full()
+                .grow(1.)
+                .min_h(0.)
+                .center()
+                .px(10.)
+                .child(
+                    small(error.lines().next().unwrap_or("匹配条件无效"), RED)
+                        .w_full()
+                        .help(error.to_owned()),
                 ),
         );
     }
@@ -293,7 +324,9 @@ pub fn view(m: &Model, width: f32, height: f32) -> El {
         if space >= 128. {
             empty = empty.child(glyph(&PORT, 28., MUTED));
         }
-        empty = empty.child(bold(title));
+        if space >= 65. || !t.rows().is_empty() || t.status != Status::Closed {
+            empty = empty.child(bold(title));
+        }
         if t.status == Status::Closed && t.rows().is_empty() {
             if space >= 92. {
                 empty = empty.child(small(
@@ -323,7 +356,7 @@ pub fn view(m: &Model, width: f32, height: f32) -> El {
         .w_full()
         .virtual_rows(
             t.visible().len(),
-            26.,
+            ROW_HEIGHT,
             |s: &Workbench, i| {
                 s.model
                     .tab()
@@ -333,8 +366,10 @@ pub fn view(m: &Model, width: f32, height: f32) -> El {
                     .unwrap_or_default()
                     .into()
             },
-            packet_row,
+            move |s: &Workbench, i| packet::packet_row(s, i, width < 480.),
         )
+        .focusable(true)
+        .on_drag(interaction::drag)
         .virtual_rows_version((t.stream_id, t.evicted_rows))
         .virtual_rows_append_only()
         .virtual_rows_evicted(t.stream_id, t.evicted_rows)
@@ -346,9 +381,11 @@ pub fn view(m: &Model, width: f32, height: f32) -> El {
             .min_h(0.)
             .grow(1.)
             .scroll(ScrollSpec {
-                stick_bottom: t.cfg.follow && t.frozen.is_none(),
+                stick_bottom: t.following() && t.frozen.is_none(),
             })
+            .scroll_drag_auto_scroll(DragAutoScroll::new(32., 780.).on_pointer_drag(true))
+            .on_scroll_offset_state(interaction::scrolled)
             .child(rows)
-            .scroll_bar(&Kit::neutral(true)),
+            .scroll_bar(&Kit::neutral(!m.shell.light)),
     )
 }
