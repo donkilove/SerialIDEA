@@ -165,7 +165,7 @@ impl Jobs {
                 // Snapshot at selection time, before a user can clear the
                 // log, close the tab, or reuse its id for a different device.
                 let snapshot = match task {
-                    FileTask::ViewText => Export::View(t.copy_log()),
+                    FileTask::ViewText => Export::View(t.view_snapshot()),
                     FileTask::Csv => Export::Plot(match &t.trace.frozen {
                         Some(paused) => paused.clone(),
                         None => manager.plot_series(&id)?,
@@ -182,7 +182,12 @@ impl Jobs {
                 };
                 self.background(move || {
                     let result = export(&path, |out| match snapshot {
-                        Export::View(text) => out.write_all(text.as_bytes()),
+                        Export::View(view) => {
+                            for line in view.lines() {
+                                out.write_all(line.as_bytes())?;
+                            }
+                            Ok(())
+                        }
                         Export::Plot(series) => out.write_all(series.to_csv().as_bytes()),
                         Export::History(log) => write_log(out, &log, task, format),
                     });
@@ -199,7 +204,7 @@ impl Jobs {
 }
 
 enum Export {
-    View(String),
+    View(serialidea_ui::ViewSnapshot),
     Plot(serialidea_core::plotter::PlotSeries),
     History(Log),
 }

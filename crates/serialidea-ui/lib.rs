@@ -9,5 +9,6 @@ mod plotter;
 mod terminal;
 mod theme;
 pub mod workbench;
+pub use terminal::state::ViewSnapshot;
 pub use workbench::model::*;
 pub use workbench::{key, view};

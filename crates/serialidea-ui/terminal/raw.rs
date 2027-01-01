@@ -6,6 +6,7 @@ use serialidea_core::{
     rx_stream::{RxAnalysisStream, TextEncoding},
 };
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 // Keep discontinuities even when viewing HEX or receiving behind a frozen
 // snapshot. Changing encoding must never join two different connections.
@@ -45,7 +46,7 @@ impl Boundaries {
 }
 
 struct Piece {
-    text: String,
+    text: Arc<str>,
     previous: Option<u64>,
     prefix_hit: usize,
 }
@@ -115,7 +116,7 @@ impl RawText {
         self.pieces.insert(
             p.id,
             Piece {
-                text,
+                text: text.into(),
                 previous,
                 prefix_hit: 0,
             },
@@ -123,7 +124,11 @@ impl RawText {
     }
 
     pub fn get(&self, id: u64) -> Option<&str> {
-        self.pieces.get(&id).map(|p| p.text.as_str())
+        self.pieces.get(&id).map(|p| p.text.as_ref())
+    }
+
+    pub fn shared_text(&self, id: u64) -> Option<Arc<str>> {
+        self.pieces.get(&id).map(|p| p.text.clone())
     }
 
     pub fn resume(&mut self, rows: &Rows, boundaries: &Boundaries) {

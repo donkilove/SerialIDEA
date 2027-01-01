@@ -55,6 +55,32 @@ fn raw_tab(encoding: &str) -> Tab {
 }
 
 #[test]
+fn view_export_owns_original_decoding_and_format_after_filter_change_and_clear() {
+    let mut t = raw_tab("gb18030");
+    t.push(packet(1, &[0xce]));
+    t.push(packet(2, b"ignore"));
+    t.push(packet(3, &[0xc2]));
+    filter(&mut t, "温", false);
+    let raw = t.view_snapshot();
+    t.cfg.view_mode = 'H';
+    t.cfg.show_time = false;
+    filter(&mut t, "C2", false);
+    let hex = t.view_snapshot();
+    t.clear(3);
+    drop(t);
+    let (text, bytes) = std::thread::spawn(move || {
+        (
+            raw.lines().collect::<String>(),
+            hex.lines().collect::<String>(),
+        )
+    })
+    .join()
+    .unwrap();
+    assert_eq!(text, "[14:20:05.003] RX  温\n");
+    assert_eq!(bytes, "RX  C2\n");
+}
+
+#[test]
 fn gbk_simulator_defaults_to_readable_lines_only_when_entering_the_device() {
     let mut t = tab();
     t.cfg.port = "SIM:GBK".into();

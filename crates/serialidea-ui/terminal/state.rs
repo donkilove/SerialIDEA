@@ -88,6 +88,35 @@ pub(super) struct DragStart {
     pub previous: Option<Selection>,
 }
 
+/// A filtered or frozen terminal at the moment the user confirmed export.
+/// Keep references only. HEX and DEC expansion run on the writer thread.
+pub struct ViewSnapshot {
+    rows: Vec<(Arc<Packet>, Option<Arc<str>>)>,
+    show_time: bool,
+    mode: char,
+    encoding: TextEncoding,
+}
+
+impl ViewSnapshot {
+    pub fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.rows.iter().map(|(p, decoded)| {
+            let formatted;
+            let body = match decoded.as_deref() {
+                Some(text) => text,
+                None => {
+                    formatted = format_bytes_text(&p.bytes, self.mode, self.encoding);
+                    &formatted
+                }
+            };
+            if self.show_time {
+                format!("[{}] {}  {body}\n", p.time, p.direction())
+            } else {
+                format!("{}  {body}\n", p.direction())
+            }
+        })
+    }
+}
+
 pub struct Tab {
     pub id: String,
     pub cfg: Settings,
@@ -527,15 +556,27 @@ impl Tab {
         self.format_rows(self.visible())
     }
 
-    pub(super) fn format_rows(&self, rows: &Rows) -> String {
-        use std::fmt::Write;
-        let mut out = String::new();
-        for p in rows {
-            if self.cfg.show_time {
-                let _ = write!(out, "[{}] ", p.time);
-            }
-            let _ = writeln!(out, "{}  {}", p.direction(), self.body(p));
+    pub fn view_snapshot(&self) -> ViewSnapshot {
+        self.snapshot_rows(self.visible())
+    }
+
+    pub(super) fn snapshot_rows(&self, rows: &Rows) -> ViewSnapshot {
+        let rows = rows
+            .iter()
+            .map(|p| {
+                let decoded = self.raw.as_ref().and_then(|raw| raw.shared_text(p.id));
+                (p.clone(), decoded)
+            })
+            .collect();
+        ViewSnapshot {
+            rows,
+            show_time: self.cfg.show_time,
+            mode: self.cfg.view_mode,
+            encoding: self.encoding(),
         }
-        out
+    }
+
+    pub(super) fn format_rows(&self, rows: &Rows) -> String {
+        self.snapshot_rows(rows).lines().collect()
     }
 }

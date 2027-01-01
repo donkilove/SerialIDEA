@@ -59,9 +59,10 @@ pub(super) fn context(s: &mut Workbench, id: u64, pos: PointerPress, tx: &mut Tx
     let rows = t.selected_rows();
     // The displayed stream text can depend on bytes outside this selection,
     // and its decoder cache can expire before the menu resolves.
-    let decoded = t.raw.as_ref().map(|_| t.format_rows(&rows));
+    let view = t.snapshot_rows(&rows);
     let tab_id = t.id.clone();
     let epoch = t.epoch;
+    let device = t.device_revision;
     let mark = if t.interaction.bookmarks.contains(&id) {
         "移除书签"
     } else {
@@ -84,15 +85,11 @@ pub(super) fn context(s: &mut Workbench, id: u64, pos: PointerPress, tx: &mut Tx
         .item(PopupItem::new("inspect", "在检查器中查看"));
     tx.popup_menu(menu, pos, move |s: &mut Workbench, picked, tx| {
         let t = s.model.tab_mut();
-        if t.id != tab_id || t.epoch != epoch {
+        if t.id != tab_id || t.epoch != epoch || t.device_revision != device {
             return;
         }
         match picked {
-            Some("copy-selection") => copy_text(
-                tx,
-                decoded.unwrap_or_else(|| t.format_rows(&rows)),
-                rows.len(),
-            ),
+            Some("copy-selection") => copy_text(tx, view.lines().collect(), rows.len()),
             Some(kind @ ("copy-hex" | "copy-ascii" | "copy-raw")) => copy_bytes(tx, &rows, kind),
             None => {}
             _ if t.index_of(id).is_none() => s.model.note = "该帧已不在当前视图中".into(),
