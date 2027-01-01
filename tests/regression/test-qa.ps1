@@ -1,0 +1,118 @@
+#Requires -Version 5.1
+# Deterministic runner checks. No Rust build, desktop, Pester or real ports.
+param([string]$TestExe)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot '../stress/process.ps1')
+. (Join-Path $PSScriptRoot '../stress/soak.ps1')
+. (Join-Path $PSScriptRoot 'imports.ps1')
+
+function Assert-RuneRejection([scriptblock]$Action, [string]$Pattern) {
+    try { & $Action } catch {
+        if ($_.Exception.Message -match $Pattern) { return }
+        throw
+    }
+    throw "Expected rejection: $Pattern"
+}
+
+$run = New-RuneRunDirectory 'selftest'
+$cargo = Join-Path $run 'cargo.jsonl'
+$artifact = '{"reason":"compiler-artifact","profile":{"test":true},"target":{"kind":["bin"],"name":"serialidea-rune"},"executable":"test path.exe"}'
+[IO.File]::WriteAllLines($cargo, [string[]]@(
+    $artifact.Replace('true','false'),
+    $artifact.Replace('serialidea-rune','different'),
+    $artifact.Replace('bin','example'),
+    $artifact
+))
+if ((Get-RuneTestArtifact $cargo) -ne 'test path.exe') { throw 'Wrong Cargo target' }
+[IO.File]::AppendAllText($cargo, $artifact)
+Assert-RuneRejection { Get-RuneTestArtifact $cargo } 'found 2'
+Assert-RuneRejection { Assert-RuneTestBinary $cargo 'tests::missing' } 'Missing libtest'
+
+$metrics = New-RuneSoakMetrics
+$csv = Join-Path $run 'throughput.csv'
+$stdout = Join-Path $run 'stdout.log'
+[IO.File]::WriteAllText($stdout, 'test result: ok. 1 passed; 0 failed; 0 ignored')
+function Send-RuneFragment([string]$Text, [switch]$End) {
+    $reader = [IO.StringReader]::new($Text)
+    try { Read-RuneSoakUpdates $reader $metrics $csv -End:$End }
+    finally { $reader.Dispose() }
+}
+
+# Simulate a partial pipe write, CRLF, the old format and >32-bit counters.
+Send-RuneFragment 't=10s frames=500 switches=25 fast_rx=921600 rate=92163 lost=0 exp'
+if (Test-Path -LiteralPath $csv) { throw 'A partial record was published' }
+Send-RuneFragment ('ired=19000 hits=10 hotplugs=1' + [char]13 + [char]10)
+if ($metrics.Rows -ne 1 -or $null -ne $metrics.Latest.UiSkippedBatches -or !(Test-Path -LiteralPath $csv)) {
+    throw 'Legacy record not available live, or unknown UI count reported as zero'
+}
+$final = 'completed 50000s frames=3000000 switches=125000 fast_rx=4608000000 min_sampled_rate=Some(90900) lost=0 expired=115195904 hotplugs=2500 ui_skipped=0 validated_frames=115200000'
+Send-RuneFragment $final -End
+Assert-RuneSoakResult $metrics $stdout 50000
+$rows = @(Import-Csv -LiteralPath $csv -Encoding UTF8)
+if ($rows.Count -ne 2 -or $rows[1].FastMeanBytesPerSecond -ne '92160' -or
+    $metrics.Latest.FastMinSampledBytesPerSecond -ne 90900 -or $metrics.Latest.ValidatedFrames -ne 115200000 -or
+    $metrics.Latest.UiSkippedBatches -ne 0 -or $metrics.LastAtReplyHits -ne 10) {
+    throw 'Incorrect throughput, validation or queue counts'
+}
+Assert-RuneRejection { Assert-RuneSoakResult $metrics $stdout 3 } 'mismatched'
+Assert-RuneRejection { ConvertFrom-RuneSoakLine 'completed 5s fast_rx=400000' } 'Malformed'
+Assert-RuneRejection { ConvertFrom-RuneSoakLine $final.Replace('ui_skipped=0','ui_skipped=?') } 'Invalid ui_skipped'
+foreach ($bad in $final.Replace('lost=0','lost=42'), $final.Replace('ui_skipped=0','ui_skipped=7')) {
+    $metrics.Completions = 0
+    $metrics.LossObserved = $false
+    Send-RuneFragment $bad -End
+    Assert-RuneRejection { Assert-RuneSoakResult $metrics $stdout 50000 } 'loss|skips'
+}
+[IO.File]::WriteAllText($stdout, 'test result: ok. 0 passed; 0 failed;')
+Assert-RuneRejection { Assert-RuneSoakResult $metrics $stdout 50000 } 'one passing'
+
+$issues = @(Get-RuneImportIssues @('user32.dll','kernel32.dll','combase.dll','api-ms-win-core-synch-l1-2-0.dll'))
+if ($issues.Count) { throw "System imports rejected: $issues" }
+foreach ($dll in 'vcruntime140_1.dll','msvcp140.dll','api-ms-win-crt-runtime-l1-1-0.dll','ucrtbase.dll','WebView2Loader.dll','vendor.dll') {
+    if (!(Get-RuneImportIssues @($dll))) { throw "Missed $dll" }
+}
+Assert-RuneRejection { Get-RunePeImports $cargo } 'DOS header'
+$hostExe = (Get-Process -Id $PID).Path
+if (!@(Get-RunePeImports $hostExe).Count) { throw 'Failed to read host PE imports' }
+
+# Optional end-to-end test: inspect both CSVs before allowing the child to exit.
+if ($TestExe) {
+    $source = (Get-Item -LiteralPath $TestExe).FullName
+    $scriptPath = (Get-Item -LiteralPath (Join-Path $PSScriptRoot '../../scripts/stress-rune.ps1')).FullName
+    $runner = [PowerShell]::Create()
+    try {
+        [void]$runner.AddCommand($scriptPath).AddParameter('TestExe', $source).AddParameter('Seconds', 60)
+        $handle = $runner.BeginInvoke()
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $folder = $null
+        do {
+            if ($handle.AsyncWaitHandle.WaitOne(250)) { throw "Early soak exit: $($runner.Streams.Error)" }
+            if ($timer.Elapsed.TotalSeconds -gt 45) { throw 'Timed out waiting for live CSV records' }
+            if (!$folder) {
+                foreach ($message in $runner.Streams.Information) {
+                    if ($message.ToString() -match '^Rune QA artifacts: (.+)$') { $folder = $Matches[1]; break }
+                }
+            }
+            $live = $false
+            if ($folder) {
+                $path = Join-Path $folder 'throughput.csv'
+                $live = [IO.File]::Exists($path) -and @(Import-Csv -LiteralPath $path).Count -gt 0
+            }
+        } until ($live)
+        if (!@(Import-Csv -LiteralPath (Join-Path $folder 'resources.csv')).Count) { throw 'Missing live resource samples' }
+        [IO.File]::WriteAllText((Join-Path $folder 'STOP'), '')
+        if (!$handle.AsyncWaitHandle.WaitOne(15000)) { throw 'STOP ignored' }
+        $report = Get-Content -LiteralPath (Join-Path $folder 'summary.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+        if ($report.Status -ne 'Stopped' -or !$report.Metrics.Rows -or $report.Metrics.Completions -or
+            [IO.File]::Exists((Join-Path $folder 'bin/soak.exe')) -or ![IO.File]::Exists($source) -or
+            (Get-Process -Id $report.ProcessId -ErrorAction SilentlyContinue)) {
+            throw "Unexpected state after cancellation. See $folder"
+        }
+        Write-Host "Verified live CSV and STOP in $folder"
+    } finally {
+        $runner.Dispose()
+    }
+}
+Write-Host "Passed Rune QA runner checks on PowerShell $($PSVersionTable.PSVersion)"
