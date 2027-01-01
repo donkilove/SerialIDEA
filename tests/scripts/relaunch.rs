@@ -13,6 +13,50 @@ use std::{
 };
 
 const PHASE: &str = "SERIALIDEA_RELAUNCH_PHASE";
+
+#[test]
+fn placement_restores_unpositioned_layout_and_preserves_normal_bounds_when_minimized() {
+    use crate::{centered_options, remember_placement};
+    let mut layout = WorkbenchLayout {
+        window_width: Some(1450),
+        window_height: Some(890),
+        ..Default::default()
+    };
+    let options = centered_options(&layout);
+    assert_eq!(options.physical_size, Some((1450, 890)));
+    assert_eq!(options.position, None);
+    let mut p = rune::WindowPlacement {
+        scale: 1.25,
+        content_size: (1920, 1080),
+        maximized: true,
+        restore: Some(((-1710, 102), (1620, 840))),
+        ..Default::default()
+    };
+    remember_placement(&mut layout, p);
+    assert!(layout.window_maximized);
+    assert_eq!(layout.window_x, Some(-1710));
+    assert_eq!(layout.window_height, Some(840));
+    let saved = layout.clone();
+    p.minimized = true;
+    p.maximized = false;
+    p.restore = None;
+    p.position = (-32000, -32000);
+    remember_placement(&mut layout, p);
+    assert_eq!(layout, saved);
+    p.minimized = false;
+    p.full_screen = true;
+    remember_placement(&mut layout, p);
+    assert_eq!(layout, saved);
+    p.full_screen = false;
+    p.position = (-110, 135);
+    p.content_size = (1400, 970);
+    remember_placement(&mut layout, p);
+    assert!(!layout.window_maximized);
+    assert_eq!(layout.window_x, Some(-110));
+    assert_eq!(layout.window_y, Some(135));
+    assert_eq!(layout.window_width, Some(1400));
+    assert_eq!(layout.window_height, Some(970));
+}
 const FILES: [&str; 7] = [
     "settings.ini",
     "commands.json",

@@ -19,6 +19,7 @@ mod scenes;
 mod tests;
 
 use rune::{AppSpec, CpuFirst, Titlebar};
+use serialidea_core::settings::WorkbenchLayout;
 use serialidea_core::simulator::Simulator;
 use serialidea_ui::{Action, Workbench};
 
@@ -144,6 +145,37 @@ fn initial_state(args: &mut Vec<String>) -> Workbench {
     state
 }
 
+fn centered_options(layout: &WorkbenchLayout) -> rune::WindowOptions {
+    // Older layouts can contain the physical size without either coordinate.
+    // Do not reinterpret those pixels as logical points on high-DPI displays.
+    let mut options = rune::WindowOptions::default();
+    options.physical_size = layout.window_width.zip(layout.window_height);
+    options
+}
+
+fn remember_placement(layout: &mut WorkbenchLayout, p: rune::WindowPlacement) {
+    if p.full_screen {
+        return;
+    }
+    if !p.minimized {
+        layout.window_maximized = p.maximized;
+    }
+    let frame = if p.minimized || p.maximized {
+        p.restore
+    } else {
+        Some((p.position, p.content_size))
+    };
+    if let Some(((x, y), (w, h))) = frame
+        && w > 0
+        && h > 0
+    {
+        layout.window_width = Some(w);
+        layout.window_height = Some(h);
+        layout.window_x = Some(x);
+        layout.window_y = Some(y);
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let state = initial_state(&mut args);
@@ -181,17 +213,13 @@ fn main() {
             ..Default::default()
         });
     } else {
-        app = app.centered().maximized(layout.window_maximized);
+        app = app
+            .window_options(centered_options(&layout))
+            .centered()
+            .maximized(layout.window_maximized);
     }
     app.on_placement(|s, p, _| {
-        let l = &mut s.model.layout;
-        l.window_maximized = p.maximized;
-        if !p.minimized && !p.maximized && !p.full_screen {
-            l.window_width = Some(p.content_size.0);
-            l.window_height = Some(p.content_size.1);
-            l.window_x = Some(p.position.0);
-            l.window_y = Some(p.position.1);
-        }
+        remember_placement(&mut s.model.layout, p);
         false
     })
     .on_close(|s, _| s.dispatch(Action::Save))
