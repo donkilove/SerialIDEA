@@ -30,6 +30,7 @@ pub struct Driver {
     remember: Settings,
     preferences: Option<preferences::Store>,
     replay: Option<replay::Job>,
+    image: crate::image_export::ImageExport,
 }
 
 pub fn workbench(isolated: bool) -> Workbench {
@@ -116,6 +117,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         remember,
         preferences: None,
         replay: None,
+        image: Default::default(),
     };
     Workbench {
         model,
@@ -313,9 +315,7 @@ impl Driver {
     fn configure(&self, t: &mut Tab, enabled: bool, protocol: PlotProtocol) -> Result<(), String> {
         let snapshot = self.manager.configure_plotter(&t.id, enabled, protocol)?;
         if t.trace.protocol != protocol {
-            t.trace.hidden.clear();
-            t.trace.frozen = None;
-            t.trace.cursor = None;
+            t.trace.reset_plot_view();
         }
         t.trace.protocol = protocol;
         t.trace.epoch = snapshot.plot_epoch;
@@ -588,8 +588,7 @@ impl Controller for Driver {
                 let t = m.tab_mut();
                 t.trace.epoch = self.manager.clear_plotter(&t.id)?;
                 t.trace.series = Default::default();
-                t.trace.frozen = None;
-                t.trace.cursor = None;
+                t.trace.reset_plot_view();
             }
             Protocol(p) => self.configure(m.tab_mut(), plot, p)?,
             SetPlot(on) => {
@@ -599,6 +598,11 @@ impl Controller for Driver {
                     }
                 }
                 m.layout.plotter_open = on;
+            }
+            PlotImage(id, generation, path) => {
+                self.image
+                    .start(m, self.sender.clone(), id, generation, path)?;
+                m.note = "正在导出波形图…".into();
             }
             File(task, id, generation, path) => {
                 files::run(&self.manager, &self.sender, m, task, id, generation, path)?

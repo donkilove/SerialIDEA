@@ -189,9 +189,7 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                         tab.clear(batch.clear_epoch);
                     }
                     tab.trace.series = Default::default();
-                    tab.trace.frozen = None;
-                    tab.trace.cursor = None;
-                    tab.trace.hidden.clear();
+                    tab.trace.reset_plot_view();
                     tab.reconnect_count = 0;
                 }
             }

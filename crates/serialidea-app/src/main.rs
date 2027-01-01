@@ -7,6 +7,7 @@
 mod driver;
 mod events;
 mod files;
+mod image_export;
 mod library;
 mod preferences;
 mod replay;

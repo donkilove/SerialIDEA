@@ -1,6 +1,8 @@
 //! Run with cargo test -p serialidea-app. These drive real Rune input routing,
 //! through the same controller and serial driver as the interactive binary.
 use super::*;
+#[path = "plot_exports.rs"]
+mod plot_exports;
 #[path = "presets.rs"]
 mod presets;
 #[path = "sources.rs"]

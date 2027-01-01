@@ -240,6 +240,10 @@ fn bench(light: bool) -> Workbench {
         t
     });
     let mut m = Model {
+        replay_name: None,
+        replay_loading: false,
+        inspection: Default::default(),
+        skipped_batches: 0,
         shell: Default::default(),
         tabs: tabs.into(),
         active: 0,

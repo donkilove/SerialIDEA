@@ -1364,7 +1364,9 @@ fn atomic_write_config(
     Ok(())
 }
 
-fn atomic_replace_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
+/// Stage the data beside its destination and replace only after a full flush.
+/// Also used for a user-selected export that may already exist.
+pub fn atomic_replace_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
     let temp = unique_temp_path(path);
     let result = (|| {
         let mut file = fs::OpenOptions::new()
