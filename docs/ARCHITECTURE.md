@@ -1,6 +1,53 @@
 # SerialIDEA 架构设计
 
-`feat/rune-ui` 分支的默认入口为 `crates/serialidea-app`。原生界面、模拟总线和无硬件回归测试见 [Rune 迁移说明](RUNE_MIGRATION.md)。本文以下部分保留 Tauri 对照版的模块分层、线程与 IPC 数据流。
+## 原生工作台
+
+默认工作区成员是 `serialidea-app`、`serialidea-ui` 和 `serialidea-core`。使用 `cargo run --locked -p serialidea-app -- --simulate=all` 即可独立启动五口演示。应用与串口核心在同一进程，控件直接读取 Rust 状态。Windows 便携版采用 Rune CPU 渲染和原生系统文件框。依赖树、PE 导入和运行模块分别由[发布流程](RELEASE_CHECKLIST.md)检查。
+
+```text
+SerialIDEA/
+├── Cargo.toml
+├── crates/
+│   ├── serialidea-core/src/   串口驱动、模拟总线、会话、分帧、规则、波形、配置
+│   ├── serialidea-ui/
+│   │   ├── workbench/         窗口、标签、分栏、命令与键盘路由
+│   │   ├── terminal/          虚拟行、冻结、筛选、选区、书签和高亮
+│   │   ├── composer/          编辑、编码预览、历史和发送操作
+│   │   ├── plotter/           视窗、量程、通道、游标和图像
+│   │   ├── panels/            设备、文件、规则、指令、序列和检查器
+│   │   ├── components/        公共控件与图标
+│   │   └── theme/             字体与深浅色语义
+│   └── serialidea-app/src/    入口、动作分发、后台任务、配置保存与事件合并
+├── tests/
+│   ├── scenes/                初始状态与场景断言
+│   ├── scripts/               输入回放与 Rust 交互测试
+│   ├── fixtures/              合成数据和协议向量
+│   ├── regression/            Windows 实窗和便携文件验证
+│   └── stress/                长时间运行、采样与结果判定
+└── scripts/                   构建、检查、启动演示与压力测试
+```
+
+### 一次收发经过哪些模块
+
+1. 工作台的 `Workbench` 保存界面模型。按钮、菜单、快捷键通过 `Action` 调用应用层 `Driver`。保存的设置、发送草稿和正在运行的任务各有独立的生命周期。
+2. `SessionManager` 在核心中管理设备。物理口与[模拟器](../crates/serialidea-core/src/simulator.rs)都实现串口读写接口。接收路径在分帧前记录原始抓包字节，分帧后更新日志、应答、序列和波形。自动回复和定时发送在核心运行，窗口最小化时仍可继续。
+3. [事件队列](../crates/serialidea-app/src/events.rs)按批次接收会话更新。队列从空转为非空时唤醒 Rune。每轮取走当前队列后释放锁，再更新界面。待处理会话批次上限为 256。过载时按连接、控制、进度、显示的优先顺序保留消息，并累计跳批数。
+4. 标签索引可以因排序或关页改变。更新按稳定 ID 和连接代次路由。终端清空、清图分别使用版本号，异步操作还检查设备变化、重连次数或编辑请求。自动重连保留旧日志，清掉残缺的协议片段。手动换口在打开成功后才丢弃旧日志。
+5. 终端保留最近 4,096 帧，虚拟列表仅挂载视口附近的行。冻结、筛选和拖选使用可见记录。完整日志导出取确认时的核心历史。当前视图导出取界面快照。需要长期留存的 RX 数据应在接收前开启持续抓包。
+
+### 启动、保存和退出
+
+普通模式读取 SerialIDEA 配置，兼容旧 ComTester 目录和备份。端口发现只向未选择的空闲页推荐设备。连接由用户触发。`--simulate`、`--replay` 及自动化场景使用独立配置和内存设备。由用户指定的抓包、导出和回放文件仍会读写磁盘。
+
+[配置后台任务](../crates/serialidea-app/src/preferences.rs)在连续修改停止 350 ms 后合并写入，显式保存及正常退出会刷新待写内容。导出到临时文件成功后再替换目标，退出时等待已确认的后台作业。启用异常恢复的便携程序在 Rune 捕获窗口异常时先停止会话、禁用自动动作，再显示诊断页面。详见[可靠性说明](RELIABILITY.md)。
+
+[原生使用与迁移](RUNE_MIGRATION.md) · [模块分工](MODULE_OWNERSHIP.md) · [AI 调试与测试](TESTING.md)
+
+---
+
+## Tauri 对照版
+
+以下各节保留旧版模块、线程和 IPC 数据流，便于核对相同输入在两套界面中的行为。
 
 ## 1. 目录结构
 

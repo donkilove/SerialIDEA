@@ -1,6 +1,6 @@
 # SerialIDEA Windows 原生迁移功能矩阵
 
-第二次源码审计 · 2027-01-01 · [V0.0.4 验收清单](ACCEPTANCE_CHECKLIST.md) 第 0 节及全部 37 个编号
+原生版集成核对 · 2027-01-01 · [V0.0.4 验收清单](ACCEPTANCE_CHECKLIST.md) 第 0 节及全部 37 个编号
 
 | 对照点 | 提交与范围 |
 | --- | --- |
@@ -9,19 +9,20 @@
 | 补查 1 | `7212840bda1b2a26c2401155fbf180592657a2cc`。接入预设直发测试，新增等待中关闭重连的用例，更新启动配色与五口计时 |
 | 补查 2 | `f1d8466b7659bc33667097425f5a35619da68762`。新增 15 个交互场景，见第 0 节 |
 | 补查 3 | `b6b075ac319bc125951e7e7dc59e26601cfef47d`。异步发现后的选口、新建页和设备双击，见 1.4、2.1、2.2 |
+| 集成复测 | `8a6c0ba`。在上述基础上补齐换口保留、逐页高亮、异常恢复、重连通知、检查器和筛选恢复，加入 Windows 实窗与配置重启检查 |
 
-从旧版到补查 3，`src/`、`src-tauri/` 及验收清单无差异，共享核心有变更。标注补查的内容按对应提交核对，其余以原生集成版为准。
+旧版的 `src/`、`src-tauri/` 及验收清单保留原样。共享核心有变更。旧版行为按基线核对，分阶段的补查记录用于追溯。
 
-**已接** 表示已从界面或快捷键追到实现，**有差异** 表示行为、范围或入口有变化，**缺口** 表示仍缺对应动作，**待实测** 表示判定依赖实窗或硬件。下文的数字和字节是复测判据。仓库用例链接指向测试函数所在文件，本轮只做静态核对，未运行这些用例。
+**已接** 表示已从界面或快捷键追到实现，**有差异** 表示行为、范围或入口有变化，**待实测** 表示仍需目标环境，**实窗通过** 仅适用于相应的 Windows 窗口操作。表中数字和字节是复测判据。每轮实际运行范围、环境及结果另见[测量记录](PERFORMANCE.md)。
 
-## 集成前优先核对
+## 集成结果与待验范围
 
-| 优先级 | 清单 | 剩余问题与验收决策 |
+| 类型 | 清单 | 当前状态及证据 |
 | --- | --- | --- |
-| P1 | 9.3 | 断开后换口会立即移除旧会话记录，换口前需导出。高亮规则及总开关两版均全局共享，与清单要求的逐页独立冲突。集成者需明确是否接受这两项行为 |
-| P1 | 2.1–2.5、5.1、9.1–9.2 | 用专用设备验证发现、占用、线路、快速释放和拔插取消。实窗记录最小化期间的发送量、停发和速率归零时间。9.1 已有重连计数，仍缺清单要求的成功提示弹窗 |
-| P1 | 6.1–6.4、10.1–10.2 | 实窗验系统文件选择、取消与落盘。用隔离目录验旧配置迁移和正常退出重启。干净离线机另验单文件和真实设备长稳 |
-| P2 | 1.1、4.3、4.6 | 尚缺旧版渲染异常页和零命中时一键恢复全部的按钮。检查器须先选帧，旧版默认显示末帧 |
+| 模拟验证 | 1.1、4.3、4.6、9.1、9.3 | 故障页停止会话，零命中一键恢复，无选择时检查可见末帧。重连有短时提示，改选设备后的日志保留至新连接成功，高亮按标签隔离 |
+| 实窗验证 | 1.2、5.1、6.1–6.4、9.3 | Windows 私有桌面已验证最小尺寸、最小化定时收发与归零、切页、实际文件选择及取消、原始 RX 导出。文件取消重发与持续抓包另有模拟测试，见[实窗回归](WINDOWS_TESTS.md) |
+| 配置和交付 | 10.1–10.2 | 独立进程读写合成的旧配置并重启。便携版检查 PE、受限 PATH 启动、F5 与正常退出。窗口实际跨屏、目标机字体和离线环境见[发布核对表](RELEASE_CHECKLIST.md) |
+| 现场验收 | 1.1–1.2、2.1–2.5、3.4、7.2、9.1–9.2 | 仍需目视冷启、实体键盘与输入法、多屏 DPI、物理串口发现和占用、线路与流控、重开与拔插、真实协议设备连续运行 |
 
 旧版组件名对应 [src/features](../src/features/) 或 [src/layout](../src/layout/) 的同名 `.tsx` 文件。`App` 指 [App.tsx](../src/App.tsx)，`S` 指 [useWorkbenchStore.ts](../src/store/useWorkbenchStore.ts)。原生 `U/`、`A/`、`C/` 分别从 [serialidea-ui](../crates/serialidea-ui/)、[serialidea-app/src](../crates/serialidea-app/src/)、[serialidea-core/src](../crates/serialidea-core/src/) 起算，省略 `.rs`。`::` 后标出函数、类型或动作名。
 
@@ -81,7 +82,7 @@
 
 | 清单与旧版入口 | 状态 | 原生实现与差异 | 复测路径与判据 |
 | --- | --- | --- | --- |
-| 1.1 冷启动 `src/main.tsx` | 待实测 | `A/main::spec`、`main` 设置中文字体、渲染与生命周期。旧 `AppErrorBoundary` 可显示错误堆栈，原生未见同类故障页 | Windows 冷启，计至可交互首帧，目标 1–2 秒，无黑白屏或崩溃。另记窗口出现与 F5 响应耗时 |
+| 1.1 冷启动 `src/main.tsx` | 待实测 | `A/main::spec`、`main` 设置字体、渲染与生命周期。便携版 `recoverable` 用 `U/workbench/recovery::recovery_view` 接管 Rune 可捕获的异常。`A/driver::suspend` 停止会话，作废旧回调，提供不含原始报文的诊断 | 记录窗口出现、F5 成功与目视首帧，旧清单要求 1–2 秒且无黑白屏。故障注入时查停发、日志和草稿保留，缺少有效会话、未确认停机或连续异常时不可继续 |
 | 1.2 标题栏 `TitleBar` | 待实测 | `U/workbench/mod::title` 提供拖动区，`A/main` 使用 Rune 标题栏，最小客户区 960×620 | 实窗拖动、双击最大化和还原、最小化、四边缩至下限、关闭。跨屏检查不同 DPI 下的命中位置和重绘 |
 | 1.3 八面板 `App`、`ToolStripes` | 已接 | `U/workbench/shell::PANELS`、`Panel::toggle` 保持 Alt+1 至 8 顺序，依次为串口、指令、传输、发送器、检查器、示波器、应答、序列 | `idle` 逐一用快捷键和窄条展开、收起。标题栏布局菜单可最大化已展开的面板，Esc 还原 |
 | 1.3 分隔条 `App` | 有差异 | `U/workbench/mod::workspace`、`splitter` 将波形放到终端下方。左、右、发送、波形拖动下限从 210/220/116/150 调为 220/230/125/150，展开封装后发送区下限为 162。`U/workbench/shell::Geometry::fit` 再按剩余空间分配 | 四栏全开并展开封装，缩至最小窗口，拖到两端。双击分隔条最大化面板，F11 最大化终端或还原，核原尺寸及关键按钮仍可达 |
@@ -109,7 +110,7 @@
 | --- | --- | --- | --- |
 | 2.1 发现与默认口 `S.createSession`、`applyPortsList` | 已接 | 补查 3，`A/driver::workbench`、`setup`、`A/events::update_ports`。普通模式约每 2 秒异步枚举，只给未连接且未选口的页依次填入其他页未选的硬件口，不自动打开。旧版启动时若已有设备但记忆口不在列表会改选首口，原生保留记忆口 | 专用机空配置启动，从 Alt+1 展开选口列表看无硬件提示，空页可点“试用模拟口”。插入 USB 后不点刷新，计时至名称、描述出现，目标约 2 秒。复查记忆口失效、已选模拟口、等待重连均不改选。隔离模式的 100 ms 轮询不能验证硬件时延 |
 | 2.2 刷新与选口 `TitleBar`、`PortsPanel` | 已接 | `U/workbench/mod::ports_menu`、`U/panels/mod::left`、`U/panels/ports::port_options` 支持刷新与滚动选口，系统口优先。`A/driver::handle` 将手动刷新交给后台线程 | `idle` 从标题栏和 Alt+1 分别选 LOOP，单选后仍未连接。点连接或按 F5 打开，再按断开。手动刷新并滚至末口，验证模拟拔出和插回 |
-| 2.2 双击直连 `PortsPanel` | 已接 | 补查 3，`U/panels/ports::detected_devices`、`connect_selected`、`view`。未连接时收起下拉框，固定区域显示硬件数和最多三行，可滚动。单击行选中，双击行或已选在线设备的描述连接，模拟口也支持双击描述 | `idle` 单击 WAVE 描述应保持未连接，双击应只开一次。专用机有四个以上端口时滚至第四行，单击核名称，再双击核实际打开的端口。切换前先按 9.3 导出旧记录 |
+| 2.2 双击直连 `PortsPanel` | 已接 | 补查 3，`U/panels/ports::detected_devices`、`connect_selected`、`view`。未连接时收起下拉框，固定区域显示硬件数和最多三行，可滚动。单击行选中，双击行或已选在线设备的描述连接，模拟口也支持双击描述 | `idle` 单击 WAVE 描述应保持未连接，双击应只开一次。专用机有四个以上端口时滚至第四行，单击核名称，再双击核实际打开的端口。按 9.3 核对改选和成功连接两个时间点 |
 | 2.2 参数锁定 `PortsPanel` | 已接 | `U/panels/ports::view`、`U/terminal/state::config`、`A/driver::connect`。正整数波特率或八档常用值，5–8 位、1/2 停止位、N/O/E、无流控、RTS/CTS、XON/XOFF | 测 0、非数字和 115200 8N1 无流控。打开中、已连接、等待重连均锁定选口和线路参数，断开后恢复。打开中可 F5 取消 |
 | 2.3 Modem `PortsPanel` | 已接 | `U/panels/ports::line_toggle`、`C/link::set_rts`、`A/events::apply`。DTR/RTS 可控，硬件流控接管 RTS。CTS、DSR、RI、CD 分高、低、未知 | LOOP 无流控下 RTS→CTS、DTR→DSR，RI 低、CD 高，断开显示横线。另在支持相应信号的设备上实测四输入、两输出和硬件流控 |
 | 2.4 占用与首开失败 `S.connect` | 已接 | `C/session::pump_events` 区分从未打开和断线后重试。`A/events::apply` 将首开错误归为未连接，保留错误详情 | 两页抢同一 LOOP，后开页应报占用，退出打开中且不自动重试。另用外部工具占用专用 COM 口，核驱动报错及释放后可手动打开 |
@@ -165,13 +166,13 @@
 | 4.1 视图 `TerminalView` | 已接 | `U/terminal/mod::toolbar` 提供文本、HEX、HEX+ASCII、DEC、时间戳、全部/RX/TX。中央宽度不足 490 时单键轮换视图。方向需 310，编码、时间和高亮需 375，标准布局给中央区至少留 380 | `fast` 积累数百帧，最小窗同时开左右栏，反复换视图及方向。用 LOOP 混发控制字节和 ASCII，核双列与复制 |
 | 4.2 在线分帧 `S.setFraming` | 有差异 | 分帧从终端移到 Alt+1。`U/panels/ports::view`、`C/session::set_framing`、`C/link::RxAssembler`。旧预设改为手输 0–5000 ms 后回车或应用，等待重连时也可更新 | LOOP 发 `61 0A 62 0A`，换行应拆成两帧，原始按读块，空闲 20 ms 合并间隔内数据，0 按原始输出。5001 应拒绝，纠正后重连查保留 |
 | 4.3 搜索 `src/lib/format.ts`、`App` | 已接 | `U/workbench/mod::show_search`、`U/terminal/filter::accepts`、`U/terminal/state::push`。重复 Ctrl+F 保留词，按方向过滤，可搜时间、RX/TX、正文和双列。支持正则、增量更新及上一条/下一条 | 搜时间戳片段，再用 `fast` 搜 `ERROR`。核命中帧数/来源帧数、滚过 4096 帧后的更新、Enter 和 Shift+Enter 定位。非法正则应有错误提示 |
-| 4.3 恢复全部 `TerminalView` | 缺口 | 旧版零命中时可点“恢复显示全部”，`U/terminal/mod::view` 缺此入口 | 选 RX 后搜不存在的词。结束筛选只清查询和正则，须再点方向或用 Ctrl+K 选“终端显示全部方向” |
+| 4.3 恢复全部 `TerminalView` | 已接 | `U/terminal/mod::restore_all` 在无匹配时提供“恢复显示全部”，清空关键字、正则与方向，保持当前冻结状态和搜索栏 | 选 RX 后搜不存在的词，点击恢复，核对 TX 和 RX 同时可见。冻结时仍为原有快照。完全空的日志与筛选零结果应有不同的引导 |
 | 3.5、4.3 跨包中文 | 已接 | `U/terminal/raw::RawText` 按 TX/RX 分开解码。原始分帧的文本视图将字符归到收齐字节的帧。普通词能跨包，终端正则逐帧匹配。旧终端按包解码 | `idle` 选 GBK，改原始再连接。前三次读到 `CE`、`C2 B6`、`C8 …`，应能搜“温度”定位到第三帧。切 HEX 或逐帧检查时保留原字节 |
 | 4.4 视口高亮 `TerminalView`、`S.resetHighlightRules` | 已接 | 终端笔形按钮打开左栏。`U/panels/library/rules::highlights`、`A/library::highlights` 校验、排序、重编译、恢复默认并开启。`U/terminal/packet::marked` 以彩色粗体标记匹配段 | 发 `ERROR WARN OK AA 55 TEMP=42`，核红、琥珀、绿。新增蓝色字面 `AA 55`、紫色正则 `TEMP=\d+`。拒绝 `(` 和 `(?<=a)b`。切单条和总开关、删除、恢复三组默认，快速滚动并换主题 |
 | 4.5 跟随与冻结 `S.toggleFreeze` | 已接 | `U/terminal/interaction::scrolled`、`toggle_follow`、`U/terminal/state::freeze`。上滚暂停跟随，回到底部恢复。冻结保留快照，后台继续收数 | `fast` 冻结并等待历史换一轮，画面应稳定，RX 仍增。拖选历史后恢复，开启跟随应回到最新帧。波形暂停另测 |
 | 4.5 复制与阅读 `S.copyLog` | 有差异 | 工具栏复制当前全部匹配帧，`U/terminal/state::format_rows` 给时间加方括号、末行也换行。`U/terminal/clipboard::context` 支持选区、HEX、转义 ASCII、原始字节 | 拖选或 Shift 扩选，列表获焦时 Ctrl+C 复制选区、Ctrl+A 全选。右键复制原始字节，纯文本粘贴为 HEX。Ctrl+B 加书签，F2/Shift+F2 导航。双击长帧展开，核尾部，Esc 返回 |
 | 4.5 清空 `S.clearLog` | 已接 | `C/session::clear_log`、`U/terminal/state::clear` 清除日志、冻结、选帧、书签、计数及速率。`A/events::apply` 过滤旧会话和清空前的迟到批次 | LOOP 收 A、冻结、连续清两次，再发 B 只见 B。另在高速流下重复，核旧帧不回流，波形有独立清空动作 |
-| 4.6 检查器 `InspectorPanel` | 有差异 | `U/panels/mod::inspector`、`page_value` 需选帧。旧版无选中或已淘汰时看末帧，现选帧离开可见集合后清除。HEX/DEC 每页 96 字节，UTF-8/GB18030 每页 192 个字符 | 先按 Alt+5 看空态，再单击长帧。核编号、方向、时间和长度。四种格式翻页后复制均应得到整帧。筛掉或淘汰所选帧后复查 |
+| 4.6 检查器 `InspectorPanel` | 已接 | `U/terminal/state::inspected_frame` 优先选中帧。没有选择或选中帧被筛掉、淘汰时显示可见末帧。`U/panels/mod::inspector` 的 HEX/DEC 每页 96 字节，UTF-8/GB18030 每页 192 个字符 | 按 Alt+5，核对空态、末帧跟随、选中固定和筛掉后的回退。用 64 KiB 长帧检查分页，四种格式均应可复制整帧。新帧不得复用旧页码 |
 | 4.6 校验和数值 `inspect_bytes` | 已接 | `U/panels/mod::inspect_frame`、`C/highlight::inspect_bytes`。支持逐项复制，显示 u16/u32/f32 双字节序及 i16 LE | 无结束符发 `123456789`，核 XOR/SUM/LRC/MAXIM 为 `31 DD 23 A1`，Modbus LE、CCITT、CRC32 为 `37 4B`、`31C3`、`CBF43926`。`00 00 80 3F` 的 f32 LE 为 1，单字节缺项应为横线 |
 
 <details>
@@ -196,14 +197,14 @@
 
 | 清单与旧版入口 | 状态 | 原生实现与差异 | 复测路径与判据 |
 | --- | --- | --- | --- |
-| 5.1 后台定时 `S.toggleAutoSend` | 待实测 | `A/driver::send` 编码一次，`C/session::start_auto_send` 用独立线程按间隔调度，`stop_auto_send` 取消并回收 | 实窗 LOOP，单字节 A、无结束符、50 ms。记起始 TX，最小化 15 秒再还原，增量应接近 300 B。停止后查 TX 不再增长 |
-| 5.1 速率归零 `StatusBar` | 待实测 | `C/session::RateTracker::sample` 按约 1 秒窗口算字节差。停发前的字节仍可能落在下一次采样，停止动作不直接清速率 | 在不同采样时刻停发，分别记停止点击、最后一帧和速率归零时间。清单要求 1 秒内归零，超时单独报差异 |
+| 5.1 后台定时 `S.toggleAutoSend` | 实窗通过 | `A/driver::send` 编码一次，`C/session::start_auto_send` 用独立线程按间隔调度，`stop_auto_send` 取消并回收 | 实窗 LOOP，单字节 A、无结束符、50 ms。记起始 TX，最小化 15 秒再还原，增量应接近 300 B。停止后查 TX 不再增长 |
+| 5.1 速率归零 `StatusBar` | 实窗通过 | `C/session::RateTracker::sample` 用 750 ms 滑动窗口，约每 160 ms 更新，停止后继续采样至空闲。收发分别统计 | 还原后立即或延迟 500 ms 停发。核对最后 TX、两向归零均在要求内，计数不再增且速率不反弹。详见[实窗回归](WINDOWS_TESTS.md) |
 | 5.2 间隔与互斥 `ComposerPanel`、`S.runSequence` | 已接 | `U/composer/mod::timer` 在窄窗仍显示间隔，运行中只读，停止后校验 1–3600000 ms。`C/session::send_file`、`start_sequence` 都会取消定时。原生在序列或文件执行期间还拦截手发 | 停止后试 0、abc、3600001，启动应拒绝并提示范围。分两次开定时后发文件、跑序列，核旧帧停发。两任务互斥，结束后可重开定时 |
 
 <details>
 <summary>仓库用例 · 4 项</summary>
 
-以下用例未覆盖真实窗口最小化 15 秒。
+以下是核心与输入测试。另用[实窗定时探针](../tests/regression/minimized.cs)记录完整 15 秒的最小化发送量和归零时间。
 
 - 5.1 定时启停　[`auto_send_dispatches_periodically_and_stops_immediately`](../crates/serialidea-core/src/session.rs)
 - 5.1 空闲与清空时的速率　[`rate_tracker_computes_throughput_and_zeroes_on_idle_or_clear`](../crates/serialidea-core/src/session.rs)
@@ -220,7 +221,7 @@
 | 6.2 流式发送 `ComposerPanel`、`TransferPanel` | 已接 | `U/composer/files::shortcuts`、`progress` 和 `U/panels/files::panel` 显示进度、停止。`C/link::file_chunk_size_for_baud`、`step_file_transfer` 分 256–4096 B 块直发原文件，跳过所有发送器附加项 | LOOP 发 50–200 KB 文件，观察进度、RX 回显和响应性。中途停止，再重发并比较抓包字节。若模拟已发完，专用低速回环口另验取消及状态释放 |
 | 6.3 持续抓包 `S.toggleCapture` | 有差异 | 入口集中在 Alt+3，可见目标路径和停止按钮，底栏显示抓包状态。缺旧终端快捷按钮。`C/link::record_received` 在分帧前持续写原始 RX | 选新文件，等“记录中”再发已知字节。收齐后停写，文件仅含 RX。另用 BURST 验超过 4096 帧仍连续写入，检查写入失败提示 |
 | 6.4 三种历史导出 `S.exportSessionLog` | 已接 | 旧 [commands.rs](../src-tauri/src/commands.rs) 的 `export_log` 和原生 `A/files::write_log` 均读取核心历史。Alt+3 可导完整 TXT、仅 RX 文本、仅 RX BIN，Ctrl+K 提供完整 TXT 和 RX BIN。旧终端下拉入口已迁移 | 三种均取确认路径时核心最近 **4096 帧**，先按收发合计截取，再筛 RX。终端冻结、方向、搜索和界面跳批不限定此范围。需要长时完整 RX 时用 6.3 |
-| 6.4 当前视图与编码 `S.copyLog` | 已接 | 新增“当前视图 · TXT”，取 `U/terminal/state::copy_log`。历史 TXT 使用 `C/codec::text_lines`，按当前视图、时间和解码设置写 UTF-8。原始文本对两个方向分别续接多字节字符 | 用 3.5 的“温度”复核两种 TXT 与界面，再按 `CE`、`C2 B6`、`C8` 分三次收发，核字符出现在补齐的帧。BIN 应逐字节保留 `CE C2 B6 C8` |
+| 6.4 当前视图与编码 `S.copyLog` | 已接 | 新增“当前视图 · TXT”，用 `U/terminal/state::view_snapshot` 固定确认时的筛选与冻结范围，在后台逐行写出。历史 TXT 使用 `C/codec::text_lines`，按当前视图、时间和解码设置写 UTF-8。原始文本对两个方向分别续接多字节字符 | 用 3.5 的“温度”复核两种 TXT 与界面，再按 `CE`、`C2 B6`、`C8` 分三次收发，核字符出现在补齐的帧。BIN 应逐字节保留 `CE C2 B6 C8` |
 | 补充　对话框与退出 | 已接 | `U/composer/files::FileTask::choose` 生成带时间戳的默认名，校验设备变化与重连次数。`A/files::Jobs::run` 复核页和连接代次，`export` 先写临时文件再替换，`Jobs::drop` 等待后台任务 | 实窗验取消、中文路径、同名覆盖和不可写目录。确认前切换到另一页或重连，旧回调应拒绝。导出确认后立即清空、关页或退出，文件应保留确认时快照 |
 
 **区分导出范围的最小复测**　LOOP 用文本视图、原始分帧，关闭时间、结束符和自动应答。清空后发 A，等回显，选仅 RX、搜 A 并冻结。再发 B，等 RX 合计为 2 B。此时分别保存到新文件。
@@ -235,7 +236,7 @@
 <details>
 <summary>仓库用例 · 8 项</summary>
 
-以下用例使用临时文件、无头界面或注入的对话框返回值。
+以下用例使用临时文件、无头界面或注入的对话框返回值。另有[系统文件框实测](../tests/regression/DIALOGS.md)，覆盖中文文本载入、取消保留草稿、发送二进制、取消导出和确认 RX BIN 后逐字节比对。
 
 - 6.1 异步载入与草稿保护　[`load_returns_to_the_original_draft_only_while_its_device_and_ticket_match`](../tests/scripts/send_tests.rs)
 - 6.1 取消、非法 UTF-8 与超长文本　[`load_dialog_cancel_invalid_utf8_and_large_text_preserve_whole_input`](../tests/scripts/send_tests.rs)
@@ -255,9 +256,10 @@
 | 7.1 文本协议 `PlotterView` | 已接 | Alt+6，`U/plotter/controls::toolbar` 保留窄窗协议键，轮换自动、文本、JustFloat。`C/plotter::parse_text_line` 支持键值、CSV 和 FireWater | LOOP 展开图，文本加 LF，分组多次发 `temp:25.5,hum=60.1`、`1.2, 3.4, 5.6` 和 `telemetry: 1,2`，核通道名称、数值及实时曲线 |
 | 7.2 JustFloat `PlotterView` | 已接 | `C/plotter::PlotStreamDecoder::append` 支持分片，`A/driver::choose` 为 FLOAT 预选 JustFloat 及原始分帧 | `float` 看三通道。另起 LOOP 指定 JustFloat，HEX 无结束符反复发送 `00 00 80 3F 00 00 00 40 00 00 80 7F`，应得到 1 和 2。真实 MCU 另测 |
 | 7.3 悬停、缩放、图例 `PlotterView` | 有差异 | `U/plotter/graph::grid` 绘十字线，`U/plotter/state::WINDOWS` 提供 50/100/200/300/500/1000/2000 点，默认 200，旧默认 300。`U/plotter/mod::readouts`、`statistics` 按空间显示端点、读数及统计 | `wave` 悬停看数值，点图例隐藏再恢复。滚轮以指针为中心缩放，拖动回看历史，返回最新。窄窗和双侧栏下再测控制项 |
-| 7.3 暂停、收起与清空 `S.configureSessionPlotter` | 有差异 | 旧版只对活动页启用。原生 `A/driver::handle` 的 `SetPlot` 作用于已有连接的各页，协议、暂停和导航逐页保留。`C/session::configure_plotter` 启用或换协议可回放保留的 RX | `all` 暂停 WAVE，切到 FLOAT 再回，核快照不漂移、RX 仍增。恢复后清图、清终端，核无旧批次回流或卡顿。另验收起再展开、切协议解除暂停 |
-| 7.3 实时与暂停 CSV `PlotterView.handleExportCsv` | 已接 | 示波器和 Alt+3 均可导出。`A/files::Jobs::run` 实时读核心 `plot_series`，暂停读冻结快照。`C/plotter::PlotSeries::to_csv` 导出全部保留采样，最多 2000 点，含隐藏通道 | 用三列 CSV 输入超过 50 点，缩为 50、隐藏一路。核表头 `seq,time,CH1,CH2,CH3`，行数含窗口外采样。暂停后持续输入，两次导出应相同，恢复后再导应更新 |
+| 7.3 暂停、收起与清空 `S.configureSessionPlotter` | 有差异 | 旧版只对活动页启用。原生 `A/driver::handle` 的 `SetPlot` 作用于已有连接的各页，协议、暂停和导航逐页保留。`C/session::configure_plotter` 启用或换协议可回放最近一次清图之后保留的 RX。重连时丢弃旧半包，曲线留出断点 | `all` 暂停 WAVE，切到 FLOAT 再回，核快照不漂移、RX 仍增。恢复后清图、清终端，核无旧批次回流或卡顿。另验收起再展开、切协议解除暂停 |
+| 7.3 实时与暂停 CSV `PlotterView.handleExportCsv` | 已接 | 示波器和 Alt+3 均可导出。`A/files::Jobs::run` 实时读核心 `plot_series`，暂停读冻结快照。`C/plotter::PlotSeries::to_csv` 导出全部保留采样，最多 2000 点、64 个通道，含隐藏通道。通道名最长 128 字节，包含逗号或引号时按 CSV 转义 | 用三列 CSV 输入超过 50 点，缩为 50、隐藏一路。核表头 `seq,time,CH1,CH2,CH3`，行数含窗口外采样。暂停后持续输入，两次导出应相同，恢复后再导应更新 |
 | 补充　测量、量程与 PNG | 已接 | `U/plotter/state::drag`、`U/plotter/chart::measurement`、`interval` 支持 A/B 游标和差值。`A/image_export::start` 后台保存当前画面，含主题、量程、图例和测量 | 依次单击放 A/B，拖动核 Δ#、Δt、ΔY。手填量程下限应小于上限，切换通道颜色、粗细、隐藏和主题。核 PNG 对应当前窗口，切页后旧对话框不得写错会话 |
+| 补充　超宽与高速波形 | 已接 | 文本、FireWater 和 JustFloat 共用通道上限。超出时提示，核心原始日志不裁剪，每批待显示波形只留最近 2000 点 | 发送 65 路和超长名称，核对提示及原始字节。清图后收起、展开或切协议，不应复活旧数据。断线前后各送半包，不得拼成一个样本 |
 
 <details>
 <summary>仓库用例 · 8 项</summary>
@@ -278,7 +280,7 @@
 | 清单与旧版入口 | 状态 | 原生实现与差异 | 复测路径与判据 |
 | --- | --- | --- | --- |
 | 8.1 规则编辑 `AutoReplyPanel.handleSave` | 已接 | Alt+7，`U/panels/library/rules::rule_editor`、`A/library::replies`。新规则默认启用、延迟 10 ms、可省名。匹配支持文本、HEX、正则，回复支持文本、HEX、DEC。列表显示收发模式、校验和结束符，支持排序。延迟范围 0–10000 ms，越界时旧版取边界值，原生拒绝保存 | 新建三类规则，分别设 0、50 ms。试奇数 HEX、非法正则、无效回复和超范围延迟，核中文提示、保留编辑内容、原规则未改变。换回复模式复查结束符 |
-| 8.1 应答与计数 `S.setSessionAutoReply` | 已接 | `C/automation::ingest_rx`、`take_due_replies` 与 `C/session::dispatch_ready_replies`。全局规则，逐页开关及命中数。每规则至多一条待发，40 ms 冷却并抑制近期回显。成功入发送队列计一次 | 启用本会话，隔开触发，检查延迟、TX、命中与重置。设长延迟后分别关会话开关、禁用、删除或修改规则，旧待发应取消。计数不能替代线上实际回复确认 |
+| 8.1 应答与计数 `S.setSessionAutoReply` | 已接 | `C/automation::ingest_rx`、`take_due_replies` 与 `C/session::dispatch_ready_replies`。全局规则，逐页开关及命中数。每规则至多一条待发，40 ms 冷却并抑制近期回显，防止回环上多条应答互相触发。成功入发送队列计一次 | 启用本会话，隔开触发，检查延迟、TX、命中与重置。设长延迟后分别关会话开关、禁用、删除或修改规则，旧待发应取消，迟到的计数也不能恢复已清零或删除的记录。计数不能替代线上实际回复确认 |
 | 8.2 跨包匹配 `AutoReplyPanel` | 已接 | `C/rx_stream::RxAnalysisStream`、`StreamPatternState::find_new_match` 在有界接收流中匹配，文本、HEX、正则均可跨包。与 4.3 终端显示搜索范围不同 | LOOP 原始或空闲 10 ms。设 `PING`→`PONG`、50 ms、无结束符，先发 `PI`，等 RX 再发 `NG`，应只回一次。另测 `AA` 和 `55` 两包、正则 `ID=\d+` 分两包 |
 | 8.3 创建与排序 `SequencePanel.moveStep` | 已接 | Alt+8，`U/panels/library/sequences::edit_sequence`、`edit_step`、`A/library/sequences::change`。支持自动命名，默认失败即停。新步骤默认启用，延迟 150 ms、超时 1000 ms，可从发送器带入。每组最多 256 步。循环 0–9999，0 为无限 | 新建两组，增改删步骤和序列，试上下移动、禁用、搜索、非法期望。延迟 0–3600000 ms，超时 50–3600000 ms。查看 TX 顺序，停用步骤不计入结果 |
 | 8.3 执行与失败策略 `S.runSequence` | 已接 | `C/automation::run_sequence_loop`、`U/panels/library/sequences::summary` 按序列 ID 显示步骤、详情、轮次、通过与失败。修改方案后旧汇总失效 | LOOP 四步都发 `HELLO`，期望依次为空、文本 `HELLO`、正则 `HE[L]+O`、文本 `NO_MATCH`，末步超时 400 ms。两轮继续应 6 过 2 败，失败即停应首轮 3 过 1 败 |
@@ -303,11 +305,11 @@
 | 清单与旧版入口 | 状态 | 原生实现与差异 | 复测路径与判据 |
 | --- | --- | --- | --- |
 | 9.1 掉线与恢复 `S.handleBatch` | 已接 | `C/session::pump_events`、`process_reconnects_for_ports` 按原端口名重开，重试失败仍等待。`A/events::offline`、`apply` 清运行标志、线路和速率，自动重连保留历史 | WAVE 启用重连，分别在定时、序列、发文件和抓包期间模拟拔出。核任务停止，5 秒后插回，旧日志仍在，可继续收发。核序列中断后无“运行中”残留。再测 FLAKY 两次失败后恢复 |
-| 9.1 成功提示 `S.showToast` | 缺口 | `A/events::apply` 在重连成功后清错误并累加次数，`U/workbench/mod::footer` 显示“重连 n”，未见旧版“已自动重连”弹窗 | 实物拔出等 5 秒再插回，计时至同名口恢复，目标约 2 秒。分别记录连接状态、次数、是否弹提示和续收。设备改号时须重新选口 |
+| 9.1 成功提示 `S.showToast` | 已接 | `A/events::apply` 重连成功后清错误、累加次数。`U/workbench/shell::reconnected` 显示约 2.5 秒的“端口 已自动重连”，不占焦点。关页、代次变化或再次掉线时撤销 | WAVE 模拟拔出、插入，切去其他标签编辑，核对端口提示、原页续收与草稿。实物拔出等 5 秒再插回，计时至同名口恢复，目标约 2 秒。设备改号时需重新选口 |
 | 9.2 取消等待 `PortsPanel` | 已接 | `A/driver::connect` 处理取消按钮或 F5，`C/session::set_session_auto_reconnect` 处理关闭开关，覆盖等待和正在重开两种状态 | 两轮进入等待，分别点取消和关开关，插回后保持未连接。补查 1 的开关用例还核对错误清除、RX 不增、手动连接后重连次数为零。另在插回瞬间取消或关页，再并发刷新，核无重复打开或残留等待 |
 | 9.3 并发与释放 `S.closeSession` | 已接 | `A/events::apply` 按页 ID、连接代次分发，日志和波形另有独立清空版本。`A/driver::handle` 关页调用 `C/session::remove_session` | `all` 各页设不同搜索、方向、冻结、草稿及会话应答，交替核对日志、速率、图和计数。打开中和已连时分别关页，另一页立即复用同口 |
-| 9.3 断开后换口 `S.updateSession` | 有差异 | 旧版只改选口，手动连接成功后清空日志。原生 `A/driver::handle` 的 `Choose` 在换成不同端口时即移除原会话，清日志、波形、应答开关和命中。模拟口切硬件时还会用记住的硬件设置重建标签内容 | LOOP 发 A，断开但不换口时先导出。再换 WAVE 且不连接，旧记录已清。若必须保留历史，另建标签选新口 |
-| 9.3 高亮与共享边界 `S.highlightRules` | 有差异 | `U/workbench/model::Model` 持有全局高亮规则及总开关，两版一致，清单要求的逐页独立尚未实现。主题、面板布局、库、槽位和空闲页的序列选择也共享，运行页按执行中的序列 ID 定位，`A/driver::switch` 会关闭编辑器 | A 关高亮或改规则，B 也变。对照 A 的搜索、书签、波形暂停和会话应答开关，B 应不变。验收记录须单列高亮差异，切页前保存库编辑 |
+| 9.3 断开后换口 `S.updateSession` | 已接 | `A/driver::handle` 和 `A/events::apply` 分开处理选口与打开。改选后标识旧数据来源，保留原会话日志和导出能力。新口打开失败时仍可导出，成功时才重置。模拟转硬件会清发送草稿、恢复硬件表单 | LOOP 发 A，手动断开后选 WAVE，未连接及占用失败时查看旧日志并导出 RX。成功打开 WAVE 后换成新记录。自动重连仍保留历史 |
+| 9.3 高亮与共享边界 `S.highlightRules` | 有差异 | 旧版全局高亮改为逐页独立。各页修改开关和规则时分别更新新页及重启的默认值。已有页保持自己的配置。主题、面板布局、指令库、槽位、应答规则及序列定义共享 | A 修改规则，B 关高亮，复查两页搜索、书签、波形暂停和应答开关互不干扰。新建 C 应用 A 的最新规则和 B 的关闭状态。在 A 保存并重启，不应把开关改回去 |
 
 **吞吐记录分三项**　高负载时同时记录端口、波特率、时长及编号连续性。持续抓包、核心历史和界面视图的数据路径不同，单看状态栏一项无法判断端到端是否完整。
 
@@ -343,7 +345,7 @@
 | 10.1 设备设置 `S.persistFromSession` | 已接 | `A/driver::observe_device` 在切页、关页、换口前采集硬件表单。`A/preferences::DeviceDraft::settings` 对无效字段保留上次有效值。模拟口和空口跳过硬件设置更新。`A/driver::save` 会先刷新待写内容再返回输入错误 | 临时配置中改硬件页 A 的波特率、收发模式、编码、分帧、跟随、时间、自动重连和封装，切到模拟页 B 后保存重开，核 A 的有效修改仍在。另把间隔、帧头改坏并拖动分栏，Ctrl+S 应提示无效字段，其余有效值和布局仍保存 |
 | 10.1 库、槽位、备份 `S.init` | 已接 | `C/settings::read_config_contents` 依次读取 SerialIDEA 和 ComTester，每处先主文件再 `.bak`。沿用 `settings.ini`（含槽位）、`commands.json`、`highlights.json`、`autoreply.json`、`sequences.json` 和 `layout.json` | 仅用合成旧配置。增改各库、含中文换行的槽位及序列顺序，退出重启比对。再试损坏主文件、有效备份、仅有旧目录及写入失败，核旧库可恢复 |
 | 10.1 外观与面板 `S.scheduleLayoutSave` | 有差异 | 旧面板延迟 250 ms 写。`A/preferences::worker` 在连续改动停止 350 ms 后写，Ctrl+S 或正常退出显式刷新。`C/settings::NativePreferences` 独立写 `rune.json`，保存浅色模式、高亮总开关和封装栏展开状态。补查 1 在 `A/main::main` 创建窗口时同步 Rune 配色 | 切浅色，改四栏开关及尺寸，快速拖动后立即退出再开。停在高亮编辑侧栏时，`WorkbenchLayout::clamped` 将其保存为串口栏。两版均不恢复整组工作会话及运行中的任务 |
-| 10.1 窗口还原 `src-tauri/src/lib.rs` | 待实测 | 旧 `run` 可单独恢复宽高，并检查窗口中心是否在屏内。`A/main::main` 仅在宽、高、x、y 齐全时传入 Rune 窗口位置，否则居中。最大化另存 | 隔离普通模式下复测位置、尺寸、最大化、负坐标、拔副屏、跨 DPI 和仅含宽高的旧布局。模拟模式不读写用户配置，不能验证此项重启 |
+| 10.1 窗口还原 `src-tauri/src/lib.rs` | 待实测 | `A/main::centered_options` 按物理像素恢复仅有宽高的旧布局。完整位置传给 Rune，保留负坐标。`remember_placement` 在最小化、最大化时记录还原框，避免覆盖正常尺寸 | 独立进程读写和合成位置测试覆盖旧布局与备份恢复。另需在多屏上核对最大化、负坐标、拔副屏、跨 DPI 和居中显示。模拟模式不读写用户配置 |
 | 10.2 单文件与产线 | 待实测 | 原生目标为 x64 MSVC 静态 CRT，不再需要旧版的 WebView2 安装步骤。依赖检查入口为 [imports.ps1](../tests/regression/imports.ps1) 的 `Get-RunePeImports` | 在干净、无 WebView2 的离线专用机只复制已核哈希的 EXE。核启动、中文字体及输入法，再接授权的产线设备，记驱动、协议、波特率、时长、异常和吞吐三项 |
 
 <details>
@@ -358,9 +360,30 @@
 
 </details>
 
-## 最终验证记录（集成者填写）
+## 集成回归与现场验收
 
-本次矩阵只定位实现、仓库用例和剩余差异。未编译、未运行模拟或实窗、未连接硬件、未读写用户配置。请按最终候选提交重新核对变更，运行记录和截图放在 `target/rune-qa/`，在[验收清单](ACCEPTANCE_CHECKLIST.md)填写结论。
+[测试指南](TESTING.md)给出逐项复现命令。[测量记录](PERFORMANCE.md)按实际构建、运行方式及测量口径列出结果。实物、系统输入法、多屏和离线环境由[发布核对表](RELEASE_CHECKLIST.md)单列，未将模拟结果计作硬件验收。
+
+<details>
+<summary>补充回归用例 · 15 项</summary>
+
+- 窗口异常后停机及返回　[`rendering_failure_stops_serial_workers_and_can_return_to_the_retained_log`](../tests/scripts/recovery.rs)
+- 零命中恢复　[`restore_all_clears_direction_query_and_regex_without_thawing_or_closing_search`](../tests/scripts/inspector.rs)
+- 检查器回退至可见末帧　[`inspector_tracks_visible_tail_until_selection_and_falls_back_on_filter_or_eviction`](../tests/scripts/inspector.rs)
+- 停发与最后一次回显　[`timer_stop_accounts_for_the_last_inflight_echo_without_a_rate_rebound`](../crates/serialidea-core/src/session.rs)
+- 清图边界　[`clearing_the_plot_does_not_replay_old_log_rows_when_toggling_or_changing_protocol`](../crates/serialidea-core/src/session.rs)
+- 超宽波形与日志　[`oversized_channel_warning_survives_replay_and_clears_without_affecting_log_bytes`](../tests/scripts/quality_additions.rs)
+- 重连半包与回放　[`live_and_rebuilt_plot_do_not_concatenate_partial_samples_across_reconnect`](../tests/scripts/quality_additions.rs)
+- CSV 通道名转义　[`firewater_csv_keeps_embedded_delimiters_inside_their_column`](../crates/serialidea-core/src/plotter.rs)
+- 多规则回环　[`delayed_echo_does_not_rearm_itself_or_chain_to_a_second_rule`](../crates/serialidea-core/src/automation.rs)
+- 删除后拒绝过期计数　[`queued_hits_never_restore_deleted_rule_counters`](../tests/scripts/quality_additions.rs)
+- 后台重连提示　[`background_reconnect_is_announced_without_changing_the_active_tab_or_draft`](../tests/scripts/quality_additions.rs)
+- 切换端口仍可导出　[`choosing_a_device_preserves_exportable_history_until_a_successful_open`](../tests/scripts/quality_additions.rs)
+- 新标签的默认高亮　[`new_tabs_inherit_only_the_last_successful_edit_of_each_setting`](../tests/scripts/highlight_tabs.rs)
+- 配置迁移及重启　[`normal_exit_migrates_and_restores_preferences`](../tests/scripts/relaunch.rs)
+- 位置与旧版尺寸　[`placement_restores_unpositioned_layout_and_preserves_normal_bounds_when_minimized`](../tests/scripts/relaunch.rs)
+
+</details>
 
 | 验证层次 | 最终需要记录的内容 | 结果 |
 | --- | --- | --- |
