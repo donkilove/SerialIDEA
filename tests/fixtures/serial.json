@@ -1,0 +1,9 @@
+[
+  { "tx": true,  "data": "AT+GMR\r\n" },
+  { "tx": false, "data": "+VERSION: SerialIDEA SIM 1.0\r\n" },
+  { "tx": false, "data": "OK\r\n" },
+  { "tx": false, "data": "WARN  温度接近阈值  79.2 °C\r\n" },
+  { "tx": false, "data": "ERROR  sensor 02  timeout\r\n" },
+  { "tx": true,  "data": "PING\r\n" },
+  { "tx": false, "data": "PONG\r\n" }
+]

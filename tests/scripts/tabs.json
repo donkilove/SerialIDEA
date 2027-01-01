@@ -1,0 +1,10 @@
+[
+  {"t":0.04,"hold":0.02,"key":"new"},
+  {"t":0.10,"hold":0.02,"key":"port-picker"},
+  {"t":0.16,"hold":0.02,"key":"port-SIM:FLOAT","wait_s":2},
+  {"t":0.22,"hold":0.02,"key":"tab-0"},
+  {"t":0.28,"hold":0.02,"key":"close-1"},
+  {"t":0.34,"type":"key","name":"t","cmd":true},
+  {"t":0.40,"hold":0.02,"key":"tab-0"},
+  {"t":0.46,"hold":0.02,"key":"port-picker"}
+]

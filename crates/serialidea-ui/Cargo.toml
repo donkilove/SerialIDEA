@@ -1,0 +1,13 @@
+[package]
+name = "serialidea-ui"
+version = "0.2.0"
+edition = "2024"
+license-file = "../../LICENSE"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+rune.workspace = true
+rune-kit.workspace = true
+serialidea-core.workspace = true
