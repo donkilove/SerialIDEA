@@ -119,7 +119,9 @@ function Assert-RuneSoakResult($State, [string]$Stdout, [int]$Seconds) {
         throw "Missing or mismatched completed line for $Seconds seconds"
     }
     if ($State.LossObserved) { throw 'Core byte loss or UI batch skips detected. See throughput.csv' }
-    if ($last.FastMeasuredBytes -lt 80000L * $Seconds -or !$last.Switches -or ($Seconds -gt 10 -and !$last.Hotplugs)) {
+    if ($last.MeasuredMilliseconds -lt 1000L * $Seconds -or
+        $last.FastMeasuredBytes -lt 80L * $last.MeasuredMilliseconds -or
+        !$last.Switches -or ($Seconds -gt 10 -and !$last.Hotplugs)) {
         throw 'Missing FAST throughput, tab switches or expected reconnection'
     }
     if ($null -ne $last.FastInitialBytes -and (

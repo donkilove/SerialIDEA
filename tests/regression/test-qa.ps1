@@ -18,6 +18,9 @@ function Assert-RuneRejection([scriptblock]$Action, [string]$Pattern) {
 }
 
 $run = New-RuneRunDirectory 'selftest'
+Assert-RuneRejection {
+    & (Join-Path $PSScriptRoot '../../scripts/stress-rune.ps1') -TestExe 'unused.exe' -Optimized
+} 'Omit -TestExe'
 $build = Join-Path $run 'build.json'
 $hash = 'a' * 64
 $revision = 'c' * 40
@@ -75,6 +78,17 @@ if ($measured.FastMeasuredBytes -ne 4607990000L -or $measured.FastMeanBytesPerSe
 }
 Assert-RuneRejection { ConvertFrom-RuneSoakLine "$final initial_rx=9000000000 elapsed_ms=50000000" } 'Invalid measurement window'
 Assert-RuneRejection { ConvertFrom-RuneSoakLine "$final elapsed_ms=50000000" } 'Invalid measurement window'
+# Extra elapsed time cannot be ignored when checking 80,000 B/s. The
+# startup count must not help a nominal-duration test pass either.
+$window = "$final initial_rx=608000000 at_tx=4 hits=1 loop_rx=8 loop_tx=8"
+foreach ($ms in 49999999, 50000000, 50000001) {
+    $metrics.Latest = ConvertFrom-RuneSoakLine "$window elapsed_ms=$ms"
+    if ($ms -eq 50000000) {
+        Assert-RuneSoakResult $metrics $stdout 50000
+    } else {
+        Assert-RuneRejection { Assert-RuneSoakResult $metrics $stdout 50000 } 'FAST throughput'
+    }
+}
 foreach ($bad in $final.Replace('lost=0','lost=42'), $final.Replace('ui_skipped=0','ui_skipped=7')) {
     $metrics.Completions = 0
     $metrics.LossObserved = $false

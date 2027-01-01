@@ -4,14 +4,17 @@
 param(
     [Alias('SoakSeconds')][ValidateRange(3,86400)][int]$Seconds = 28800,
     [Alias('ExePath')][string]$TestExe,
+    [switch]$Optimized,
     [ValidateRange(1,300)][int]$SampleSeconds = 5,
     [ValidateRange(1,3600)][int]$GraceSeconds = 120,
     [switch]$KeepExe
 )
 $ErrorActionPreference = 'Stop'
+if ($Optimized -and $TestExe) { throw '-Optimized builds a new test binary. Omit -TestExe to use it.' }
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'tests/stress/process.ps1')
 . (Join-Path $root 'tests/stress/soak.ps1')
+. (Join-Path $PSScriptRoot 'rune-build-info.ps1')
 
 $caseName = 'tests::five_simulators_remain_independent_and_bounded_under_load'
 $run = New-RuneRunDirectory 'stress'
@@ -28,6 +31,8 @@ $summary = [ordered]@{
     Directory = $run
     Case = $caseName
     RequestedSeconds = $Seconds
+    TestBuild = if ($TestExe) { 'external' } elseif ($Optimized) { 'cargo-test-opt2' } else { 'cargo-test' }
+    SourceRevision = 'unknown'
     TestSha256 = $null
     StartedUtc = $null
     ProcessId = $null
@@ -45,8 +50,15 @@ $summary = [ordered]@{
 Write-Host "To cancel this run, press Ctrl+C or create $stopFile"
 try {
     if (!$TestExe) {
+        $revision = Get-SerialIdeaRevision $root
         $cargo = (Get-Command cargo.exe -CommandType Application | Select-Object -First 1).Source
         $buildEnv = @{ CARGO_BUILD_JOBS = '1'; CARGO_TARGET_DIR = (Join-Path $root 'target') }
+        if ($Optimized) {
+            # Keep the devtools window and the ordinary test profile reusable.
+            $buildEnv.CARGO_TARGET_DIR = Join-Path $root 'target/soak-opt'
+            $buildEnv.CARGO_PROFILE_TEST_OPT_LEVEL = '2'
+            $buildEnv.CARGO_PROFILE_TEST_DEBUG = '0'
+        }
         $argsBuild = 'test --offline --locked -p serialidea-app --bin serialidea-rune --no-run --message-format=json-render-diagnostics'
         $build = Join-Path $run 'cargo'
         Write-Host "Building test binary. See $build.stderr.log"
@@ -58,6 +70,7 @@ try {
         Stop-RuneProcess $child
         $child = $null
         $TestExe = Get-RuneTestArtifact "$build.stdout.log"
+        if ($revision -eq (Get-SerialIdeaRevision $root)) { $summary.SourceRevision = $revision }
     }
 
     Copy-Item -LiteralPath $TestExe -Destination $copy
