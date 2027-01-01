@@ -64,7 +64,7 @@ pub fn workbench(isolated: bool) -> Workbench {
     };
     let remember = cfg.clone();
     let ports = bus.virtual_ports();
-    if cfg.port.is_empty() || isolated {
+    if isolated {
         cfg.port = "SIM:WAVE".into();
         cfg.frame_mode = 'N';
     }
@@ -226,8 +226,9 @@ impl Driver {
         let port = m
             .ports
             .iter()
-            .filter(|p| p.name.starts_with("SIM:"))
-            .find(|p| !m.tabs.iter().any(|t| t.cfg.port == p.name))
+            .filter(|p| !m.isolated || p.name.starts_with("SIM:"))
+            .filter(|p| !m.tabs.iter().any(|t| t.cfg.port == p.name))
+            .min_by_key(|p| p.name.starts_with("SIM:"))
             .map(|p| p.name.clone())
             .unwrap_or_default();
         let mut tab = Tab::new(id, self.remember.clone());

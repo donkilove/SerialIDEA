@@ -95,6 +95,65 @@ const ROW_GAP: f32 = 3.;
 const LIST_PADDING: f32 = 4.;
 const VISIBLE_ROWS: usize = 5;
 
+fn connect_selected(s: &mut Workbench, name: &str) {
+    let t = s.model.tab();
+    if t.cfg.port == name
+        && t.status == Status::Closed
+        && s.model.ports.iter().any(|p| p.name == name)
+    {
+        s.dispatch(Action::Connect);
+    }
+}
+
+// A dropdown is dismissed on the first click. Keep the discovered devices
+// in fixed rows too, so the second click still targets the same device.
+fn detected_devices(ports: &[PortInfo], selected: &str) -> Option<El> {
+    let rows = ports
+        .iter()
+        .filter(|p| !p.name.starts_with("SIM:"))
+        .map(|p| {
+            let name = p.name.clone();
+            let open = name.clone();
+            button(format!("detected-{name}"), &name, name == selected)
+                .w_full()
+                .h(ROW_HEIGHT)
+                .help(format!("{name}  {} · 双击连接", p.description))
+                .child(code(&name, TEXT).max_w(104.).shrink_by(0.))
+                .child(spacer())
+                .child(small(&p.description, MUTED).min_w(0.).shrink())
+                .on_press(move |s: &mut Workbench| s.dispatch(Action::Choose(name.clone())))
+                .on_double_press(move |s: &mut Workbench| connect_selected(s, &open))
+        })
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return None;
+    }
+    let count = rows.len();
+    let height = (ROW_HEIGHT + ROW_GAP) * count.min(3) as f32 - ROW_GAP;
+    Some(
+        col()
+            .key("discovered-devices")
+            .w_full()
+            .gap(4.)
+            .child(
+                line()
+                    .child(small(format!("发现 {count} 个串口"), SOFT))
+                    .child(spacer())
+                    .child(small("双击连接", MUTED)),
+            )
+            .child(
+                col()
+                    .key("device-rows")
+                    .w_full()
+                    .h(height)
+                    .gap(ROW_GAP)
+                    .scroll(ScrollSpec::default())
+                    .children(rows)
+                    .scroll_bar_styled(ScrollBarStyle::native(c(MUTED), c(SOFT)).inside()),
+            ),
+    )
+}
+
 fn port_options(ports: &[PortInfo], selected: &str) -> El {
     // Keep discovery order within each group and always list system ports first.
     let mut rows = Vec::with_capacity(ports.len());
@@ -218,17 +277,31 @@ pub fn view(m: &Model) -> El {
             body = body.child(small("未检测到系统串口，可选择模拟设备", MUTED).w_full());
         }
         body = body.child(port_options(&m.ports, port));
+    } else if unlocked && let Some(devices) = detected_devices(&m.ports, port) {
+        body = body.child(devices);
     }
-    let mut detail = line().key("port-detail").child(
-        small(
-            online
-                .map(|p| p.description.as_str())
-                .unwrap_or("未检测到设备"),
-            MUTED,
-        )
+    let description = online
+        .map(|p| p.description.as_str())
+        .unwrap_or("未检测到设备");
+    let mut about = small(description, MUTED)
+        .key("port-description")
         .min_w(0.)
-        .grow(1.),
-    );
+        .grow(1.);
+    if online.is_some() && unlocked {
+        let selected = port.clone();
+        about = about
+            .help(format!("{description} · 双击连接"))
+            .on_double_press(move |s: &mut Workbench| connect_selected(s, &selected));
+    }
+    let mut detail = line().key("port-detail").child(about);
+    if port.is_empty() && unlocked {
+        detail = detail.child(act(
+            "choose-wave",
+            "试用模拟口",
+            false,
+            Action::Choose("SIM:WAVE".into()),
+        ));
+    }
     if t.virtual_port() {
         detail = detail.child(act(
             "plug",

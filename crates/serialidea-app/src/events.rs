@@ -126,7 +126,7 @@ impl Sender {
         drop(guard);
         let mut dirty = false;
         if let Some(ports) = q.ports {
-            m.ports = ports;
+            update_ports(m, ports);
             dirty = true;
         }
         for b in q.batches {
@@ -146,6 +146,31 @@ impl Sender {
         }
         dirty
     }
+}
+
+fn update_ports(m: &mut Model, ports: Vec<PortInfo>) {
+    // Complete a fresh, unassigned form after the first async enumeration.
+    // Never redirect a remembered device, an explicit simulator selection,
+    // or a waiting session when a different USB adapter arrives.
+    if !m.isolated {
+        let mut free = ports
+            .iter()
+            .filter(|p| !p.name.starts_with("SIM:"))
+            .filter(|p| !m.tabs.iter().any(|t| t.cfg.port == p.name))
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>()
+            .into_iter();
+        for tab in &mut m.tabs {
+            if tab.status == Status::Closed
+                && tab.cfg.port.is_empty()
+                && let Some(name) = free.next()
+            {
+                tab.change_device();
+                tab.cfg.port = name;
+            }
+        }
+    }
+    m.ports = ports;
 }
 
 pub fn offline(tab: &mut Tab) {

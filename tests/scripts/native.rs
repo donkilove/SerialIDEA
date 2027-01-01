@@ -80,6 +80,76 @@ fn dispatch(rt: &mut Runtime<Workbench>, a: Action) {
     rt.update(|s, _| s.dispatch(a));
     tick(rt);
 }
+
+#[test]
+fn discovering_system_ports_never_redirects_or_opens_the_current_device() {
+    use serialidea_core::link::PortInfo;
+    let mut bench = driver::workbench(true);
+    let ports = |a: &[&str]| {
+        a.iter()
+            .map(|name| PortInfo {
+                name: (*name).into(),
+                description: "fixture".into(),
+            })
+            .collect()
+    };
+    let queue = events::Sender::default();
+    // Only the pure queue and selection policy see fixture names. No setup,
+    // monitor, I/O or configuration storage is started for this model.
+    bench.model.isolated = false;
+    bench.model.tab_mut().cfg.port.clear();
+    queue
+        .ports(ports(&["SIM:WAVE", "COM511", "COM512"]))
+        .unwrap();
+    queue.drain(&mut bench.model);
+    assert_eq!(bench.model.tab().cfg.port, "COM511");
+    assert_eq!(bench.model.tab().status, Status::Closed);
+    assert_eq!(bench.model.tab().generation, 0);
+    queue.ports(ports(&["COM512", "SIM:WAVE"])).unwrap();
+    queue.drain(&mut bench.model);
+    assert_eq!(bench.model.tab().cfg.port, "COM511");
+    bench.model.tab_mut().cfg.port = "SIM:WAVE".into();
+    bench.dispatch(Action::New);
+    assert_eq!(bench.model.tab().cfg.port, "COM512");
+    assert_eq!(bench.model.tab().status, Status::Closed);
+    bench.model.tab_mut().status = Status::Waiting;
+    queue.ports(ports(&["COM513", "SIM:WAVE"])).unwrap();
+    queue.drain(&mut bench.model);
+    assert_eq!(bench.model.tabs[0].cfg.port, "SIM:WAVE");
+    assert_eq!(bench.model.tabs[1].cfg.port, "COM512");
+    assert_eq!(bench.model.tab().status, Status::Waiting);
+}
+
+#[test]
+fn device_click_selects_once_and_double_click_opens_only_the_simulated_device() {
+    let mut rt = sized_app((960., 620.));
+    let (x, y) = rt.find("port-description").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    tick(&mut rt);
+    assert_eq!(rt.state.model.tab().status, Status::Closed);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    tick(&mut rt);
+    wait_for(&mut rt, Tab::connected);
+    assert_eq!(rt.state.model.tab().cfg.port, "SIM:WAVE");
+    dispatch(&mut rt, Action::Connect);
+    rt.update(|s, _| {
+        for i in 0..7 {
+            s.model.ports.push(serialidea_core::link::PortInfo {
+                name: format!("COM{}", i + 501),
+                description: "Long port description ".repeat(12),
+            });
+        }
+    });
+    tick(&mut rt);
+    assert!(rt.find("device-rows").is_some());
+    click(&mut rt, "detected-COM502");
+    assert_eq!(rt.state.model.tab().cfg.port, "COM502");
+    assert_eq!(rt.state.model.tab().status, Status::Closed);
+    assert_eq!(rt.state.model.tab().generation, 0);
+}
+
 #[test]
 fn paged_inspector_can_navigate_a_long_frame_and_copy_all_bytes() {
     let mut rt = sized_app((960., 620.));
