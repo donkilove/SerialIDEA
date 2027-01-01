@@ -17,6 +17,7 @@ use std::{
 const POLL: Duration = Duration::from_millis(5);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_SEND: usize = 64 * 1024;
+const COMMAND_CAPACITY: usize = 32;
 const MAX_FRAME_BYTES: usize = 4096;
 pub const DEFAULT_FRAME_MODE: char = 'I';
 pub const DEFAULT_FRAME_TIMEOUT_MS: u64 = 20;
@@ -96,7 +97,7 @@ pub struct LineStates {
 }
 
 enum Command {
-    Send(Vec<u8>),
+    Send(Vec<u8>, Option<Arc<AtomicBool>>),
     SendFile(std::path::PathBuf),
     StartCapture(std::path::PathBuf),
     StopCapture,
@@ -105,37 +106,59 @@ enum Command {
     SetFraming { mode: char, timeout_ms: u64 },
 }
 
-#[derive(Clone)]
-pub struct LinkHandle {
-    commands: Arc<Mutex<SyncSender<Command>>>,
+struct LinkControl {
+    commands: SyncSender<Command>,
     file_cancelled: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     exited: Arc<(Mutex<bool>, Condvar)>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
+    hardware_flow: bool,
 }
+
+// The worker holds only the stop flags. Dropping the last command handle must
+// also stop a split link whose receiver has already been abandoned.
+impl Drop for LinkControl {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Clone)]
+pub struct LinkHandle(Arc<LinkControl>);
 
 impl LinkHandle {
     fn send_cmd(&self, cmd: Command, full_msg: &str) -> Result<(), String> {
-        let tx = self.commands.lock().map_err(|_| "串口命令锁异常")?;
-        tx.try_send(cmd).map_err(|err| match err {
+        if self.0.closed.load(Ordering::Acquire) {
+            return Err("连接已关闭".into());
+        }
+        self.0.commands.try_send(cmd).map_err(|err| match err {
             TrySendError::Full(_) => full_msg.into(),
             TrySendError::Disconnected(_) => "连接已关闭".into(),
         })
     }
 
     pub fn send(&self, data: Vec<u8>) -> Result<(), String> {
+        self.send_if_active(data, None)
+    }
+
+    pub(crate) fn send_if_active(
+        &self,
+        data: Vec<u8>,
+        cancel: Option<Arc<AtomicBool>>,
+    ) -> Result<(), String> {
         if data.is_empty() || data.len() > MAX_SEND {
             return Err(format!("单次发送长度应为 1 至 {MAX_SEND} 字节"));
         }
-        self.send_cmd(Command::Send(data), "发送队列已满，请稍后重试")
+        self.send_cmd(Command::Send(data, cancel), "发送队列已满，请稍后重试")
     }
 
     pub fn send_file(&self, path: std::path::PathBuf) -> Result<(), String> {
-        self.file_cancelled.store(false, Ordering::Release);
+        self.0.file_cancelled.store(false, Ordering::Release);
         self.send_cmd(Command::SendFile(path), "串口命令队列已满，请稍后重试")
     }
 
     pub fn cancel_file(&self) {
-        self.file_cancelled.store(true, Ordering::Release);
+        self.0.file_cancelled.store(true, Ordering::Release);
     }
 
     pub fn start_capture(&self, path: std::path::PathBuf) -> Result<(), String> {
@@ -151,6 +174,9 @@ impl LinkHandle {
     }
 
     pub fn set_rts(&self, enabled: bool) -> Result<(), String> {
+        if self.0.hardware_flow {
+            return Err("RTS 由硬件流控自动管理，无法手动切换".into());
+        }
         self.send_cmd(Command::Rts(enabled), "串口命令队列已满，请稍后重试")
     }
 
@@ -170,32 +196,46 @@ impl LinkHandle {
     }
 
     pub fn close(&self) {
-        self.file_cancelled.store(true, Ordering::Release);
-        self.closed.store(true, Ordering::Release);
+        self.0.closed.store(true, Ordering::Release);
+        self.cancel_file();
     }
 
     pub fn close_and_wait(&self, timeout: Duration) {
+        let _ = self.shutdown(timeout);
+    }
+
+    pub(crate) fn shutdown(&self, timeout: Duration) -> Result<(), String> {
         self.close();
-        let (lock, cvar) = &*self.exited;
-        let Ok(guard) = lock.lock() else {
-            return;
-        };
-        let _ = cvar.wait_timeout_while(guard, timeout, |done| !*done);
+        let (lock, cvar) = &*self.0.exited;
+        let guard = lock.lock().map_err(|_| "串口退出锁异常")?;
+        let (done, _) = cvar
+            .wait_timeout_while(guard, timeout, |done| !*done)
+            .map_err(|_| "等待串口退出失败")?;
+        if !*done {
+            return Err(format!("等待串口释放超时（{} 毫秒）", timeout.as_millis()));
+        }
+        drop(done);
+        if let Some(worker) = self.0.worker.lock().map_err(|_| "串口线程锁异常")?.take() {
+            worker.join().map_err(|_| "串口线程异常退出")?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
     pub(crate) fn mock_for_test() -> (Self, Receiver<Vec<u8>>) {
         let (cmd_tx, cmd_rx) = mpsc::sync_channel::<Command>(32);
         let (sent_tx, sent_rx) = mpsc::channel::<Vec<u8>>();
-        let handle = Self {
-            commands: Arc::new(Mutex::new(cmd_tx)),
+        let handle = Self(Arc::new(LinkControl {
+            commands: cmd_tx,
             file_cancelled: Arc::new(AtomicBool::new(false)),
             closed: Arc::new(AtomicBool::new(false)),
             exited: Arc::new((Mutex::new(true), Condvar::new())),
-        };
+            worker: Mutex::new(None),
+            hardware_flow: false,
+        }));
         thread::spawn(move || {
             while let Ok(cmd) = cmd_rx.recv() {
-                if let Command::Send(bytes) = cmd {
+                if let Command::Send(bytes, _) = cmd {
                     let _ = sent_tx.send(bytes);
                 }
             }
@@ -206,56 +246,28 @@ impl LinkHandle {
 
 pub struct Link {
     pub events: Receiver<Event>,
-    commands: SyncSender<Command>,
-    file_cancelled: Arc<AtomicBool>,
-    closed: Arc<AtomicBool>,
-    exited: Arc<(Mutex<bool>, Condvar)>,
+    handle: LinkHandle,
 }
 
 impl Link {
     pub fn split(self) -> (LinkHandle, Receiver<Event>) {
-        // Use ManuallyDrop to move fields out without triggering Drop::drop (which marks closed=true).
-        let me = std::mem::ManuallyDrop::new(self);
-        // SAFETY: Each field is read exactly once from ManuallyDrop<Link>.
-        let events = unsafe { std::ptr::read(&me.events) };
-        let commands = unsafe { std::ptr::read(&me.commands) };
-        let file_cancelled = unsafe { std::ptr::read(&me.file_cancelled) };
-        let closed = unsafe { std::ptr::read(&me.closed) };
-        let exited = unsafe { std::ptr::read(&me.exited) };
-        (
-            LinkHandle {
-                commands: Arc::new(Mutex::new(commands)),
-                file_cancelled,
-                closed,
-                exited,
-            },
-            events,
-        )
+        (self.handle, self.events)
     }
 
     pub fn send(&self, data: Vec<u8>) -> Result<(), String> {
-        if data.is_empty() || data.len() > MAX_SEND {
-            return Err(format!("单次发送长度应为 1 至 {MAX_SEND} 字节"));
-        }
-        self.commands
-            .try_send(Command::Send(data))
-            .map_err(|err| match err {
-                TrySendError::Full(_) => "发送队列已满，请稍后重试".into(),
-                TrySendError::Disconnected(_) => "连接已关闭".into(),
-            })
+        self.handle.send(data)
     }
 }
 
-impl Drop for Link {
+struct ExitSignal(Arc<(Mutex<bool>, Condvar)>);
+
+impl Drop for ExitSignal {
     fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
-    }
-}
-
-fn signal_exited(exited: &(Mutex<bool>, Condvar)) {
-    if let Ok(mut done) = exited.0.lock() {
-        *done = true;
-        exited.1.notify_all();
+        let (lock, ready) = &*self.0;
+        if let Ok(mut done) = lock.lock() {
+            *done = true;
+            ready.notify_all();
+        }
     }
 }
 
@@ -272,50 +284,75 @@ fn event_capacity(baud: u32) -> usize {
 
 pub(crate) fn open_on(config: Config, simulator: Option<crate::simulator::Simulator>) -> Link {
     let (tx, events) = mpsc::sync_channel(event_capacity(config.baud));
-    let (commands, rx) = mpsc::sync_channel(32);
+    let (commands, rx) = mpsc::sync_channel(COMMAND_CAPACITY);
     let file_cancelled = Arc::new(AtomicBool::new(false));
     let cancel = file_cancelled.clone();
     let closed = Arc::new(AtomicBool::new(false));
     let stop = closed.clone();
     let exited = Arc::new((Mutex::new(false), Condvar::new()));
-    let worker_exited = exited.clone();
+    let worker_exited = ExitSignal(exited.clone());
+    let hardware_flow = config.flow == 'H';
     let mut output = Output {
         tx: tx.clone(),
         lost: 0,
+        stop: stop.clone(),
     };
     let worker = thread::Builder::new()
         .name("serial-io".into())
         .spawn(move || {
+            let _exited = worker_exited;
             let result = connect(&config, simulator.as_ref())
                 .and_then(|port| run(port, config, &rx, &stop, &cancel, &mut output));
             drop(rx);
-            signal_exited(&worker_exited);
             if let Err(message) = result {
                 if output.lost > 0 {
-                    let _ = output.tx.send(Event::Lost(output.lost));
+                    output.control(Event::Lost(output.lost));
                 }
-                let _ = output.tx.send(Event::Error(message));
+                output.control(Event::Error(message));
             }
         });
-    if let Err(err) = worker {
-        signal_exited(&exited);
-        let _ = tx.send(Event::Error(format!("无法启动串口线程：{err}")));
-    }
+    let worker = match worker {
+        Ok(worker) => Some(worker),
+        Err(err) => {
+            let _ = tx.send(Event::Error(format!("无法启动串口线程：{err}")));
+            None
+        }
+    };
     Link {
         events,
-        commands,
-        file_cancelled,
-        closed,
-        exited,
+        handle: LinkHandle(Arc::new(LinkControl {
+            commands,
+            file_cancelled,
+            closed,
+            exited,
+            worker: Mutex::new(worker),
+            hardware_flow,
+        })),
     }
 }
 
 struct Output {
     tx: SyncSender<Event>,
     lost: usize,
+    stop: Arc<AtomicBool>,
 }
 
 impl Output {
+    // Critical notifications may wait for space, but shutdown must still
+    // release the OS handle even if nobody is draining a full event queue.
+    fn control(&self, mut event: Event) -> bool {
+        loop {
+            match self.tx.try_send(event) {
+                Ok(()) => return true,
+                Err(TrySendError::Full(pending)) if !self.stop.load(Ordering::Acquire) => {
+                    event = pending;
+                    thread::sleep(POLL);
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
     fn report_loss(&mut self) {
         if self.lost > 0 && self.tx.try_send(Event::Lost(self.lost)).is_ok() {
             self.lost = 0;
@@ -460,7 +497,8 @@ fn write_chunk(
     sent_prefix: u64,
     label: &str,
 ) -> Result<bool, String> {
-    let _ = port.set_timeout(WRITE_TIMEOUT);
+    port.set_timeout(WRITE_TIMEOUT)
+        .map_err(|err| format!("无法设置{label}超时：{err}"))?;
     let mut written = 0usize;
     let res = loop {
         if stop.load(Ordering::Acquire)
@@ -498,8 +536,10 @@ fn write_chunk(
             }
         }
     };
-    let _ = port.set_timeout(POLL);
-    res
+    let restore = port.set_timeout(POLL);
+    let cancelled = res?;
+    restore.map_err(|err| format!("无法恢复串口读取超时：{err}"))?;
+    Ok(cancelled)
 }
 
 fn format_write_timeout(
@@ -510,7 +550,7 @@ fn format_write_timeout(
 ) -> String {
     if is_hardware_flow && port.read_clear_to_send().ok() == Some(false) {
         format!(
-            "{label}超时（已启用 RTS/CTS 硬件流控但 CTS 为低电平，若未接流控线请将流控设为「无」）"
+            "{label}超时，已写入 {written} 字节（已启用 RTS/CTS 硬件流控但 CTS 为低电平，若未接流控线请将流控设为「无」）"
         )
     } else {
         format!("{label}超时，已写入 {written} 字节")
@@ -633,16 +673,23 @@ fn step_file_transfer(
 }
 
 fn start_capture(path: std::path::PathBuf, capture: &mut Option<std::fs::File>, out: &mut Output) {
+    if capture.is_some() {
+        out.control(Event::CaptureState {
+            active: true,
+            error: Some("正在写盘，请先停止当前记录".into()),
+        });
+        return;
+    }
     match std::fs::File::create(&path) {
         Ok(file) => {
             *capture = Some(file);
-            let _ = out.tx.send(Event::CaptureState {
+            out.control(Event::CaptureState {
                 active: true,
                 error: None,
             });
         }
         Err(error) => {
-            let _ = out.tx.send(Event::CaptureState {
+            out.control(Event::CaptureState {
                 active: false,
                 error: Some(format!("无法创建接收记录文件：{error}")),
             });
@@ -652,7 +699,7 @@ fn start_capture(path: std::path::PathBuf, capture: &mut Option<std::fs::File>, 
 
 fn stop_capture(capture: &mut Option<std::fs::File>, out: &mut Output) {
     let result = capture.take().map_or(Ok(()), |mut file| file.flush());
-    let _ = out.tx.send(Event::CaptureState {
+    out.control(Event::CaptureState {
         active: false,
         error: result
             .err()
@@ -666,11 +713,24 @@ fn record_received(capture: &mut Option<std::fs::File>, bytes: &[u8], out: &mut 
     };
     if let Err(error) = file.write_all(bytes) {
         *capture = None;
-        let _ = out.tx.send(Event::CaptureState {
+        out.control(Event::CaptureState {
             active: false,
             error: Some(format!("写入接收记录失败：{error}")),
         });
     }
+}
+
+fn open_error(name: &str, err: serialport::Error) -> String {
+    // Windows maps both ERROR_ACCESS_DENIED and ERROR_FILE_NOT_FOUND to NoDevice.
+    let hint = match err.kind() {
+        serialport::ErrorKind::NoDevice
+        | serialport::ErrorKind::Io(ErrorKind::PermissionDenied) => {
+            "，请检查设备是否在线、被其他程序占用或缺少权限"
+        }
+        serialport::ErrorKind::InvalidInput => "，请检查波特率和串口参数",
+        _ => "",
+    };
+    format!("无法打开 {name}{hint}：{err}")
 }
 
 fn connect(
@@ -719,7 +779,7 @@ fn connect(
         .flow_control(flow)
         .timeout(POLL)
         .open()
-        .map_err(|err| format!("无法打开 {}：{err}", config.port))?;
+        .map_err(|err| open_error(&config.port, err))?;
     // Purge stale driver TX/RX queues and clear any lingering comm error flags (e.g. after RTS/CTS timeout).
     let _ = port.clear(ClearBuffer::All);
     let _ = port.bytes_to_read();
@@ -735,7 +795,7 @@ fn run(
     out: &mut Output,
 ) -> Result<(), String> {
     let is_hardware_flow = config.flow == 'H';
-    if out.tx.send(Event::Opened).is_err() {
+    if !out.control(Event::Opened) {
         let _ = port.clear(ClearBuffer::All);
         return Ok(());
     }
@@ -743,13 +803,24 @@ fn run(
     let mut active_file: Option<ActiveFileTransfer> = None;
     let mut buf = [0; 4096];
     let mut assembler = RxAssembler::new(config.frame_mode, config.frame_timeout_ms);
-    let mut last_lines = LineStates::default();
+    let mut last_lines = None;
     let mut next_line_poll = Instant::now();
     while !stop.load(Ordering::Acquire) {
         out.report_loss();
-        while let Ok(command) = rx.try_recv() {
+        // Even a continuously refilled queue must yield to RX and line polls.
+        for command in rx.try_iter().take(COMMAND_CAPACITY) {
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
             match command {
-                Command::Send(data) => {
+                Command::Send(data, cancelled) => {
+                    // Cancel work already queued by a timer or a running sequence.
+                    if cancelled
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::Acquire))
+                    {
+                        continue;
+                    }
                     // Flush any buffered RX bytes before transmitting so causal order is preserved.
                     assembler.flush(out);
                     match write_chunk(
@@ -775,7 +846,7 @@ fn run(
                         Ok(transfer) => {
                             if transfer.total == 0 {
                                 let _ = out.tx.try_send(Event::FileProgress { sent: 0, total: 0 });
-                                let _ = out.tx.send(Event::FileFinished {
+                                out.control(Event::FileFinished {
                                     cancelled: false,
                                     error: None,
                                 });
@@ -784,7 +855,7 @@ fn run(
                             }
                         }
                         Err(error) => {
-                            let _ = out.tx.send(Event::FileFinished {
+                            out.control(Event::FileFinished {
                                 cancelled: false,
                                 error: Some(error),
                             });
@@ -793,18 +864,19 @@ fn run(
                 }
                 Command::StartCapture(path) => start_capture(path, &mut capture, out),
                 Command::StopCapture => stop_capture(&mut capture, out),
-                Command::Dtr(enabled) => port
-                    .write_data_terminal_ready(enabled)
-                    .map_err(|err| format!("设置 DTR 失败：{err}"))?,
-                Command::Rts(enabled) => port
-                    .write_request_to_send(enabled)
-                    .map_err(|err| format!("设置 RTS 失败：{err}"))?,
+                Command::Dtr(enabled) => {
+                    port.write_data_terminal_ready(enabled)
+                        .map_err(|err| format!("设置 DTR 失败：{err}"))?;
+                    next_line_poll = Instant::now();
+                }
+                Command::Rts(enabled) => {
+                    port.write_request_to_send(enabled)
+                        .map_err(|err| format!("设置 RTS 失败：{err}"))?;
+                    next_line_poll = Instant::now();
+                }
                 Command::SetFraming { mode, timeout_ms } => {
                     assembler.set_framing(mode, timeout_ms, out)
                 }
-            }
-            if stop.load(Ordering::Acquire) {
-                break;
             }
         }
         if stop.load(Ordering::Acquire) {
@@ -822,7 +894,7 @@ fn run(
                 FileStep::Continue => {}
                 FileStep::Done { cancelled, error } => {
                     active_file = None;
-                    let _ = out.tx.send(Event::FileFinished { cancelled, error });
+                    out.control(Event::FileFinished { cancelled, error });
                 }
             }
         }
@@ -834,8 +906,8 @@ fn run(
                 ri: port.read_ring_indicator().ok(),
                 cd: port.read_carrier_detect().ok(),
             };
-            if lines != last_lines && out.tx.try_send(Event::Lines(lines)).is_ok() {
-                last_lines = lines;
+            if Some(lines) != last_lines && out.tx.try_send(Event::Lines(lines)).is_ok() {
+                last_lines = Some(lines);
             }
             next_line_poll = now + Duration::from_millis(250);
         }
@@ -884,6 +956,37 @@ mod tests {
     }
 
     #[test]
+    fn open_error_retains_driver_message_and_does_not_guess_a_single_cause() {
+        let msg = open_error(
+            "TEST",
+            serialport::Error::new(serialport::ErrorKind::NoDevice, "Access is denied"),
+        );
+        for s in ["TEST", "设备是否在线", "占用", "权限", "Access is denied"] {
+            assert!(msg.contains(s), "{msg}");
+        }
+    }
+
+    #[test]
+    fn closing_a_split_link_releases_a_full_event_queue_and_rejects_commands() {
+        let (tx, _undrained) = mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let out = Output {
+            tx,
+            lost: 0,
+            stop: stop.clone(),
+        };
+        assert!(out.control(Event::Opened));
+        let worker = thread::spawn(move || out.control(Event::Error("已断开".into())));
+        stop.store(true, Ordering::Release);
+        assert!(!worker.join().unwrap());
+
+        let (handle, _sent) = LinkHandle::mock_for_test();
+        handle.close();
+        assert!(handle.send(vec![1]).is_err());
+        assert!(handle.set_dtr(true).is_err());
+    }
+
+    #[test]
     fn empty_port_is_rejected() {
         let link = open(Config {
             port: String::new(),
@@ -924,7 +1027,11 @@ mod tests {
         assert_eq!(event_capacity(u32::MAX), 4096);
         let capacity = event_capacity(921_600);
         let (tx, rx) = mpsc::sync_channel(capacity);
-        let mut out = Output { tx, lost: 0 };
+        let mut out = Output {
+            tx,
+            lost: 0,
+            stop: Arc::default(),
+        };
         let mut asm = RxAssembler::new('N', 20);
         let mut frame = vec![b'#'; 40];
         frame[39] = b'\n';
@@ -945,7 +1052,11 @@ mod tests {
     #[test]
     fn overflow_counts_bytes_once() {
         let (tx, rx) = mpsc::sync_channel(1);
-        let mut out = Output { tx, lost: 0 };
+        let mut out = Output {
+            tx,
+            lost: 0,
+            stop: Arc::default(),
+        };
         out.data(true, vec![1]);
         out.data(false, vec![2, 3]);
         out.data(true, vec![4]);
@@ -959,7 +1070,11 @@ mod tests {
     #[test]
     fn rx_assembler_coalesces_within_idle_timeout() {
         let (tx, rx) = mpsc::sync_channel(8);
-        let mut out = Output { tx, lost: 0 };
+        let mut out = Output {
+            tx,
+            lost: 0,
+            stop: Arc::default(),
+        };
         let mut asm = RxAssembler::new('I', 20);
         let t0 = Instant::now();
         let w0 = Local::now();
@@ -988,7 +1103,11 @@ mod tests {
     #[test]
     fn rx_assembler_newline_splits_and_joins_across_chunks() {
         let (tx, rx) = mpsc::sync_channel(8);
-        let mut out = Output { tx, lost: 0 };
+        let mut out = Output {
+            tx,
+            lost: 0,
+            stop: Arc::default(),
+        };
         let mut asm = RxAssembler::new('N', 20);
         let t0 = Instant::now();
 
@@ -1015,7 +1134,11 @@ mod tests {
     #[test]
     fn rx_assembler_raw_mode_emits_immediately() {
         let (tx, rx) = mpsc::sync_channel(8);
-        let mut out = Output { tx, lost: 0 };
+        let mut out = Output {
+            tx,
+            lost: 0,
+            stop: Arc::default(),
+        };
         let mut asm = RxAssembler::new('R', 50);
         asm.push(b"0", Instant::now(), Local::now(), &mut out);
         asm.push(b"1", Instant::now(), Local::now(), &mut out);
@@ -1026,7 +1149,11 @@ mod tests {
     #[test]
     fn rx_assembler_flushes_at_max_frame_size() {
         let (tx, rx) = mpsc::sync_channel(8);
-        let mut out = Output { tx, lost: 0 };
+        let mut out = Output {
+            tx,
+            lost: 0,
+            stop: Arc::default(),
+        };
         let mut asm = RxAssembler::new('I', 50);
         let chunk = vec![0xAA; MAX_FRAME_BYTES];
         asm.push(&chunk, Instant::now(), Local::now(), &mut out);
@@ -1041,10 +1168,14 @@ mod tests {
         let closed = Arc::new(AtomicBool::new(false));
         let link = Link {
             events: mpsc::channel().1,
-            commands,
-            file_cancelled: Arc::new(AtomicBool::new(false)),
-            closed: closed.clone(),
-            exited: Arc::new((Mutex::new(true), Condvar::new())),
+            handle: LinkHandle(Arc::new(LinkControl {
+                commands,
+                file_cancelled: Arc::new(AtomicBool::new(false)),
+                closed: closed.clone(),
+                exited: Arc::new((Mutex::new(true), Condvar::new())),
+                worker: Mutex::new(None),
+                hardware_flow: false,
+            })),
         };
         assert!(link.send(vec![]).is_err());
         assert!(link.send(vec![0; MAX_SEND + 1]).is_err());
@@ -1052,7 +1183,9 @@ mod tests {
         assert!(link.send(vec![2]).unwrap_err().contains("已满"));
         drop(link);
         assert!(closed.load(Ordering::Acquire));
-        assert!(matches!(rx.try_recv(), Ok(Command::Send(data)) if data == vec![1; MAX_SEND]));
+        assert!(
+            matches!(rx.try_recv(), Ok(Command::Send(data, None)) if data == vec![1; MAX_SEND])
+        );
         assert!(matches!(
             rx.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)

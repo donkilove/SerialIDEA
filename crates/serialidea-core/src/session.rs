@@ -131,8 +131,6 @@ const RATE_INTERVAL: Duration = Duration::from_millis(1000);
 pub const DEFAULT_PORT_POLL_INTERVAL: Duration = Duration::from_millis(2000);
 
 type SharedSink = Arc<Mutex<Box<dyn BatchSink>>>;
-type AutoSendStopSignal = Arc<(Mutex<bool>, Condvar)>;
-type AutoSendSlot = Arc<Mutex<Option<AutoSendStopSignal>>>;
 type PortProvider = Arc<dyn Fn() -> Vec<PortInfo> + Send + Sync>;
 
 fn send_to_sink(sink: &SharedSink, batch: SessionBatch) {
@@ -141,45 +139,112 @@ fn send_to_sink(sink: &SharedSink, batch: SessionBatch) {
     }
 }
 
-fn cancel_auto_send_slot(slot: &AutoSendSlot) -> bool {
-    let signal = slot.lock().ok().and_then(|mut guard| guard.take());
-    if let Some(stop) = signal {
-        if let Ok(mut stopped) = stop.0.lock() {
-            *stopped = true;
-        }
-        stop.1.notify_all();
-        true
-    } else {
-        false
+struct Timer {
+    cancel: Arc<AtomicBool>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl Timer {
+    fn stop(self) -> thread::JoinHandle<()> {
+        self.cancel.store(true, Ordering::Release);
+        self.worker.thread().unpark();
+        self.worker
     }
 }
 
-struct ActiveConnection {
-    generation: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Opening,
+    Open,
+    Waiting,
+    Reopening,
+    Closed,
+}
+
+type SharedState = Arc<Mutex<ConnectionState>>;
+
+struct ConnectionState {
+    phase: Phase,
+    auto_reconnect: bool,
+    timer: Option<Timer>,
+    sequence: Option<thread::JoinHandle<()>>,
+}
+
+impl ConnectionState {
+    fn new(auto_reconnect: bool) -> SharedState {
+        Arc::new(Mutex::new(Self {
+            phase: Phase::Opening,
+            auto_reconnect,
+            timer: None,
+            sequence: None,
+        }))
+    }
+}
+
+fn join_worker(worker: thread::JoinHandle<()>) -> Result<(), String> {
+    // A user-supplied sink can close its own session from the worker.
+    if worker.thread().id() == thread::current().id() {
+        return Ok(());
+    }
+    let name = worker.thread().name().unwrap_or("串口").to_owned();
+    worker.join().map_err(|_| format!("{name} 线程异常退出"))
+}
+
+struct Workers {
     link: LinkHandle,
     stop_pump: Arc<AtomicBool>,
-    auto_send: AutoSendSlot,
+    pump: thread::JoinHandle<()>,
+}
+
+impl Workers {
+    fn stop_and_wait(self) -> Result<(), String> {
+        self.stop_pump.store(true, Ordering::Release);
+        self.link.close();
+        let io = self.link.shutdown(CLOSE_WAIT_TIMEOUT);
+        let pump = join_worker(self.pump);
+        io.and(pump)
+    }
+}
+
+// A connection remains attached while retrying, including the gap between
+// retiring the old workers and launching their replacements. The state Arc
+// identifies a manual open even if a caller reuses the same id and generation.
+struct ActiveConnection {
+    generation: u64,
+    config: Config,
+    state: SharedState,
     sink: SharedSink,
+    workers: Option<Workers>,
 }
 
 impl ActiveConnection {
-    fn stop_and_wait(self) {
-        cancel_auto_send_slot(&self.auto_send);
-        self.stop_pump.store(true, Ordering::Release);
-        self.link.close_and_wait(CLOSE_WAIT_TIMEOUT);
+    fn open_workers(
+        &self,
+    ) -> Result<(&Workers, std::sync::MutexGuard<'_, ConnectionState>), String> {
+        let state = self.state.lock().map_err(|_| "连接状态锁异常")?;
+        if state.phase != Phase::Open {
+            return Err("请先连接串口".into());
+        }
+        Ok((self.workers.as_ref().ok_or("请先连接串口")?, state))
     }
-}
 
-#[derive(Clone)]
-struct ReconnectRequest {
-    session_id: String,
-    generation: u64,
-    config: Config,
-    sink: SharedSink,
+    fn stop_and_wait(mut self) -> Result<(), String> {
+        let (timer, sequence) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.phase = Phase::Closed;
+            (state.timer.take().map(Timer::stop), state.sequence.take())
+        };
+        let mut result = self.workers.take().map_or(Ok(()), Workers::stop_and_wait);
+        for worker in [timer, sequence].into_iter().flatten() {
+            result = result.and(join_worker(worker));
+        }
+        result
+    }
 }
 
 struct PortMonitorHandle {
     state: Arc<(Mutex<PortMonitorState>, Condvar)>,
+    worker: thread::JoinHandle<()>,
 }
 
 struct PortMonitorState {
@@ -188,11 +253,12 @@ struct PortMonitorState {
 }
 
 impl PortMonitorHandle {
-    fn stop(&self) {
+    fn stop(self) {
         if let Ok(mut guard) = self.state.0.lock() {
             guard.stopped = true;
         }
         self.state.1.notify_all();
+        let _ = join_worker(self.worker);
     }
 
     fn wake(&self) {
@@ -207,23 +273,36 @@ struct SessionRecord {
     log: Arc<Mutex<Log>>,
     plotter: Arc<Mutex<PlotterState>>,
     automation: Arc<(Mutex<RxAutomationEngine>, Condvar)>,
-    auto_reconnect: Arc<AtomicBool>,
-    // The pump captures the original open parameters, while framing can change
-    // at runtime. Keep the live override with the session until a manual open.
-    framing: Option<(char, u64)>,
     active: Option<ActiveConnection>,
+}
+
+impl SessionRecord {
+    fn detach(&mut self) -> Option<ActiveConnection> {
+        let active = self.active.take()?;
+        if let Some(workers) = &active.workers {
+            workers.stop_pump.store(true, Ordering::Release);
+            workers.link.close();
+        }
+        if let Ok(mut log) = self.log.lock() {
+            log.set_connection_generation(0);
+        }
+        if let Ok(mut automation) = self.automation.0.lock() {
+            automation.on_disconnect();
+        }
+        self.automation.1.notify_all();
+        Some(active)
+    }
 }
 
 type PendingPacket = (u64, Packet);
 type PendingPlotSample = (u64, PlotSample);
 
-/// Lock hierarchy (always acquire in this order to prevent deadlock):
-/// `sessions` -> `log` -> `plotter` -> `automation` -> `auto_send` -> `waiting_reconnect` -> `port_monitor` -> `sink`.
+/// Lock order: sessions -> connection state -> log -> plotter -> automation.
+/// Never join a worker or call a sink while holding the sessions lock.
 struct SessionManagerInner {
     sessions: Mutex<HashMap<String, SessionRecord>>,
     auto_reply_rules: Mutex<Vec<AutoReplyRule>>,
     compiled_highlights: Mutex<Vec<CompiledHighlightRule>>,
-    waiting_reconnect: Arc<Mutex<HashMap<String, ReconnectRequest>>>,
     port_monitor: Mutex<Option<PortMonitorHandle>>,
     port_provider: PortProvider,
     simulator: Option<crate::simulator::Simulator>,
@@ -248,7 +327,6 @@ impl SessionManagerInner {
             compiled_highlights: Mutex::new(highlight::compile_highlight_rules(
                 &initial_highlights,
             )),
-            waiting_reconnect: Arc::new(Mutex::new(HashMap::new())),
             port_monitor: Mutex::new(None),
             port_provider,
             simulator,
@@ -268,155 +346,137 @@ impl SessionManagerInner {
                 Mutex::new(RxAutomationEngine::new(TextEncoding::Utf8, rules)),
                 Condvar::new(),
             )),
-            auto_reconnect: Arc::new(AtomicBool::new(true)),
-            framing: None,
             active: None,
         }
     }
 
     fn spawn_connection(
         &self,
-        session_id: String,
-        generation: u64,
-        mut config: Config,
+        session_id: &str,
+        state: &SharedState,
         preserve_log: bool,
         was_reconnecting: bool,
-        shared_sink: SharedSink,
+        retired: Result<(), String>,
     ) -> Result<(), String> {
-        let (prev_active, log, plotter, automation, auto_reconnect) = {
-            let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            // A manual connect creates its record before entering this function.
-            // A monitor may have dequeued a reconnect just before the user closed
-            // the tab. Neither case should resurrect an already removed session.
-            let Some(record) = sessions.get_mut(&session_id) else {
-                return Ok(());
-            };
-            if was_reconnecting {
-                let valid = record
-                    .log
-                    .lock()
-                    .map(|g| g.connection_generation() == generation)
-                    .unwrap_or(false)
-                    && record.auto_reconnect.load(Ordering::Acquire);
-                if !valid {
-                    return Ok(());
-                }
-            } else {
-                record.framing = None;
-                record
-                    .log
-                    .lock()
-                    .map_err(|_| "日志锁异常")?
-                    .set_connection_generation(generation);
-            }
-            if let Ok(mut auto) = record.automation.0.lock() {
-                auto.cancel_sequence();
-            }
-            record.automation.1.notify_all();
-            if let Ok(mut waiting) = self.waiting_reconnect.lock() {
-                waiting.remove(&session_id);
-            }
-            (
-                record.active.take(),
-                record.log.clone(),
-                record.plotter.clone(),
-                record.automation.clone(),
-                record.auto_reconnect.clone(),
-            )
-        };
-
-        // Wait for any prior serial-io thread to drop its exclusive OS COM port handle
-        // outside the sessions lock so rapid disconnect/reconnect cannot race with ERROR_ACCESS_DENIED.
-        if let Some(prev) = prev_active {
-            prev.stop_and_wait();
-        }
-
-        // Re-check that no disconnect or newer connect superseded this generation
-        // while we were waiting for the prior port handle to close.
         let mut sessions = self.sessions.lock().map_err(|_| "会话状态锁异常")?;
-        let Some(record) = sessions.get_mut(&session_id) else {
+        let Some(record) = sessions.get_mut(session_id) else {
             return Ok(());
         };
-        let still_current = record
+        let Some(active) = record
+            .active
+            .as_mut()
+            .filter(|a| Arc::ptr_eq(&a.state, state))
+        else {
+            return Ok(());
+        };
+        // Only a matching reservation may report a failed shutdown or adopt
+        // this generation. An intervening close or replacement wins.
+        if let Err(error) = retired {
+            record.detach();
+            return Err(error);
+        }
+        record
             .log
             .lock()
             .map_err(|_| "日志锁异常")?
-            .connection_generation()
-            == generation;
-        if !still_current || (was_reconnecting && !record.auto_reconnect.load(Ordering::Acquire)) {
-            return Ok(());
-        }
-
-        if let Some((mode, timeout)) = record.framing {
-            config.frame_mode = mode;
-            config.frame_timeout_ms = timeout;
-        }
-        let (handle, events) = link::open_on(config.clone(), self.simulator.clone()).split();
-        let stop_pump = Arc::new(AtomicBool::new(false));
-        let auto_send: AutoSendSlot = Arc::new(Mutex::new(None));
-
-        record.active = Some(ActiveConnection {
-            generation,
-            link: handle.clone(),
-            stop_pump: stop_pump.clone(),
-            auto_send: auto_send.clone(),
-            sink: shared_sink.clone(),
-        });
-
-        let pump_session_id = session_id.clone();
-        let waiting_reconnect = self.waiting_reconnect.clone();
-
-        thread::Builder::new()
+            .set_connection_generation(active.generation);
+        let (link, events_rx) =
+            link::open_on(active.config.clone(), self.simulator.clone()).split();
+        let ctx = PumpContext {
+            session_id: session_id.to_owned(),
+            generation: active.generation,
+            events_rx,
+            link: link.clone(),
+            log: record.log.clone(),
+            plotter: record.plotter.clone(),
+            automation: record.automation.clone(),
+            state: state.clone(),
+            preserve_log,
+            was_reconnecting,
+            stop: Arc::new(AtomicBool::new(false)),
+            sink: active.sink.clone(),
+        };
+        let stop_pump = ctx.stop.clone();
+        let pump = thread::Builder::new()
             .name(format!("serial-pump-{session_id}"))
-            .spawn(move || {
-                pump_events(PumpContext {
-                    session_id: pump_session_id,
-                    generation,
-                    config,
-                    events_rx: events,
-                    link: handle,
-                    log,
-                    plotter,
-                    automation,
-                    auto_send,
-                    auto_reconnect,
-                    waiting_reconnect,
-                    preserve_log,
-                    was_reconnecting,
-                    stop: stop_pump,
-                    sink: shared_sink,
+            .spawn(move || pump_events(ctx));
+        match pump {
+            Ok(pump) => {
+                active.workers = Some(Workers {
+                    link,
+                    stop_pump,
+                    pump,
                 });
-            })
-            .map_err(|err| format!("无法启动事件推送线程：{err}"))?;
-
-        Ok(())
+                Ok(())
+            }
+            Err(err) => {
+                record.detach();
+                drop(sessions);
+                link.shutdown(CLOSE_WAIT_TIMEOUT)?;
+                Err(format!("无法启动事件推送线程：{err}"))
+            }
+        }
     }
 
     fn process_reconnects_for_ports(&self, ports: &[PortInfo]) {
-        let ready: Vec<ReconnectRequest> = {
-            let Ok(mut waiting) = self.waiting_reconnect.lock() else {
+        let ready: Vec<_> = {
+            let Ok(mut sessions) = self.sessions.lock() else {
                 return;
             };
-            let matching_ids: Vec<String> = waiting
-                .iter()
-                .filter(|(_, req)| ports.iter().any(|p| p.name == req.config.port))
-                .map(|(id, _)| id.clone())
-                .collect();
-            matching_ids
-                .into_iter()
-                .filter_map(|id| waiting.remove(&id))
+            sessions
+                .iter_mut()
+                .filter_map(|(id, record)| {
+                    let active = record.active.as_mut()?;
+                    let mut state = active.state.lock().ok()?;
+                    if state.phase != Phase::Waiting
+                        || !ports.iter().any(|p| p.name == active.config.port)
+                    {
+                        return None;
+                    }
+                    // Claim exactly once across concurrent monitor and manual refreshes.
+                    state.phase = Phase::Reopening;
+                    Some((
+                        id.clone(),
+                        active.state.clone(),
+                        active.workers.take(),
+                        active.generation,
+                        active.sink.clone(),
+                        record.log.clone(),
+                    ))
+                })
                 .collect()
         };
+        for (id, state, previous, generation, sink, log) in ready {
+            let retired = previous.map_or(Ok(()), Workers::stop_and_wait);
+            if let Err(message) = self.spawn_connection(&id, &state, true, true, retired) {
+                let clear_epoch = log.lock().map(|l| l.clear_epoch()).unwrap_or(0);
+                send_to_sink(
+                    &sink,
+                    SessionBatch {
+                        session_id: id,
+                        generation,
+                        clear_epoch,
+                        events: vec![SessionEvent::Error { message }],
+                    },
+                );
+            }
+        }
+    }
+}
 
-        for req in ready {
-            let _ = self.spawn_connection(
-                req.session_id,
-                req.generation,
-                req.config,
-                true,
-                true,
-                req.sink,
-            );
+impl Drop for SessionManagerInner {
+    fn drop(&mut self) {
+        if let Ok(slot) = self.port_monitor.get_mut()
+            && let Some(handle) = slot.take()
+        {
+            handle.stop();
+        }
+        if let Ok(sessions) = self.sessions.get_mut() {
+            for record in sessions.values_mut() {
+                if let Some(active) = record.detach() {
+                    let _ = active.stop_and_wait();
+                }
+            }
         }
     }
 }
@@ -445,9 +505,13 @@ impl SessionManager {
     }
 
     pub fn stop_port_monitor(&self) {
-        if let Ok(mut slot) = self.inner.port_monitor.lock()
-            && let Some(handle) = slot.take()
-        {
+        let monitor = self
+            .inner
+            .port_monitor
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        if let Some(handle) = monitor {
             handle.stop();
         }
     }
@@ -458,7 +522,10 @@ impl SessionManager {
         F: Fn() -> Vec<PortInfo> + Send + Sync + 'static,
     {
         Self {
-            inner: Arc::new(SessionManagerInner::new(Arc::new(provider), None)),
+            inner: Arc::new(SessionManagerInner::new(
+                Arc::new(provider),
+                Some(crate::simulator::Simulator::default()),
+            )),
         }
     }
 
@@ -475,35 +542,35 @@ impl SessionManager {
             }),
             Condvar::new(),
         ));
-        {
-            let mut slot = self
-                .inner
-                .port_monitor
-                .lock()
-                .map_err(|_| "串口监控锁异常")?;
-            if let Some(prev) = slot.take() {
-                prev.stop();
-            }
-            *slot = Some(PortMonitorHandle {
-                state: state.clone(),
-            });
-        }
-
-        let inner = self.inner.clone();
-        thread::Builder::new()
+        let handle_state = state.clone();
+        let mut slot = self
+            .inner
+            .port_monitor
+            .lock()
+            .map_err(|_| "串口监控锁异常")?;
+        let provider = self.inner.port_provider.clone();
+        let manager = Arc::downgrade(&self.inner);
+        let worker = thread::Builder::new()
             .name("serial-port-monitor".into())
             .spawn(move || {
                 let mut last_ports: Option<Vec<PortInfo>> = None;
                 let mut seen_wake_seq = 0u64;
                 loop {
-                    let ports = (inner.port_provider)();
+                    let ports = provider();
+                    if state.0.lock().map_or(true, |guard| guard.stopped) {
+                        return;
+                    }
                     if last_ports.as_ref() != Some(&ports) {
                         if sink.send(ports.clone()).is_err() {
                             return;
                         }
                         last_ports = Some(ports.clone());
                     }
+                    let Some(inner) = manager.upgrade() else {
+                        return;
+                    };
                     inner.process_reconnects_for_ports(&ports);
+                    drop(inner);
 
                     let Ok(mut guard) = state.0.lock() else {
                         return;
@@ -527,6 +594,14 @@ impl SessionManager {
                 }
             })
             .map_err(|err| format!("无法启动串口监控线程：{err}"))?;
+        let previous = slot.replace(PortMonitorHandle {
+            state: handle_state,
+            worker,
+        });
+        drop(slot);
+        if let Some(previous) = previous {
+            previous.stop();
+        }
 
         Ok(())
     }
@@ -551,24 +626,25 @@ impl SessionManager {
         auto_reconnect: bool,
         sink: impl BatchSink,
     ) -> Result<(), String> {
-        {
+        let state = ConnectionState::new(auto_reconnect);
+        let previous = {
             let mut sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
             let record = sessions
                 .entry(session_id.clone())
                 .or_insert_with(|| self.inner.new_record());
-            record
-                .auto_reconnect
-                .store(auto_reconnect, Ordering::Release);
-        }
-        let shared_sink: SharedSink = Arc::new(Mutex::new(Box::new(sink)));
-        self.inner.spawn_connection(
-            session_id,
-            generation,
-            config,
-            preserve_log,
-            false,
-            shared_sink,
-        )
+            let previous = record.detach();
+            record.active = Some(ActiveConnection {
+                generation,
+                config,
+                state: state.clone(),
+                sink: Arc::new(Mutex::new(Box::new(sink))),
+                workers: None,
+            });
+            previous
+        };
+        let retired = previous.map_or(Ok(()), ActiveConnection::stop_and_wait);
+        self.inner
+            .spawn_connection(&session_id, &state, preserve_log, false, retired)
     }
 
     pub fn set_session_auto_reconnect(
@@ -576,112 +652,69 @@ impl SessionManager {
         session_id: &str,
         enabled: bool,
     ) -> Result<(), String> {
-        let cancelled = {
+        let (active, clear_epoch) = {
             let mut sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            let record = sessions
-                .entry(session_id.to_string())
-                .or_insert_with(|| self.inner.new_record());
-            record.auto_reconnect.store(enabled, Ordering::Release);
-            if !enabled {
-                let req = self
-                    .inner
-                    .waiting_reconnect
-                    .lock()
-                    .ok()
-                    .and_then(|mut waiting| waiting.remove(session_id));
-                if req.is_some() {
-                    let clear_epoch = record
-                        .log
-                        .lock()
-                        .map(|mut log| {
-                            log.set_connection_generation(0);
-                            log.clear_epoch()
-                        })
-                        .unwrap_or(0);
-                    req.map(|r| (r, clear_epoch))
-                } else {
-                    None
-                }
-            } else {
-                None
+            let Some(record) = sessions.get_mut(session_id) else {
+                return Ok(());
+            };
+            let Some(active) = &record.active else {
+                return Ok(());
+            };
+            let mut state = active.state.lock().map_err(|_| "连接状态锁异常")?;
+            state.auto_reconnect = enabled;
+            if enabled || !matches!(state.phase, Phase::Waiting | Phase::Reopening) {
+                return Ok(());
             }
+            state.phase = Phase::Closed;
+            drop(state);
+            let clear_epoch = record.log.lock().map_err(|_| "日志锁异常")?.clear_epoch();
+            (
+                record.detach().expect("active connection checked above"),
+                clear_epoch,
+            )
         };
-
-        if let Some((req, clear_epoch)) = cancelled {
-            send_to_sink(
-                &req.sink,
-                SessionBatch {
-                    session_id: req.session_id,
-                    generation: req.generation,
-                    clear_epoch,
-                    events: vec![SessionEvent::Closed],
-                },
-            );
-        }
-        Ok(())
+        let sink = active.sink.clone();
+        let generation = active.generation;
+        let result = active.stop_and_wait();
+        send_to_sink(
+            &sink,
+            SessionBatch {
+                session_id: session_id.to_owned(),
+                generation,
+                clear_epoch,
+                events: vec![SessionEvent::Closed],
+            },
+        );
+        result
     }
 
     pub fn disconnect(&self, session_id: &str) -> Result<(), String> {
-        let (prev, automation) = {
-            let mut sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            if let Ok(mut waiting) = self.inner.waiting_reconnect.lock() {
-                waiting.remove(session_id);
-            }
-            if let Some(record) = sessions.get_mut(session_id) {
-                if let Ok(mut log) = record.log.lock() {
-                    log.set_connection_generation(0);
-                }
-                (record.active.take(), Some(record.automation.clone()))
-            } else {
-                (None, None)
-            }
-        };
-        if let Some(auto) = automation {
-            if let Ok(mut guard) = auto.0.lock() {
-                guard.on_disconnect();
-            }
-            auto.1.notify_all();
-        }
-        if let Some(active) = prev {
-            active.stop_and_wait();
-        }
-        Ok(())
+        self.close_session(session_id, false)
     }
 
     pub fn remove_session(&self, session_id: &str) -> Result<(), String> {
-        let (prev, automation) = {
+        self.close_session(session_id, true)
+    }
+
+    fn close_session(&self, session_id: &str, remove: bool) -> Result<(), String> {
+        let active = {
             let mut sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            if let Ok(mut waiting) = self.inner.waiting_reconnect.lock() {
-                waiting.remove(session_id);
+            let active = sessions.get_mut(session_id).and_then(SessionRecord::detach);
+            if remove {
+                sessions.remove(session_id);
             }
-            sessions
-                .remove(session_id)
-                .map_or((None, None), |mut record| {
-                    if let Ok(mut log) = record.log.lock() {
-                        log.set_connection_generation(0);
-                    }
-                    (record.active.take(), Some(record.automation))
-                })
+            active
         };
-        if let Some(auto) = automation {
-            if let Ok(mut guard) = auto.0.lock() {
-                guard.on_disconnect();
-            }
-            auto.1.notify_all();
-        }
-        if let Some(active) = prev {
-            active.stop_and_wait();
-        }
-        Ok(())
+        active.map_or(Ok(()), ActiveConnection::stop_and_wait)
     }
 
     fn get_link(&self, session_id: &str) -> Result<LinkHandle, String> {
         let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-        sessions
+        let active = sessions
             .get(session_id)
-            .and_then(|record| record.active.as_ref())
-            .map(|active| active.link.clone())
-            .ok_or_else(|| "请先连接串口".into())
+            .and_then(|r| r.active.as_ref())
+            .ok_or("请先连接串口")?;
+        Ok(active.open_workers()?.0.link.clone())
     }
 
     pub fn send(&self, session_id: &str, data: Vec<u8>) -> Result<(), String> {
@@ -700,205 +733,127 @@ impl SessionManager {
         if wire_bytes.is_empty() {
             return Err("请输入发送内容".into());
         }
-        let (generation, link, sink, log, auto_send_slot) = {
-            let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            let record = sessions
-                .get(session_id)
-                .ok_or_else(|| "请先连接串口".to_string())?;
-            let active = record
-                .active
-                .as_ref()
-                .ok_or_else(|| "请先连接串口".to_string())?;
-            let file_sending = record
-                .automation
-                .0
-                .lock()
-                .map(|g| g.file_sending())
-                .unwrap_or(false);
-            if file_sending {
-                return Err("文件发送进行中，请等待完成或先停止文件发送".into());
-            }
-            (
-                active.generation,
-                active.link.clone(),
-                active.sink.clone(),
-                record.log.clone(),
-                active.auto_send.clone(),
-            )
-        };
-
-        // Cancel any previous timer on this session before starting the new one.
-        let stop_signal: AutoSendStopSignal = Arc::new((Mutex::new(false), Condvar::new()));
+        self.stop_auto_send(session_id)?;
+        let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        let record = sessions.get(session_id).ok_or("请先连接串口")?;
+        let active = record.active.as_ref().ok_or("请先连接串口")?;
+        let (workers, mut state) = active.open_workers()?;
+        if record
+            .automation
+            .0
+            .lock()
+            .map_err(|_| "自动化状态锁异常")?
+            .file_sending()
         {
-            let mut guard = auto_send_slot.lock().map_err(|_| "定时发送状态锁异常")?;
-            if let Some(prev) = guard.replace(stop_signal.clone()) {
-                if let Ok(mut stopped) = prev.0.lock() {
-                    *stopped = true;
-                }
-                prev.1.notify_all();
-            }
+            return Err("文件发送进行中，请等待完成或先停止文件发送".into());
         }
-
-        let clear_epoch = log.lock().map(|g| g.clear_epoch()).unwrap_or(0);
-        send_to_sink(
-            &sink,
-            SessionBatch {
-                session_id: session_id.to_string(),
-                generation,
-                clear_epoch,
-                events: vec![SessionEvent::AutoSendState {
-                    active: true,
-                    error: None,
-                }],
-            },
-        );
-
+        if state
+            .sequence
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            return Err("序列执行期间无法定时发送".into());
+        }
+        if state.timer.is_some() {
+            return Err("定时发送已启动".into());
+        }
+        let generation = active.generation;
+        let link = workers.link.clone();
+        let sink = active.sink.clone();
+        let log = record.log.clone();
         let interval = Duration::from_millis(interval_ms);
-        let loop_session_id = session_id.to_string();
-        let slot_for_thread = auto_send_slot;
-        thread::Builder::new()
+        let id = session_id.to_owned();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let worker = thread::Builder::new()
             .name(format!("serial-autosend-{session_id}"))
             .spawn(move || {
-                let mut next_tick = Instant::now() + interval;
-                loop {
-                    let now = Instant::now();
-                    let wait = next_tick.saturating_duration_since(now);
-                    let stopped = {
-                        let Ok(guard) = stop_signal.0.lock() else {
-                            break;
-                        };
-                        if *guard {
-                            true
-                        } else if !wait.is_zero() {
-                            match stop_signal.1.wait_timeout(guard, wait) {
-                                Ok((g, _)) => *g,
-                                Err(_) => true,
-                            }
-                        } else {
-                            false
-                        }
+                let report = |active, error| {
+                    let Some(clear_epoch) = log.lock().ok().and_then(|log| {
+                        (log.connection_generation() == generation).then(|| log.clear_epoch())
+                    }) else {
+                        return;
                     };
-                    if stopped {
-                        break;
+                    send_to_sink(
+                        &sink,
+                        SessionBatch {
+                            session_id: id.clone(),
+                            generation,
+                            clear_epoch,
+                            events: vec![SessionEvent::AutoSendState { active, error }],
+                        },
+                    );
+                };
+                let mut next_tick = Instant::now() + interval;
+                report(true, None);
+                while !stop.load(Ordering::Acquire) {
+                    let remaining = next_tick.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        thread::park_timeout(remaining);
+                        continue;
                     }
-
-                    let (still_current, cur_epoch) = log
-                        .lock()
-                        .map(|g| (g.connection_generation() == generation, g.clear_epoch()))
-                        .unwrap_or((false, 0));
-                    if !still_current {
-                        break;
+                    if let Err(err) = link.send_if_active(wire_bytes.clone(), Some(stop.clone())) {
+                        report(false, Some(err));
+                        return;
                     }
-
-                    if let Err(err) = link.send(wire_bytes.clone()) {
-                        if let Ok(mut slot) = slot_for_thread.lock()
-                            && slot
-                                .as_ref()
-                                .is_some_and(|cur| Arc::ptr_eq(cur, &stop_signal))
-                        {
-                            slot.take();
-                        }
-                        send_to_sink(
-                            &sink,
-                            SessionBatch {
-                                session_id: loop_session_id,
-                                generation,
-                                clear_epoch: cur_epoch,
-                                events: vec![SessionEvent::AutoSendState {
-                                    active: false,
-                                    error: Some(err),
-                                }],
-                            },
-                        );
-                        break;
-                    }
-
-                    let after_send = Instant::now();
                     next_tick += interval;
-                    if next_tick < after_send {
-                        next_tick = after_send + interval;
+                    let now = Instant::now();
+                    if next_tick < now {
+                        next_tick = now + interval;
                     }
                 }
+                report(false, None);
             })
             .map_err(|err| format!("无法启动定时发送线程：{err}"))?;
-
+        state.timer = Some(Timer { cancel, worker });
         Ok(())
     }
 
     pub fn stop_auto_send(&self, session_id: &str) -> Result<(), String> {
-        let emit_target = {
+        let timer = {
             let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            if let Some(record) = sessions.get(session_id)
-                && let Some(active) = record.active.as_ref()
-                && cancel_auto_send_slot(&active.auto_send)
-            {
-                let clear_epoch = record.log.lock().map(|g| g.clear_epoch()).unwrap_or(0);
-                Some((active.generation, clear_epoch, active.sink.clone()))
-            } else {
-                None
-            }
+            let Some(active) = sessions
+                .get(session_id)
+                .and_then(|record| record.active.as_ref())
+            else {
+                return Ok(());
+            };
+            active
+                .state
+                .lock()
+                .map_err(|_| "连接状态锁异常")?
+                .timer
+                .take()
+                .map(Timer::stop)
         };
-        if let Some((generation, clear_epoch, sink)) = emit_target {
-            send_to_sink(
-                &sink,
-                SessionBatch {
-                    session_id: session_id.to_string(),
-                    generation,
-                    clear_epoch,
-                    events: vec![SessionEvent::AutoSendState {
-                        active: false,
-                        error: None,
-                    }],
-                },
-            );
-        }
-        Ok(())
+        timer.map_or(Ok(()), join_worker)
     }
 
     pub fn send_file(&self, session_id: &str, path: PathBuf) -> Result<(), String> {
-        let (link, automation, stopped_auto_send) = {
+        let (timer, result) = {
             let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            let record = sessions
-                .get(session_id)
-                .ok_or_else(|| "请先连接串口".to_string())?;
-            let active = record
-                .active
-                .as_ref()
-                .ok_or_else(|| "请先连接串口".to_string())?;
-            let emit = if cancel_auto_send_slot(&active.auto_send) {
-                let clear_epoch = record.log.lock().map(|g| g.clear_epoch()).unwrap_or(0);
-                Some((active.generation, clear_epoch, active.sink.clone()))
-            } else {
-                None
-            };
-            (active.link.clone(), record.automation.clone(), emit)
-        };
-        if let Some((generation, clear_epoch, sink)) = stopped_auto_send {
-            send_to_sink(
-                &sink,
-                SessionBatch {
-                    session_id: session_id.to_string(),
-                    generation,
-                    clear_epoch,
-                    events: vec![SessionEvent::AutoSendState {
-                        active: false,
-                        error: None,
-                    }],
-                },
-            );
-        }
-        if let Ok(mut guard) = automation.0.lock() {
-            guard.set_file_sending(true);
-            guard.cancel_sequence();
-        }
-        automation.1.notify_all();
-        if let Err(err) = link.send_file(path) {
-            if let Ok(mut guard) = automation.0.lock() {
-                guard.set_file_sending(false);
+            let record = sessions.get(session_id).ok_or("请先连接串口")?;
+            let active = record.active.as_ref().ok_or("请先连接串口")?;
+            let (workers, mut state) = active.open_workers()?;
+            let mut automation = record.automation.0.lock().map_err(|_| "自动化状态锁异常")?;
+            if automation.file_sending() {
+                return Err("已有文件正在发送".into());
             }
-            return Err(err);
+            // Invalidate queued automation frames before publishing the file
+            // command. Otherwise an old tick may land between its chunks.
+            let timer = state.timer.take().map(Timer::stop);
+            automation.cancel_sequence();
+            record.automation.1.notify_all();
+            let result = workers.link.send_file(path);
+            if result.is_ok() {
+                automation.set_file_sending(true);
+            }
+            (timer, result)
+        };
+        if let Some(timer) = timer {
+            join_worker(timer)?;
         }
-        Ok(())
+        result
     }
 
     pub fn cancel_file(&self, session_id: &str) -> Result<(), String> {
@@ -937,17 +892,17 @@ impl SessionManager {
             return Ok(());
         };
         let timeout_ms = timeout_ms.min(link::MAX_FRAME_TIMEOUT_MS);
-        if let Some(active) = &record.active
-            && !self
-                .inner
-                .waiting_reconnect
-                .lock()
-                .map_err(|_| "重连状态锁异常")?
-                .contains_key(session_id)
-        {
-            active.link.set_framing(mode, timeout_ms)?;
+        if let Some(active) = record.active.as_mut() {
+            if let Some(workers) = &active.workers {
+                let state = active.state.lock().map_err(|_| "连接状态锁异常")?;
+                if matches!(state.phase, Phase::Opening | Phase::Open | Phase::Reopening) {
+                    workers.link.set_framing(mode, timeout_ms)?;
+                }
+            }
+            // Preserve live changes, including edits while the device is absent.
+            active.config.frame_mode = mode;
+            active.config.frame_timeout_ms = timeout_ms;
         }
-        record.framing = Some((mode, timeout_ms));
         Ok(())
     }
 
@@ -1090,70 +1045,39 @@ impl SessionManager {
         if !sequence.steps.iter().any(|s| s.enabled) {
             return Err("该序列没有已启用的步骤".into());
         }
-        let (generation, link, sink, log, automation, stopped_auto_send) = {
-            let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            let record = sessions
-                .get(session_id)
-                .ok_or_else(|| "请先连接串口后再运行序列".to_string())?;
-            let active = record
-                .active
-                .as_ref()
-                .ok_or_else(|| "请先连接串口后再运行序列".to_string())?;
-            let file_sending = record
-                .automation
-                .0
-                .lock()
-                .map(|g| g.file_sending())
-                .unwrap_or(false);
-            if file_sending {
-                return Err("文件发送期间无法运行序列".into());
-            }
-            let emit = if cancel_auto_send_slot(&active.auto_send) {
-                let clear_epoch = record.log.lock().map(|g| g.clear_epoch()).unwrap_or(0);
-                Some((active.generation, clear_epoch, active.sink.clone()))
-            } else {
-                None
-            };
-            (
-                active.generation,
-                active.link.clone(),
-                active.sink.clone(),
-                record.log.clone(),
-                record.automation.clone(),
-                emit,
-            )
-        };
-        if let Some((gen_id, clear_epoch, target_sink)) = stopped_auto_send {
-            send_to_sink(
-                &target_sink,
-                SessionBatch {
-                    session_id: session_id.to_string(),
-                    generation: gen_id,
-                    clear_epoch,
-                    events: vec![SessionEvent::AutoSendState {
-                        active: false,
-                        error: None,
-                    }],
-                },
-            );
-        }
-
-        let cancel = Arc::new(AtomicBool::new(false));
+        let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        let record = sessions.get(session_id).ok_or("请先连接串口后再运行序列")?;
+        let active = record.active.as_ref().ok_or("请先连接串口后再运行序列")?;
+        let (workers, mut state) = active.open_workers()?;
+        if state
+            .sequence
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
         {
-            let mut guard = automation.0.lock().map_err(|_| "自动化状态锁异常")?;
-            guard.register_sequence_cancel(cancel.clone());
+            return Err("已有序列正在执行".into());
         }
-        automation.1.notify_all();
-
+        let generation = active.generation;
+        let link = workers.link.clone();
+        let sink = active.sink.clone();
+        let log = record.log.clone();
+        let automation = record.automation.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let send_cancel = cancel.clone();
+        let mut guard = record.automation.0.lock().map_err(|_| "自动化状态锁异常")?;
+        if guard.file_sending() {
+            return Err("文件发送期间无法运行序列".into());
+        }
+        guard.register_sequence_cancel(cancel.clone());
+        let timer = state.timer.take().map(Timer::stop);
         let seq_session_id = session_id.to_string();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name(format!("serial-seq-{session_id}"))
             .spawn(move || {
                 run_sequence_loop(
                     sequence,
                     automation,
                     cancel,
-                    move |bytes| link.send(bytes),
+                    move |bytes| link.send_if_active(bytes, Some(send_cancel.clone())),
                     move |running, state| {
                         let (still_current, clear_epoch) = log
                             .lock()
@@ -1177,25 +1101,41 @@ impl SessionManager {
                     },
                 );
             })
-            .map_err(|err| format!("无法启动序列线程：{err}"))?;
+            .map_err(|err| {
+                guard.cancel_sequence();
+                format!("无法启动序列线程：{err}")
+            });
+        let result = worker.map(|worker| state.sequence = Some(worker));
+        drop(guard);
+        drop(state);
+        drop(sessions);
+        if let Some(timer) = timer {
+            join_worker(timer)?;
+        }
 
-        Ok(())
+        result
     }
 
     pub fn stop_sequence(&self, session_id: &str) -> Result<(), String> {
-        let automation = {
+        let worker = {
             let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
-            sessions
-                .get(session_id)
-                .map(|record| record.automation.clone())
+            let Some(record) = sessions.get(session_id) else {
+                return Ok(());
+            };
+            let Some(active) = &record.active else {
+                return Ok(());
+            };
+            let mut state = active.state.lock().map_err(|_| "连接状态锁异常")?;
+            record
+                .automation
+                .0
+                .lock()
+                .map_err(|_| "自动化状态锁异常")?
+                .cancel_sequence();
+            record.automation.1.notify_all();
+            state.sequence.take()
         };
-        if let Some(auto) = automation {
-            if let Ok(mut guard) = auto.0.lock() {
-                guard.cancel_sequence();
-            }
-            auto.1.notify_all();
-        }
-        Ok(())
+        worker.map_or(Ok(()), join_worker)
     }
 
     pub fn with_log<F, R>(&self, session_id: &str, f: F) -> Result<R, String>
@@ -1292,15 +1232,12 @@ impl RateTracker {
 struct PumpContext {
     session_id: String,
     generation: u64,
-    config: Config,
     events_rx: Receiver<Event>,
     link: LinkHandle,
     log: Arc<Mutex<Log>>,
     plotter: Arc<Mutex<PlotterState>>,
     automation: Arc<(Mutex<RxAutomationEngine>, Condvar)>,
-    auto_send: AutoSendSlot,
-    auto_reconnect: Arc<AtomicBool>,
-    waiting_reconnect: Arc<Mutex<HashMap<String, ReconnectRequest>>>,
+    state: SharedState,
     preserve_log: bool,
     was_reconnecting: bool,
     stop: Arc<AtomicBool>,
@@ -1312,15 +1249,12 @@ fn pump_events(ctx: PumpContext) {
     let PumpContext {
         session_id,
         generation,
-        config,
         events_rx,
         link,
         log,
         plotter,
         automation,
-        auto_send,
-        auto_reconnect,
-        waiting_reconnect,
+        state,
         preserve_log,
         was_reconnecting,
         stop,
@@ -1406,18 +1340,27 @@ fn pump_events(ctx: PumpContext) {
 
     let mut had_loss_update = false;
 
-    while !stop.load(Ordering::Acquire) {
+    let mut capturing = false;
+    let failure = loop {
         let wait_timeout = automation
             .0
             .lock()
             .map(|guard| guard.next_reply_wait(Instant::now(), FLUSH_INTERVAL))
             .unwrap_or(FLUSH_INTERVAL);
 
-        match events_rx.recv_timeout(wait_timeout) {
+        let event = events_rx.recv_timeout(wait_timeout);
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        match event {
             Ok(event) => {
                 let mut urgent = false;
                 match event {
                     Event::Opened => {
+                        let Ok(mut state) = state.lock() else { return };
+                        if state.phase == Phase::Closed || stop.load(Ordering::Acquire) {
+                            return;
+                        }
                         let opened_snapshot = log.lock().ok().and_then(|mut guard| {
                             if guard.connection_generation() != generation {
                                 return None;
@@ -1431,6 +1374,7 @@ fn pump_events(ctx: PumpContext) {
                             return;
                         };
                         had_opened = true;
+                        state.phase = Phase::Open;
                         rate_tracker.reset(rx, tx, epoch, Instant::now());
                         if !preserve_log && let Ok(mut p_guard) = plotter.lock() {
                             p_guard.clear();
@@ -1533,51 +1477,11 @@ fn pump_events(ctx: PumpContext) {
                         urgent = true;
                     }
                     Event::CaptureState { active, error } => {
+                        capturing = active;
                         pending_events.push(SessionEvent::CaptureState { active, error });
                         urgent = true;
                     }
-                    Event::Error(message) => {
-                        cancel_auto_send_slot(&auto_send);
-                        if let Ok(mut a_guard) = automation.0.lock() {
-                            a_guard.on_disconnect();
-                        }
-                        automation.1.notify_all();
-                        let still_current = log
-                            .lock()
-                            .map(|g| g.connection_generation() == generation)
-                            .unwrap_or(false);
-                        if still_current
-                            && !stop.load(Ordering::Acquire)
-                            && had_opened
-                            && auto_reconnect.load(Ordering::Acquire)
-                        {
-                            if let Ok(mut waiting) = waiting_reconnect.lock() {
-                                waiting.insert(
-                                    session_id.clone(),
-                                    ReconnectRequest {
-                                        session_id: session_id.clone(),
-                                        generation,
-                                        config,
-                                        sink: sink.clone(),
-                                    },
-                                );
-                            }
-                            pending_events.push(SessionEvent::Reconnecting {
-                                message: Some(message),
-                            });
-                        } else {
-                            pending_events.push(SessionEvent::Error { message });
-                        }
-                        let _ = flush(
-                            &mut pending_packets,
-                            &mut pending_plot_samples,
-                            &mut pending_events,
-                            &log,
-                            &plotter,
-                            had_loss_update,
-                        );
-                        return;
-                    }
+                    Event::Error(message) => break Some(message),
                 }
 
                 let due = automation
@@ -1654,61 +1558,72 @@ fn pump_events(ctx: PumpContext) {
                     last_flush = Instant::now();
                 }
             }
-            Err(RecvTimeoutError::Disconnected) => {
-                cancel_auto_send_slot(&auto_send);
-                if let Ok(mut a_guard) = automation.0.lock() {
-                    a_guard.on_disconnect();
-                }
-                automation.1.notify_all();
-                let still_current = flush(
-                    &mut pending_packets,
-                    &mut pending_plot_samples,
-                    &mut pending_events,
-                    &log,
-                    &plotter,
-                    had_loss_update,
-                );
-                if still_current && !stop.load(Ordering::Acquire) {
-                    let clear_epoch = log.lock().map(|guard| guard.clear_epoch()).unwrap_or(0);
-                    if had_opened && auto_reconnect.load(Ordering::Acquire) {
-                        if let Ok(mut waiting) = waiting_reconnect.lock() {
-                            waiting.insert(
-                                session_id.clone(),
-                                ReconnectRequest {
-                                    session_id: session_id.clone(),
-                                    generation,
-                                    config,
-                                    sink: sink.clone(),
-                                },
-                            );
-                        }
-                        send_to_sink(
-                            &sink,
-                            SessionBatch {
-                                session_id: session_id.clone(),
-                                generation,
-                                clear_epoch,
-                                events: vec![SessionEvent::Reconnecting { message: None }],
-                            },
-                        );
-                    } else {
-                        send_to_sink(
-                            &sink,
-                            SessionBatch {
-                                session_id: session_id.clone(),
-                                generation,
-                                clear_epoch,
-                                events: vec![SessionEvent::Closed],
-                            },
-                        );
-                    }
-                }
-                return;
-            }
+            Err(RecvTimeoutError::Disconnected) => break None,
         }
-    }
+    };
 
-    cancel_auto_send_slot(&auto_send);
+    // Publish one ordered terminal batch. A manual first-open failure never
+    // retries. A failed retry remains eligible because this device was open.
+    let (reconnect, timer, sequence, sending_file) = {
+        let Ok(mut state) = state.lock() else { return };
+        if stop.load(Ordering::Acquire)
+            || state.phase == Phase::Closed
+            || !log
+                .lock()
+                .is_ok_and(|log| log.connection_generation() == generation)
+        {
+            return;
+        }
+        let reconnect = had_opened && state.auto_reconnect;
+        state.phase = if reconnect {
+            Phase::Waiting
+        } else {
+            Phase::Closed
+        };
+        let sending_file = automation.0.lock().is_ok_and(|mut engine| {
+            let sending = engine.file_sending();
+            engine.on_disconnect();
+            sending
+        });
+        automation.1.notify_all();
+        (
+            reconnect,
+            state.timer.take().map(Timer::stop),
+            state.sequence.take(),
+            sending_file,
+        )
+    };
+    for worker in [timer, sequence].into_iter().flatten() {
+        let _ = join_worker(worker);
+    }
+    if sending_file {
+        pending_events.push(SessionEvent::FileFinished {
+            cancelled: true,
+            error: None,
+        });
+    }
+    if capturing {
+        pending_events.push(SessionEvent::CaptureState {
+            active: false,
+            error: None,
+        });
+    }
+    if had_opened {
+        pending_events.push(SessionEvent::Rates {
+            rx_rate: 0,
+            tx_rate: 0,
+        });
+        pending_events.push(SessionEvent::Lines {
+            lines: LineStates::default(),
+        });
+    }
+    pending_events.push(if reconnect {
+        SessionEvent::Reconnecting { message: failure }
+    } else if let Some(message) = failure {
+        SessionEvent::Error { message }
+    } else {
+        SessionEvent::Closed
+    });
     let _ = flush(
         &mut pending_packets,
         &mut pending_plot_samples,
@@ -1918,15 +1833,12 @@ mod tests {
             pump_events(PumpContext {
                 session_id: "session-1".into(),
                 generation: 7,
-                config: dummy_config("COM1"),
                 events_rx: ev_rx,
                 link: mock_link,
                 log: pump_log,
                 plotter: pump_plotter,
                 automation: pump_auto,
-                auto_send: Arc::new(Mutex::new(None)),
-                auto_reconnect: Arc::new(AtomicBool::new(false)),
-                waiting_reconnect: Arc::new(Mutex::new(HashMap::new())),
+                state: ConnectionState::new(false),
                 preserve_log: false,
                 was_reconnecting: false,
                 stop: pump_stop,
@@ -1999,15 +1911,12 @@ mod tests {
             pump_events(PumpContext {
                 session_id: "session-stale".into(),
                 generation: 1,
-                config: dummy_config("COM1"),
                 events_rx: ev_rx,
                 link: mock_link,
                 log: pump_log,
                 plotter: pump_plotter,
                 automation: pump_auto,
-                auto_send: Arc::new(Mutex::new(None)),
-                auto_reconnect: Arc::new(AtomicBool::new(false)),
-                waiting_reconnect: Arc::new(Mutex::new(HashMap::new())),
+                state: ConnectionState::new(false),
                 preserve_log: true,
                 was_reconnecting: false,
                 stop,
@@ -2048,15 +1957,12 @@ mod tests {
             pump_events(PumpContext {
                 session_id: "session-clear".into(),
                 generation: 3,
-                config: dummy_config("COM1"),
                 events_rx: ev_rx,
                 link: mock_link,
                 log: pump_log,
                 plotter: pump_plotter,
                 automation: pump_auto,
-                auto_send: Arc::new(Mutex::new(None)),
-                auto_reconnect: Arc::new(AtomicBool::new(false)),
-                waiting_reconnect: Arc::new(Mutex::new(HashMap::new())),
+                state: ConnectionState::new(false),
                 preserve_log: true,
                 was_reconnecting: false,
                 stop,
@@ -2123,15 +2029,12 @@ mod tests {
             pump_events(PumpContext {
                 session_id: "session-plot".into(),
                 generation: 4,
-                config: dummy_config("COM1"),
                 events_rx: ev_rx,
                 link: mock_link,
                 log: pump_log,
                 plotter: pump_plotter,
                 automation: pump_auto,
-                auto_send: Arc::new(Mutex::new(None)),
-                auto_reconnect: Arc::new(AtomicBool::new(false)),
-                waiting_reconnect: Arc::new(Mutex::new(HashMap::new())),
+                state: ConnectionState::new(false),
                 preserve_log: true,
                 was_reconnecting: false,
                 stop,
@@ -2165,7 +2068,7 @@ mod tests {
         assert_eq!(plot_samples.len(), 1);
         assert_eq!(plot_samples[0].values, vec![Some(25.5), Some(60.0)]);
 
-        let mgr = SessionManager::default();
+        let mgr = SessionManager::with_simulator(crate::simulator::Simulator::default());
         mgr.configure_plotter("late", false, PlotProtocol::Auto)
             .unwrap();
         {
@@ -2226,15 +2129,12 @@ mod tests {
             pump_events(PumpContext {
                 session_id: "session-ar".into(),
                 generation: 9,
-                config: dummy_config("COM1"),
                 events_rx: ev_rx,
                 link: mock_link,
                 log: pump_log,
                 plotter,
                 automation: auto,
-                auto_send: Arc::new(Mutex::new(None)),
-                auto_reconnect: Arc::new(AtomicBool::new(false)),
-                waiting_reconnect: Arc::new(Mutex::new(HashMap::new())),
+                state: ConnectionState::new(false),
                 preserve_log: true,
                 was_reconnecting: false,
                 stop,
@@ -2264,18 +2164,24 @@ mod tests {
     fn auto_send_dispatches_periodically_and_stops_immediately() {
         use std::sync::mpsc;
 
-        let mgr = SessionManager::default();
+        let mgr = SessionManager::with_simulator(crate::simulator::Simulator::default());
         let (batch_tx, batch_rx) = mpsc::channel();
         let (mock_link, sent_rx) = LinkHandle::mock_for_test();
         {
             let mut sessions = mgr.inner.sessions.lock().unwrap();
             let mut rec = mgr.inner.new_record();
             rec.log.lock().unwrap().set_connection_generation(42);
+            let state = ConnectionState::new(false);
+            state.lock().unwrap().phase = Phase::Open;
             rec.active = Some(ActiveConnection {
                 generation: 42,
-                link: mock_link,
-                stop_pump: Arc::new(AtomicBool::new(false)),
-                auto_send: Arc::new(Mutex::new(None)),
+                config: dummy_config("SIM:LOOP"),
+                state,
+                workers: Some(Workers {
+                    link: mock_link,
+                    stop_pump: Arc::new(AtomicBool::new(false)),
+                    pump: thread::spawn(|| {}),
+                }),
                 sink: test_sink(batch_tx),
             });
             sessions.insert("s-auto".into(), rec);
@@ -2313,21 +2219,57 @@ mod tests {
     #[test]
     fn dequeued_reconnect_does_not_recreate_a_removed_session() {
         let mgr = SessionManager::with_simulator(crate::simulator::Simulator::default());
-        let (tx, rx) = std::sync::mpsc::channel();
-        mgr.set_session_auto_reconnect("gone", true).unwrap();
+        let stale = ConnectionState::new(true);
+        stale.lock().unwrap().phase = Phase::Reopening;
+        mgr.set_session_auto_reply("gone", false).unwrap();
         mgr.remove_session("gone").unwrap();
         mgr.inner
-            .spawn_connection(
-                "gone".into(),
-                99,
-                dummy_config("SIM:LOOP"),
-                true,
-                true,
-                test_sink(tx),
-            )
+            .spawn_connection("gone", &stale, true, true, Ok(()))
             .unwrap();
         assert!(!mgr.inner.sessions.lock().unwrap().contains_key("gone"));
-        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn failed_retirement_only_releases_its_own_pending_open() {
+        let mgr = SessionManager::with_simulator(crate::simulator::Simulator::default());
+        let current = ConnectionState::new(true);
+        let stale = ConnectionState::new(true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut record = mgr.inner.new_record();
+        record.active = Some(ActiveConnection {
+            generation: 7,
+            config: dummy_config("SIM:LOOP"),
+            state: current.clone(),
+            workers: None,
+            sink: test_sink(tx),
+        });
+        mgr.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("reused".into(), record);
+        mgr.inner
+            .spawn_connection("reused", &stale, true, true, Err("stale".into()))
+            .unwrap();
+        assert!(
+            mgr.inner.sessions.lock().unwrap()["reused"]
+                .active
+                .is_some()
+        );
+        assert_eq!(
+            mgr.inner
+                .spawn_connection("reused", &current, false, false, Err("timeout".into())),
+            Err("timeout".into())
+        );
+        assert!(
+            mgr.inner.sessions.lock().unwrap()["reused"]
+                .active
+                .is_none()
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]
@@ -2366,27 +2308,25 @@ mod tests {
         let (batch_tx, batch_rx) = mpsc::channel();
         {
             let mut sessions = mgr.inner.sessions.lock().unwrap();
-            let rec = mgr.inner.new_record();
+            let mut rec = mgr.inner.new_record();
             rec.log.lock().unwrap().set_connection_generation(99);
+            let state = ConnectionState::new(true);
+            state.lock().unwrap().phase = Phase::Reopening;
+            rec.active = Some(ActiveConnection {
+                generation: 99,
+                state,
+                config: dummy_config("SIM:LOOP"),
+                workers: None,
+                sink: test_sink(batch_tx),
+            });
             sessions.insert("s-reconn".into(), rec);
         }
-        mgr.inner.waiting_reconnect.lock().unwrap().insert(
-            "s-reconn".into(),
-            ReconnectRequest {
-                session_id: "s-reconn".into(),
-                generation: 99,
-                config: dummy_config("COM99"),
-                sink: test_sink(batch_tx),
-            },
-        );
 
         mgr.set_session_auto_reconnect("s-reconn", false).unwrap();
         assert!(
-            !mgr.inner
-                .waiting_reconnect
-                .lock()
-                .unwrap()
-                .contains_key("s-reconn")
+            mgr.inner.sessions.lock().unwrap()["s-reconn"]
+                .active
+                .is_none()
         );
         let closed_batch = batch_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(
