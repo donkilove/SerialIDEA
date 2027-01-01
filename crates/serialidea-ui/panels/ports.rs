@@ -240,14 +240,16 @@ fn line_toggle(dtr: bool, on: bool, connected: bool, managed: bool) -> El {
     act(key, name, on, Action::Line(dtr)).checked(on)
 }
 
-pub fn view(m: &Model) -> El {
+pub fn view(m: &Model, height: f32) -> El {
     let t = m.tab();
     let port = &t.cfg.port;
     let online = m.ports.iter().find(|p| p.name == *port);
     let unlocked = t.status == Status::Closed;
     let mut body = scroll_panel()
         .key("port-settings")
-        .gap(7.)
+        // Keep all modem indicators above the status bar on a fresh
+        // 960x620 window, even with the extra idle timeout row.
+        .gap(if height < 606. { 4. } else { 7. })
         .child(
             line()
                 .child(small(

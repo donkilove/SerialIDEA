@@ -20,7 +20,7 @@ pub(crate) fn export(tx: &mut Tx, s: &mut Workbench, binary: bool) {
     task.choose(s, tx);
 }
 
-pub fn left(m: &Model, width: f32) -> El {
+pub fn left(m: &Model, width: f32, height: f32) -> El {
     let p = m.layout.left_panel.as_deref().unwrap_or("ports");
     let (title, content) = match p {
         "commands" => ("指令库", library::commands(m)),
@@ -28,7 +28,7 @@ pub fn left(m: &Model, width: f32) -> El {
         "sequence" => ("指令序列", library::sequences(m)),
         "highlights" => ("终端高亮", library::highlights(m)),
         "transfer" => ("文件与抓包", files::panel(m)),
-        _ => ("串口与参数", ports::view(m)),
+        _ => ("串口与参数", ports::view(m, height)),
     };
     let mut header = heading(title).child(spacer());
     if p == "ports" {

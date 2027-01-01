@@ -722,7 +722,12 @@ fn workspace(m: &Model, g: &Geometry) -> El {
         .h_full()
         .child(tabs(m, g.width));
     if full == Some(Pane::Left) {
-        return center.child(panels::left(m, g.left).h(0.).min_h(0.).grow(1.));
+        return center.child(
+            panels::left(m, g.left, g.panel_height)
+                .h(0.)
+                .min_h(0.)
+                .grow(1.),
+        );
     }
     if full == Some(Pane::Right) {
         return center.child(panels::inspector(m, g.right).h(0.).min_h(0.).grow(1.));
@@ -769,11 +774,9 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                 .on_key_preview(|s: &mut Workbench, e, tx| e.key == Key::Escape && key(s, e, tx));
         }
         if full.is_none() && g.left > 0. {
-            body = body.child(panels::left(m, g.left)).child(splitter(
-                "left-split",
-                Pane::Left,
-                g.left,
-            ));
+            body = body
+                .child(panels::left(m, g.left, g.panel_height))
+                .child(splitter("left-split", Pane::Left, g.left));
         }
         body = body.child(workspace(m, &g));
         if full.is_none() && g.right > 0. {

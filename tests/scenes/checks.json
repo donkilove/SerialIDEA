@@ -6,7 +6,8 @@
   },
   {
     "scene":"unassigned", "size":"960x620",
-    "keys":["choose-wave","port-picker","open-empty","baud","timeout-options"],
+    "keys":["choose-wave","port-picker","open-empty","baud","timeout-options","line-CTS","line-DSR","line-RI","line-CD"],
+    "separate":[["line-CTS","status-bar"],["line-DSR","status-bar"],["line-RI","status-bar"],["line-CD","status-bar"]],
     "texts":["选择串口","试用模拟口","未连接","在左侧选择串口，按 F5 连接"],
     "absent":["plug","graph"]
   },

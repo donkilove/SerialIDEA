@@ -308,6 +308,7 @@ pub(super) const TABS_HEIGHT: f32 = 38.;
 #[derive(Debug)]
 pub(super) struct Geometry {
     pub left: f32,
+    pub panel_height: f32,
     pub right: f32,
     pub width: f32,
     pub terminal: f32,
@@ -326,6 +327,7 @@ impl Geometry {
         if side {
             return Self {
                 left: if visible(Pane::Left) { body } else { 0. },
+                panel_height: height,
                 right: if visible(Pane::Right) { body } else { 0. },
                 width: body,
                 terminal: 0.,
@@ -375,6 +377,7 @@ impl Geometry {
         };
         Self {
             left: lw,
+            panel_height: height + TABS_HEIGHT,
             right: rw,
             width: body - lw - rw - splits,
             terminal: height - ch - ph - splits_y,
