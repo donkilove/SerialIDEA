@@ -861,6 +861,8 @@ pub struct PlotterState {
     next_seq: u64,
     plot_epoch: u64,
     last_packet: Option<u64>,
+    cleared_through: Option<u64>,
+    pending_gap: bool,
 }
 
 impl Default for PlotterState {
@@ -879,6 +881,8 @@ impl PlotterState {
             next_seq: 0,
             plot_epoch: 0,
             last_packet: None,
+            cleared_through: None,
+            pending_gap: false,
         }
     }
 
@@ -912,20 +916,28 @@ impl PlotterState {
     pub fn reset(&mut self, protocol: PlotProtocol) {
         self.protocol = protocol;
         self.decoder = PlotStreamDecoder::new(protocol);
-        self.last_packet = None;
+        self.last_packet = self.cleared_through;
+        self.pending_gap = false;
         self.series = PlotSeries::default();
         self.next_seq = 0;
         self.plot_epoch = self.plot_epoch.wrapping_add(1);
     }
 
     pub fn clear(&mut self) {
+        self.cleared_through = self.last_packet;
         self.reset(self.protocol);
+    }
+
+    pub(crate) fn clear_through(&mut self, packet_id: u64) {
+        self.last_packet = Some(packet_id);
+        self.clear();
     }
 
     /// Keep complete samples, channel alignment and cursors. An incomplete
     /// text line, binary value or auto-detection buffer cannot span a gap.
     pub(crate) fn restart_stream(&mut self) {
         self.decoder = PlotStreamDecoder::new(self.protocol);
+        self.pending_gap = !self.series.samples.is_empty();
     }
 
     pub(crate) fn push_packet(
@@ -980,7 +992,9 @@ impl PlotterState {
                     row.push(Some(val));
                 }
             }
-            self.next_seq += 1;
+            // Reserve a sequence number at a real discontinuity. This breaks
+            // connected lines without inventing a zero-valued measurement.
+            self.next_seq += 1 + u64::from(std::mem::take(&mut self.pending_gap));
             let sample = PlotSample {
                 seq: self.next_seq,
                 time: frame.time,
@@ -1050,7 +1064,8 @@ mod tests {
         assert_eq!(plot.series().samples.len(), 2);
         assert_eq!(plot.series().samples[0].values, [Some(42.)]);
         assert_eq!(plot.series().samples[1].values, [Some(64.)]);
-        assert_eq!(plot.series().samples[1].seq, 2);
+        // Sequence 2 is deliberately absent at the link break.
+        assert_eq!(plot.series().samples[1].seq, 3);
     }
 
     #[test]

@@ -185,5 +185,11 @@ fn live_and_rebuilt_plot_do_not_concatenate_partial_samples_across_reconnect() {
             .filter_map(|s| s.values.get(ix).copied().flatten())
             .collect::<Vec<_>>();
         assert_eq!(values, [1., 2.], "{state:?}");
+        // The isolated number 8 is a valid CH1 sample on the new stream.
+        // A single sequence gap must separate it from the old temp point.
+        assert_eq!(
+            state.samples.iter().map(|s| s.seq).collect::<Vec<_>>(),
+            [1, 3, 4]
+        );
     }
 }

@@ -161,6 +161,22 @@ fn tick_steps_stay_legible_and_respect_manual_endpoints() {
 }
 
 #[test]
+fn connection_gaps_break_both_full_resolution_and_decimated_curves() {
+    let mut d = data(2000);
+    for sample in &mut d.samples[17..] {
+        sample.seq += 1;
+    }
+    for width in [32, 2000] {
+        let mut runs = Vec::new();
+        peaks(&d.samples, 0, width, |run| runs.push(run.to_vec()));
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].last().unwrap().0, 16);
+        assert_eq!(runs[1].first().unwrap().0, 17);
+        assert_eq!(runs[1].last().unwrap().0, 1999);
+    }
+}
+
+#[test]
 fn decimation_retains_ordered_extrema_run_endpoints_and_singletons() {
     let mut d = data(2000);
     for s in &mut d.samples {

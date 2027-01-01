@@ -334,6 +334,11 @@ impl Log {
         self.clear_epoch
     }
 
+    /// Remains monotonic when terminal history is cleared.
+    pub(crate) fn last_packet_id(&self) -> u64 {
+        self.next_id
+    }
+
     pub fn connection_generation(&self) -> u64 {
         self.connection_generation
     }

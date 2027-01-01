@@ -953,8 +953,11 @@ impl SessionManager {
         let Some(record) = sessions.get(session_id) else {
             return Ok(0);
         };
+        // Match configure_plotter's lock order. The current packet may
+        // already be in the log and still waiting to enter the decoder.
+        let log = record.log.lock().map_err(|_| "日志锁异常")?;
         let mut plotter = record.plotter.lock().map_err(|_| "波形状态锁异常")?;
-        plotter.clear();
+        plotter.clear_through(log.last_packet_id());
         Ok(plotter.epoch())
     }
 
@@ -2058,6 +2061,39 @@ mod tests {
         }
         assert!(saw_after_display);
         assert!(saw_before_analysis);
+    }
+
+    #[test]
+    fn clearing_the_plot_does_not_replay_old_log_rows_when_toggling_or_changing_protocol() {
+        let manager = SessionManager::with_simulator(crate::simulator::Simulator::default());
+        let id = "chart-clear";
+        manager
+            .configure_plotter(id, false, PlotProtocol::Text)
+            .unwrap();
+        let log = manager.inner.sessions.lock().unwrap()[id].log.clone();
+        let old = log
+            .lock()
+            .unwrap()
+            .push("first".into(), false, b"A=7\nA=99".to_vec());
+        let open = |protocol| manager.configure_plotter(id, true, protocol).unwrap();
+        assert_eq!(open(PlotProtocol::Text).series.samples.len(), 1);
+        manager.clear_plotter(id).unwrap();
+        // This packet arrived just before Clear. Its decoder was still
+        // waiting on the plotter lock when the button was clicked.
+        let plotter = manager.inner.sessions.lock().unwrap()[id].plotter.clone();
+        assert!(plotter.lock().unwrap().push_packet(&old, false).is_empty());
+        manager
+            .configure_plotter(id, false, PlotProtocol::Text)
+            .unwrap();
+        assert!(open(PlotProtocol::Text).series.samples.is_empty());
+        assert!(open(PlotProtocol::Auto).series.samples.is_empty());
+        log.lock()
+            .unwrap()
+            .push("second".into(), false, b"A=3\n".to_vec());
+        let fresh = open(PlotProtocol::Text);
+        assert_eq!(fresh.series.samples.len(), 1);
+        assert_eq!(fresh.series.samples[0].values, [Some(3.)]);
+        assert_eq!(log.lock().unwrap().rows.len(), 2);
     }
 
     #[test]

@@ -381,9 +381,14 @@ pub(super) fn peaks(
 ) {
     let columns = columns.max(1);
     let dense = samples.len() > 2 * columns;
+    let gap = |i: usize| i > 0 && samples[i - 1].seq.checked_add(1) != Some(samples[i].seq);
     let mut run = Vec::with_capacity(samples.len().min(2 * columns + 2));
     let mut i = 0;
     while i < samples.len() {
+        if !run.is_empty() && gap(i) {
+            emit(&run);
+            run.clear();
+        }
         let Some(v) = value(&samples[i], ch) else {
             if !run.is_empty() {
                 emit(&run);
@@ -403,6 +408,9 @@ pub(super) fn peaks(
         let mut last = first;
         let column = i * columns / samples.len();
         while i < samples.len() && i * columns / samples.len() == column {
+            if i != first.0 && gap(i) {
+                break;
+            }
             let Some(y) = value(&samples[i], ch) else {
                 break;
             };
@@ -425,7 +433,10 @@ pub(super) fn peaks(
         if min.0 > max.0 {
             run.push(min);
         }
-        if last != min && last != max && (i == samples.len() || value(&samples[i], ch).is_none()) {
+        if last != min
+            && last != max
+            && (i == samples.len() || gap(i) || value(&samples[i], ch).is_none())
+        {
             run.push(last);
         }
     }
