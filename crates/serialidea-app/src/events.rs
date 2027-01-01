@@ -56,7 +56,7 @@ pub struct Inbox {
     ports: Option<Vec<PortInfo>>,
     skipped: u64,
     pub messages: Vec<Result<String, String>>,
-    pub loaded: Vec<(String, u64, String)>,
+    pub loaded: Vec<crate::files::Loaded>,
 }
 
 #[derive(Clone, Default)]
@@ -141,16 +141,8 @@ impl Sender {
             m.note = result.unwrap_or_else(|err| err);
             dirty = true;
         }
-        for (id, generation, text) in q.loaded {
-            if let Some(t) = m
-                .tabs
-                .iter_mut()
-                .find(|t| t.id == id && t.generation == generation)
-            {
-                t.replace_payload(text);
-                m.layout.composer_open = true;
-                dirty = true;
-            }
+        for load in q.loaded {
+            dirty |= load.apply(m);
         }
         dirty
     }
@@ -160,6 +152,8 @@ pub fn offline(tab: &mut Tab) {
     tab.status = Status::Closed;
     tab.auto_send = false;
     tab.capture = false;
+    tab.capture_path = None;
+    tab.pending_text = None;
     tab.file = None;
     tab.running = false;
     tab.dtr = false;
@@ -258,7 +252,12 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
             }
             SessionEvent::CaptureState { active, error } => {
                 tab.capture = active;
-                tab.error = error.unwrap_or_default();
+                if !active {
+                    tab.capture_path = None;
+                }
+                if let Some(error) = error {
+                    tab.error = error;
+                }
             }
             SessionEvent::AutoSendState { active, error } => {
                 tab.auto_send = active;

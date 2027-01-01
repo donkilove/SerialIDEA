@@ -10,8 +10,21 @@ impl FileTask {
     pub fn choose(self, s: &Workbench, tx: &mut Tx) {
         let t = s.model.tab();
         let (id, generation) = (t.id.clone(), t.generation);
+        let device = (t.device_revision, t.reconnect_count);
+        let draft = (self == Self::Load).then(|| t.input.text.clone());
         let done = move |s: &mut Workbench, r: FileDialogResult, _: &mut Tx| match r {
-            Ok(Some(path)) => s.dispatch(Action::File(self, id, generation, path)),
+            Ok(Some(path)) => {
+                let current = s.model.tab();
+                if device != (current.device_revision, current.reconnect_count) {
+                    s.model.note = "会话已改变，请重新选择文件".into();
+                } else if draft.as_ref().is_some_and(|before| {
+                    current.input.is_composing() || *before != current.input.text
+                }) {
+                    s.model.note = "发送草稿已修改，已取消载入".into();
+                } else {
+                    s.dispatch(Action::File(self, id, generation, path));
+                }
+            }
             Ok(None) => {}
             Err(e) => s.model.note = format!("文件对话框错误 {e:?}"),
         };

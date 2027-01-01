@@ -32,6 +32,7 @@ pub struct Driver {
     preferences: Option<preferences::Store>,
     replay: Option<replay::Job>,
     image: crate::image_export::ImageExport,
+    files: files::Jobs,
     caption: Option<(String, Status)>,
 }
 
@@ -121,6 +122,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         preferences: None,
         replay: None,
         image: Default::default(),
+        files: Default::default(),
         caption: None,
     };
     Workbench {
@@ -213,6 +215,7 @@ impl Driver {
             t.trace.protocol = PlotProtocol::Auto;
             t.cfg.frame_mode = 'I';
         }
+        t.change_device();
         t.cfg.port = port;
         t.error.clear();
     }
@@ -267,6 +270,7 @@ impl Driver {
             self.connected.push(t.id.clone());
         }
         t.generation = generation;
+        t.pending_text = None;
         t.status = Status::Opening;
         t.error.clear();
         Ok(())
@@ -639,9 +643,17 @@ impl Controller for Driver {
                     .start(m, self.sender.clone(), id, generation, path)?;
                 m.note = "正在导出波形图…".into();
             }
-            File(task, id, generation, path) => {
-                files::run(&self.manager, &self.sender, m, task, id, generation, path)?
-            }
+            File(task, id, generation, path) => self.files.run(
+                &self.manager,
+                &self.sender,
+                m,
+                files::Request {
+                    task,
+                    id,
+                    generation,
+                    path,
+                },
+            )?,
             CancelFile => self.manager.cancel_file(&m.tab().id)?,
             StopCapture => self.manager.stop_capture(&m.tab().id)?,
             Save => self.save(m)?,
@@ -689,9 +701,7 @@ impl Controller for Driver {
                 if payload.is_empty() {
                     return Err("该槽位为空，可从指令库保存发送内容".into());
                 }
-                m.tab_mut().input.replace_text_recorded(payload);
-                m.tab_mut().history_pos = None;
-                m.tab_mut().error.clear();
+                m.tab_mut().replace_payload(payload);
                 m.layout.composer_open = true;
                 if direct {
                     self.send(m.tab_mut(), Transmission::Preset)?;

@@ -369,6 +369,8 @@ fn streamed_file_can_be_cancelled_then_restarted_and_captured_byte_for_byte() {
     let partial = dir.join("partial.bin");
     select_file(&mut rt, "capture", Some(partial.clone()));
     wait_for(&mut rt, |t| t.capture);
+    assert_eq!(rt.state.model.tab().capture_path.as_ref(), Some(&partial));
+    assert!(rt.find("capture-path").is_some());
     rt.update(|s, _| s.model.tab_mut().freeze());
     select_file(&mut rt, "composer-send-file", Some(input.clone()));
     wait_for(&mut rt, |t| {
@@ -424,5 +426,80 @@ fn streamed_file_can_be_cancelled_then_restarted_and_captured_byte_for_byte() {
     assert!(rt.state.model.note.contains("会话已改变"));
     fs::remove_file(input).unwrap();
     fs::remove_file(capture).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn load_returns_to_the_original_draft_only_while_its_device_and_ticket_match() {
+    let mut bench = driver::workbench(true);
+    let id = bench.model.tab().id.clone();
+    let result = |ticket| files::Loaded {
+        id: id.clone(),
+        generation: 0,
+        ticket,
+        original: "old".into(),
+        result: Ok("FF 00".into()),
+    };
+    let tab = bench.model.tab_mut();
+    tab.input.replace_text("old");
+    tab.cfg.send_mode = 'H';
+    tab.pending_text = Some(2);
+    assert!(!result(1).apply(&mut bench.model));
+    assert_eq!(bench.model.tab().pending_text, Some(2));
+    bench.model.tab_mut().input.replace_text("updated");
+    assert!(result(2).apply(&mut bench.model));
+    assert_eq!(bench.model.tab().input.text, "updated");
+    assert!(bench.model.note.contains("草稿"));
+    bench.model.tab_mut().input.replace_text("old");
+    bench.model.tab_mut().pending_text = Some(3);
+    bench.dispatch(Action::New);
+    bench.model.layout.composer_open = false;
+    assert!(result(3).apply(&mut bench.model));
+    assert!(!bench.model.layout.composer_open);
+    assert!(bench.model.tab().input.text.is_empty());
+    bench.dispatch(Action::Switch(0));
+    assert_eq!(bench.model.tab().input.text, "FF 00");
+    assert_eq!(bench.model.tab().cfg.send_mode, 'H');
+    bench.model.tab_mut().input.replace_text("old");
+    bench.model.tab_mut().pending_text = Some(4);
+    bench.dispatch(Action::Choose("SIM:AT".into()));
+    assert!(!result(4).apply(&mut bench.model));
+    assert_eq!(bench.model.tab().input.text, "old");
+}
+
+#[test]
+fn changed_device_while_file_dialog_is_open_does_not_replace_the_editor() {
+    let mut rt = app();
+    click(&mut rt, "composer-load-file");
+    assert!(rt.file_dialog().is_some());
+    rt.state.dispatch(Action::Choose("SIM:AT".into()));
+    rt.state.dispatch(Action::Choose("SIM:WAVE".into()));
+    rt.resolve_file_dialog(Some("unused.txt".into())).unwrap();
+    tick(&mut rt);
+    assert!(
+        rt.state.model.note.contains("会话已改变"),
+        "{}",
+        rt.state.model.note
+    );
+    assert!(rt.state.model.tab().pending_text.is_none());
+}
+
+#[test]
+fn immediate_clear_close_and_exit_preserve_the_confirmed_export_snapshot() {
+    let dir = test_directory("immediate-export");
+    let path = dir.join("输出.bin");
+    let mut rt = loopback((1280., 800.));
+    replace(&mut rt, "payload", "中文");
+    click(&mut rt, "send");
+    wait_for(&mut rt, |t| t.counter.rx == 8);
+    let t = rt.state.model.tab();
+    let save = Action::File(FileTask::Binary, t.id.clone(), t.generation, path.clone());
+    rt.state.dispatch(save);
+    assert!(rt.state.model.note.is_empty(), "{}", rt.state.model.note);
+    rt.state.dispatch(Action::Clear);
+    rt.state.dispatch(Action::Close(0));
+    drop(rt);
+    assert_eq!(fs::read(&path).unwrap(), "中文\r\n".as_bytes());
+    fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
 }

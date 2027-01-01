@@ -955,14 +955,18 @@ impl SessionManager {
         Ok(plotter.epoch())
     }
 
-    pub fn plotter_csv(&self, session_id: &str) -> Result<String, String> {
+    pub fn plot_series(&self, session_id: &str) -> Result<crate::plotter::PlotSeries, String> {
         let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
         if let Some(record) = sessions.get(session_id) {
             let plotter = record.plotter.lock().map_err(|_| "波形状态锁异常")?;
-            Ok(plotter.series().to_csv())
+            Ok(plotter.series().clone())
         } else {
-            Ok("seq,time\n".into())
+            Ok(Default::default())
         }
+    }
+
+    pub fn plotter_csv(&self, session_id: &str) -> Result<String, String> {
+        Ok(self.plot_series(session_id)?.to_csv())
     }
 
     pub fn set_session_encoding(

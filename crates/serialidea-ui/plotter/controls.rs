@@ -59,6 +59,7 @@ fn export(p: Palette, png: bool, enabled: bool) -> El {
     item.on_press(move |s: &mut Workbench, tx: &mut Tx| {
         let t = s.model.tab();
         let (id, generation) = (t.id.clone(), t.generation);
+        let device = (t.device_revision, t.reconnect_count);
         let mut options = FileDialogOptions::new();
         options.title = format!("导出波形 · {name}");
         options.file_name = Some(format!("wave.{ext}"));
@@ -66,6 +67,14 @@ fn export(p: Palette, png: bool, enabled: bool) -> El {
             options.filter(name, &[ext]),
             move |s: &mut Workbench, result: FileDialogResult, _: &mut Tx| match result {
                 Ok(Some(path)) => {
+                    if s.model
+                        .tabs
+                        .iter()
+                        .any(|t| t.id == id && (t.device_revision, t.reconnect_count) != device)
+                    {
+                        s.model.note = "会话已改变，请重新选择导出文件".into();
+                        return;
+                    }
                     if png {
                         if let Some(tab) = s
                             .model

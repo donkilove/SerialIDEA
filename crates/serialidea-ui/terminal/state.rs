@@ -132,6 +132,9 @@ pub struct Tab {
     pub sequence: Option<SequenceRunState>,
     pub file: Option<(u64, u64)>,
     pub capture: bool,
+    pub capture_path: Option<std::path::PathBuf>,
+    pub pending_text: Option<u64>,
+    pub device_revision: u64,
     pub error: String,
 }
 impl Tab {
@@ -187,6 +190,9 @@ impl Tab {
             sequence: None,
             file: None,
             capture: false,
+            capture_path: None,
+            pending_text: None,
+            device_revision: new_stream_id(),
             error: String::new(),
         }
     }
@@ -195,6 +201,11 @@ impl Tab {
     }
     pub fn virtual_port(&self) -> bool {
         self.cfg.port.starts_with("SIM:")
+    }
+    pub fn change_device(&mut self) {
+        self.device_revision = new_stream_id();
+        self.pending_text = None;
+        self.capture_path = None;
     }
     pub fn encoding(&self) -> TextEncoding {
         encoding(&self.cfg)

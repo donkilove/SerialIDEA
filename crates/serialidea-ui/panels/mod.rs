@@ -70,6 +70,7 @@ pub fn left(m: &Model, width: f32) -> El {
                     .help("选择最多 8 MiB 的 RX 原始字节文件，连接后回放一次")
                     .on_press(|s: &mut Workbench, tx: &mut Tx| {
                         let id = s.model.tab().id.clone();
+                        let device = s.model.tab().device_revision;
                         let mut opts = FileDialogOptions::new().filter("RX 原始字节", &["bin"]);
                         opts.title = "选择抓包文件".into();
                         tx.open_file(
@@ -77,7 +78,11 @@ pub fn left(m: &Model, width: f32) -> El {
                             move |s: &mut Workbench, result: FileDialogResult, _: &mut Tx| {
                                 match result {
                                     Ok(Some(path)) => {
-                                        s.dispatch(crate::Action::LoadReplay(id, path, false))
+                                        if device == s.model.tab().device_revision {
+                                            s.dispatch(crate::Action::LoadReplay(id, path, false))
+                                        } else {
+                                            s.model.note = "会话已改变，请重新选择抓包文件".into();
+                                        }
                                     }
                                     Ok(None) => {}
                                     Err(e) => s.model.note = format!("文件对话框错误 {e:?}"),
