@@ -1,6 +1,6 @@
 # SerialIDEA 架构设计
 
-## 原生工作台
+## 原生工作台（主线）
 
 默认工作区成员是 `serialidea-app`、`serialidea-ui` 和 `serialidea-core`。使用 `cargo run --locked -p serialidea-app -- --simulate=all` 即可独立启动五口演示。应用与串口核心在同一进程，控件直接读取 Rust 状态。Windows 便携版采用 Rune CPU 渲染和原生系统文件框。依赖树、PE 导入和运行模块分别由[发布流程](RELEASE_CHECKLIST.md)检查。
 

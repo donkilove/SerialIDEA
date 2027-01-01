@@ -1,20 +1,22 @@
 # Windows 原生版发布核对表
 
-这份清单用于判断某个候选包能否交付。保留[旧版功能清单](ACCEPTANCE_CHECKLIST.md)用于现场对照，逐项复测方法见[功能矩阵](FEATURE_MATRIX.md)。当前候选包的实际数据见[测量记录](PERFORMANCE.md)。
+这份清单用于判断某个候选包能否交付。保留[旧版功能清单](ACCEPTANCE_CHECKLIST.md)用于现场对照，逐项复测方法见[功能矩阵](FEATURE_MATRIX.md)。历史测量见[测量记录](PERFORMANCE.md)，正式附件及其校验文件见 [GitHub Releases](https://github.com/donkilove/SerialIDEA/releases)。
 
 ## 一　源码和构建
 
-1. 核对工作分支是 `feat/rune-ui`，包含基线 `2a150f7b45f8d06c2350e344195280e2a07dba64`。从干净的 Git 工作树发布，构建期间不要修改源码。保留 `src/` 和 `src-tauri/` 供旧版回归。
-2. 在 64 位 PowerShell 下运行下列命令。若仅安装 Windows PowerShell 5.1，将示例中的 `pwsh` 改为 `powershell.exe`。需要 Windows SDK、MSVC x64 和仓库锁定的 Rust 工具链。旧版对照检查另需安装 npm 依赖。
+1. 使用已经合入 `main` 且包含旧版基线 `V0.0.4` 的干净提交。核对根 `Cargo.toml` 中的原生版本号、变更日志和下载链接。构建期间不要修改源码。保留 `src/` 和 `src-tauri/` 供旧版回归。
+2. 在 64 位 PowerShell 下运行下列命令。若仅安装 Windows PowerShell 5.1，将示例中的 `pwsh` 改为 `powershell.exe`。需要 Windows SDK、MSVC x64 和仓库锁定的 Rust 工具链。涉及旧前端或共享核心时，另行安装 npm 依赖并运行 `scripts/check.ps1` 验证旧版。
 3. 使用 `scripts/release-rune.ps1` 完整构建。脚本检查原生依赖、格式、严格 Clippy、Rust 测试、Rune 脚本、QA 自检、PE 导入、启动与私有桌面。若任一检查失败，先保留报告，再修复并完整重跑。
 
 ```powershell
 git status --short --branch
-git merge-base --is-ancestor 2a150f7b45f8d06c2350e344195280e2a07dba64 HEAD
+git merge-base --is-ancestor V0.0.4 HEAD
 if ($LASTEXITCODE) { throw 'Unexpected base' }
 .\scripts\check-commits.ps1
-pwsh -NoProfile -File .\scripts\check.ps1
-if ($LASTEXITCODE) { throw 'Workspace regression failed' }
+$native = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Cannot read workspace version' }
+$version = ($native.packages | Where-Object name -eq 'serialidea-app').version
+if (!$version) { throw 'Missing application version' }
 $env:CARGO_BUILD_JOBS = '1'
 .\scripts\release-rune.ps1
 ```
@@ -64,3 +66,27 @@ $release | Select-Object Product, Version, BuildRevision, Sha256, Bytes, Dumpbin
 - 在目标系统仅复制 EXE，断网验证启动和文件对话框，检查中文字体、系统输入法候选窗、快捷键和焦点。按投放环境补测 LTSC、远程桌面、多显示器、不同 DPI 和拔除副屏。
 - 用现场数据确认日志的保存策略。内存记录只有最近 4,096 帧。需要全量 RX 时在开始前开启持续抓包，并检查磁盘可用空间。
 - 回退使用保留的旧版程序及已备份的配置。同一配置目录避免同时运行两个版本。发布核对不会自动合并分支、创建远端发布或触碰真实设备。
+
+## 五　准备 GitHub 发布附件
+
+完成前面的检查后，在同一个 PowerShell 会话内运行。沿用第 1 节读取的原生版本和第 2 节核对过的清单、文件路径及哈希。输出到单独的版本目录，保留本地构建记录。
+
+```powershell
+$info = (Get-Item -LiteralPath $exe).VersionInfo
+if ($release.Version -ne $version -or $info.FileVersion -ne $version -or
+    $info.ProductVersion -ne $version -or $release.BuildRevision -ne (git rev-parse HEAD)) {
+    throw 'Version or source revision mismatch'
+}
+$tag = "V$version"
+$dist = New-Item -ItemType Directory -Path ".\target\releases\$tag" -ErrorAction Stop
+$name = "SerialIDEA-$tag-win-x64.exe"
+$asset = Join-Path $dist.FullName $name
+Copy-Item -LiteralPath $exe -Destination $asset -ErrorAction Stop
+if ((Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ne $sha) {
+    throw 'Release copy does not match the verified executable'
+}
+$checksum = Join-Path $dist.FullName 'SHA256SUMS.txt'
+"$($sha.ToLowerInvariant())  $name" | Set-Content -Encoding ascii -LiteralPath $checksum
+```
+
+发布标签使用大写 `V` 加原生版本号，指向 `release.json` 中的 `BuildRevision`。保留此前的发布与标签。将版本目录中的 EXE 和 `SHA256SUMS.txt` 作为附件，说明运行环境、升级与回退、实测结果和未验证范围。发布后核对远端标签指向、附件名称、大小和 SHA-256。

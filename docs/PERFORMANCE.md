@@ -10,7 +10,9 @@
 - 五口长测让 RX 通过实际的接收、分帧、事件分发和工作台状态更新路径。FAST 理论速率为 921600 ÷ 10 = 92,160 B/s。使用扣除预热字节的实际计时窗口核对平均速率。单独统计核心丢失字节、界面跳批和历史淘汰，检查序号及帧原文。环形历史保留 4,096 帧，超出的旧帧会正常淘汰。
 - 这些结果来自内存模拟总线。窗口实测使用真实 Windows 窗口。没有打开物理串口，也没有在干净的 LTSC 或远程桌面环境复测。命令与输出路径见[测试指南](TESTING.md)、[窗口回归](WINDOWS_TESTS.md)和[发布核对表](RELEASE_CHECKLIST.md)。
 
-## Windows x64 便携版 0.2.0 · 2027-01-01
+## 迁移候选程序 · 2027-01-01
+
+这里记录合并前使用内部版本号 `0.2.0` 的构建。正式 [V0.0.5](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.5) 在合并后重新构建。请使用发行页的 `SHA256SUMS.txt` 核对下载文件。
 
 从干净的 `feat/rune-ui` 工作树运行 `scripts/release-rune.ps1`。构建和验证均对应提交 `9fe67ec8db5b7b72bbd68481b8bf6935339c7213`。验证结束时间为 13:13:09 UTC。`target/portable/release.json` 的 `CheckedBuildSource`、`BuiltDuringCheck` 和 `FullSuiteDuringCheck` 均为真。按[发布核对表](RELEASE_CHECKLIST.md)核对了 EXE、构建清单、发布记录及校验文件。
 

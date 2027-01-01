@@ -1,6 +1,6 @@
 # SerialIDEA TODO & 演进路线
 
-> `feat/rune-ui` 的原生迁移进度见[功能矩阵](docs/FEATURE_MATRIX.md)。优先在授权设备上验证线路、物理拔插和持续收发，在目标系统检查 DPI、输入法与离线启动。版本交付以[发布核对表](docs/RELEASE_CHECKLIST.md)为准，包体大小作为后续优化指标。
+> 自 `V0.0.5` 起，`main` 默认提供 Rune 原生版。与旧版的功能对照见[功能矩阵](docs/FEATURE_MATRIX.md)。优先在授权设备上验证线路、物理拔插和持续收发，在目标系统检查 DPI、输入法与离线启动。版本交付以[发布核对表](docs/RELEASE_CHECKLIST.md)为准，包体大小作为后续优化指标。
 >
 > 下方路线图保留 Tauri 版本的规划。部分条目已在原生版中实现。
 

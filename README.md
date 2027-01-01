@@ -1,18 +1,26 @@
 # SerialIDEA（串口IDEA）
 
-面向 Windows 的串口调试工作台。`feat/rune-ui` 分支使用 **Rust + Rune + rune-kit** 实现原生界面，复用 `serialidea-core`。默认采用 CPU 渲染，原生程序不依赖 WebView2、Node.js 或前端开发服务器。原 Tauri 版本保留用于对照验证。
+面向 Windows 的串口调试工作台。自 **V0.0.5** 起，`main` 默认开发和发布 **Rust + Rune + rune-kit** 原生版。程序复用 `serialidea-core`，采用 CPU 渲染，无需安装 WebView2、Node.js 或前端开发服务器。
 
-## 原生版快速开始
+## 下载与运行
 
-已构建便携版时，直接双击 `target\portable\serialidea-rune.exe` 可使用本机串口和模拟设备。普通启动会列出系统串口和模拟口，记住的设备优先，空白页可预选空闲设备。可选中端口按 F5 连接，或双击设备直接连接。没接硬件时，可以点“试用模拟口”，再按 F5。
+**[下载 SerialIDEA V0.0.5 · Windows x64](https://github.com/donkilove/SerialIDEA/releases/download/V0.0.5/SerialIDEA-V0.0.5-win-x64.exe)** · [发行说明与校验文件](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.5)
 
-要在完全隔离的环境里同时体验波形、高速日志、应答、回环和二进制曲线，双击仓库里的 [demo-rune.cmd](scripts/demo-rune.cmd)，或在仓库根目录运行下列命令。
+从发行页下载 EXE，双击即可使用。需要校验时，在 PowerShell 运行 `Get-FileHash .\SerialIDEA-V0.0.5-win-x64.exe -Algorithm SHA256`，与同一发行页的 `SHA256SUMS.txt` 对照。
+
+选择设备后按 `F5` 连接，也可双击设备。没有硬件时，可以点“试用模拟口”，或在下载目录打开 PowerShell 运行五口演示。
 
 ```powershell
-.\target\portable\serialidea-rune.exe --simulate=all
+.\SerialIDEA-V0.0.5-win-x64.exe --simulate=all
 ```
 
-从源码运行需要 Windows x64、Rustup、MSVC 和 Windows SDK。仓库通过 `rust-toolchain.toml` 固定 Rust 版本。第一次构建需要下载 Rust 依赖。
+按 `Ctrl+Tab` 切换波形、高速日志、自动应答、回环和二进制波形。点击“模拟拔出”和“模拟插入”体验断线重连。该模式不连接物理串口，也不改写用户配置。
+
+从旧版升级时，请先退出旧程序并备份 `%APPDATA%\SerialIDEA\`。两版共用配置目录。需要对照或回退时可下载 [V0.0.4 Tauri 版](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.4)。
+
+## 从源码运行原生版
+
+需要 Windows x64、Rustup、MSVC 和 Windows SDK。仓库通过 `rust-toolchain.toml` 固定 Rust 版本。第一次构建需要下载 Rust 依赖。构建便携版后，双击 `target\portable\serialidea-rune.exe` 启动，或用 [demo-rune.cmd](scripts/demo-rune.cmd) 打开五口演示。
 
 ```powershell
 # 无硬件，自动连接三通道波形

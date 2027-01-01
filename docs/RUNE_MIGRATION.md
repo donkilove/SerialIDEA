@@ -1,12 +1,14 @@
 # SerialIDEA 原生工作台与模拟串口
 
-此分支为 `feat/rune-ui`，从 `2a150f7b45f8d06c2350e344195280e2a07dba64` 开始。原生版、模拟设备和原 Tauri 版共用 `serialidea-core`。旧版的 `src/` 与 `src-tauri/` 暂时保留，方便对照同一份输入数据和配置。
+自 `V0.0.5` 起，`main` 使用 Rune 原生工作台。迁移以 [V0.0.4](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.4) 为对照基线。原生版、模拟设备和原 Tauri 版共用 `serialidea-core`。旧版的 `src/` 与 `src-tauri/` 暂时保留，方便对照同一份输入数据和配置。
 
 ## 五分钟体验
 
-在 Windows x64 上，从项目根目录运行便携版。构建命令见下文。
+在 Windows x64 上下载 [V0.0.5 便携版](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.5)，在下载目录运行第一条命令。从源码构建的用户在仓库根目录运行第二条即可。
 
 ```powershell
+.\SerialIDEA-V0.0.5-win-x64.exe --simulate=all
+# 或使用本地构建
 .\target\portable\serialidea-rune.exe --simulate=all
 ```
 
