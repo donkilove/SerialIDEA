@@ -265,8 +265,14 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                     tab.counter.tx_rate = tx_rate;
                 }
             }
-            SessionEvent::AutoReplyHits { hits, hit_epoch } => {
+            SessionEvent::AutoReplyHits {
+                mut hits,
+                hit_epoch,
+            } => {
                 if hit_epoch >= tab.hit_epoch {
+                    // The snapshot may predate a rule deletion, even in the
+                    // current reset epoch. Only count rules still in the UI.
+                    hits.retain(|id, _| m.rules.iter().any(|rule| &rule.id == id));
                     tab.hit_epoch = hit_epoch;
                     tab.hits = hits;
                 }

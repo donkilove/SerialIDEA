@@ -148,6 +148,39 @@ fn leaving_simulation_restores_hardware_settings_without_carrying_a_send_draft()
 }
 
 #[test]
+fn queued_hits_never_restore_deleted_rule_counters() {
+    let mut bench = driver::workbench(true);
+    let sender = events::Sender::default();
+    let t = bench.model.tab_mut();
+    t.generation = 8;
+    t.status = Status::Open;
+    let hits = [("ar-at-ok".to_string(), 4), ("ar-modbus-03".to_string(), 7)];
+    t.hits = hits.clone().into();
+    sender
+        .push(SessionBatch {
+            session_id: t.id.clone(),
+            generation: t.generation,
+            clear_epoch: t.epoch,
+            events: vec![SessionEvent::AutoReplyHits {
+                hit_epoch: t.hit_epoch,
+                hits: hits.into(),
+            }],
+        })
+        .unwrap();
+    let at = bench
+        .model
+        .rules
+        .iter()
+        .position(|r| r.id == "ar-at-ok")
+        .unwrap();
+    bench.dispatch(Action::DeleteRule(at));
+    assert!(bench.model.note.is_empty());
+    assert_eq!(bench.model.tab().hits.len(), 1);
+    sender.drain(&mut bench.model);
+    assert_eq!(bench.model.tab().hits, [("ar-modbus-03".into(), 7)].into());
+}
+
+#[test]
 fn old_hits_do_not_reappear_after_reset_before_the_next_ui_poll() {
     let mut bench = driver::workbench(true);
     bench.dispatch(Action::AutoReply);

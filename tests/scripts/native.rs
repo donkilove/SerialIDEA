@@ -223,7 +223,7 @@ fn renderer_backpressure_preserves_connections_and_latest_automation_state() {
     for n in 1..=350 {
         push(SessionEvent::AutoReplyHits {
             hit_epoch: 0,
-            hits: [("rule".to_owned(), n)].into(),
+            hits: [("ar-at-ok".to_owned(), n)].into(),
         });
     }
     push(SessionEvent::Rates {
@@ -233,7 +233,7 @@ fn renderer_backpressure_preserves_connections_and_latest_automation_state() {
     assert!(sender.drain(m));
     assert!(m.tab().connected());
     assert!(m.tab().auto_send);
-    assert_eq!(m.tab().hits["rule"], 350);
+    assert_eq!(m.tab().hits["ar-at-ok"], 350);
     assert_eq!(m.tab().counter.rx_rate, 0);
     assert!(m.note.contains("跳过 97 个显示批次"), "{}", m.note);
     assert_eq!(m.skipped_batches, 97);
