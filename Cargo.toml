@@ -26,3 +26,12 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# Only scripts/build-rune.ps1 selects this profile. Keep Tauri on release.
+[profile.rune-portable]
+inherits = "release"
+opt-level = "z"
+
+# CPU-only windows use the software rasterizer for every frame.
+[profile.rune-portable.package.rune-cpu-boot]
+opt-level = 3
