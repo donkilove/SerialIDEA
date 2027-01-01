@@ -75,7 +75,6 @@ try {
     }
     [IO.File]::WriteAllText((Join-Path $portable 'release.json'), ($record | ConvertTo-Json -Depth 5), $utf8)
     [IO.File]::WriteAllText((Join-Path $portable 'SHA256SUMS.txt'), "$($hash.ToLowerInvariant())  $($item.Name)" + [Environment]::NewLine, $utf8)
-    if ($item.Length -gt 20MB) { Write-Warning 'The 20 MiB optimization target was not reached.' }
     [pscustomobject]$record
 } finally {
     Pop-Location

@@ -14,11 +14,7 @@ Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256
 
 便携配置 `rune-portable` 继承 `release` 的单代码生成单元、完整 LTO 和去符号，显式选择 `panic = "unwind"` 以启用 Rune 窗口内的异常恢复。默认用 `opt-level = "z"` 缩减代码段。CPU 渲染会持续使用软件光栅器，因此对 `rune-cpu-boot` 单独设 `opt-level = 3`。Tauri 的 `release` 仍使用 `"s"` 和 `panic = "abort"`。如需制作原生便携包，请使用发布脚本，普通 `cargo build --release` 沿用旧版配置。
 
-体积目标为 **20 MiB（20,971,520 字节）**。脚本超限时告警，保留产物供分析。需要在验收时阻止超限包通过，可执行下列检查。
-
-```powershell
-if ($exe.Length -gt 20MB) { throw "Portable EXE exceeds 20 MiB ($($exe.Length) bytes)" }
-```
+`build.json` 和 `release.json` 中的 `Bytes` 记录实际文件大小。当前优先保留窗口异常恢复、字体和原生系统对话框，不设包体发布门槛。完整发布与来源检查见[发布核对表](RELEASE_CHECKLIST.md)，各版本的实测结果见[测量记录](PERFORMANCE.md)。
 
 ## 单文件验收
 
@@ -31,13 +27,13 @@ Import-Csv -LiteralPath $idle.Samples | Select-Object -Last 1
 ```
 
 - [单文件回归](../tests/regression/README.md) 检查普通和延迟导入表，条件允许时用 `dumpbin` 交叉验证。它将 EXE 单独复制到新目录，限制 PATH 为系统目录，用 `--simulate=all` 检查窗口响应、运行时模块、正常退出和配置隔离。无桌面时可用 `-Check Dependencies` 仅查依赖。
-- 空闲脚本用 `--simulate=idle` 启动独立进程，按秒采样工作集、私有内存、CPU 时间及线程数。比较不同版本前先备份 `target\rune-qa\window-idle.csv` 和对应模块列表，同名文件会被下一轮覆盖。
+- 空闲脚本用 `--simulate=idle` 启动隔离的程序副本，按秒采样工作集、私有内存、CPU 时间、线程和句柄数。每轮在 `target\rune-qa\window-模式-日期时间-随机串\` 下保留 `summary.json`、`samples.csv` 和 `modules.txt`。通过后另更新 `window-idle.csv` 和 `window-idle-modules.txt` 这两个兼容路径。
 - 核对 [资源定义](../crates/serialidea-app/resources/serialidea.rc) 中的图标、版本、项目许可和 Rune 许可。两个 RCDATA 资源的 ID 分别为 101、102。应用使用系统字体，目标机应有中文字体及等宽字体。用 `--simulate=wave` 复核中文、等宽收发记录、图标和波形显示。
 - 保留 CPU 渲染、原生文件对话框和模拟设备。截图、控件树和输入脚本沿用 [开发版回归流程](RUNE_MIGRATION.md)，由 `--features devtools` 启用。
 
-## 同一份应用代码的实测
+## 历史对照实验
 
-应用基线为 `49ccbae`，环境为 Windows x64、8 个逻辑处理器、Rust 1.99.1 和 Rune `a9c429f`。三版均使用静态 CRT、CPU 渲染、完整 LTO 和相同依赖特性。下表用各版构建后的第一次单文件回归和一次 30 秒空闲采样。
+应用基线为 `49ccbae`，环境为 Windows x64、8 个逻辑处理器、Rust 1.99.1 和 Rune `a9c429f`。三版均使用静态 CRT、CPU 渲染、完整 LTO 和相同依赖特性。当时尚未启用窗口异常恢复，三版使用 `panic = "abort"`。下表用各版构建后的第一次单文件回归和一次 30 秒空闲采样。
 
 | 指标 | 基线 `s` | 全量 `z` | 便携配置 |
 | --- | ---: | ---: | ---: |
@@ -49,7 +45,7 @@ Import-Csv -LiteralPath $idle.Samples | Select-Object -Last 1
 | 空闲末私有内存（MiB） | 18.82 | 18.71 | 18.94 |
 | 空闲进程平均占整机 CPU | 0.01% | 0.02% | 0.01% |
 
-便携版缩小 **3,828,736 字节（17.96%）**，剩余 3,480,064 字节预算。三版的 17 项直接导入一致，均与 `dumpbin` 匹配，运行时模块检查通过且正常退出。产品和文件版本均为 `0.2.0`，两幅图标和两份许可的资源内容与源文件逐字节一致。
+当时的便携版缩小 **3,828,736 字节（17.96%）**。三版的 17 项直接导入一致，均与 `dumpbin` 匹配，运行时模块检查通过且正常退出。产品和文件版本均为 `0.2.0`，两幅图标和两份许可的资源内容与源文件逐字节一致。
 
 为检查绘制开销，每个候选版分别与基线按“基线、候选、候选、基线”交错跑两轮 `smoke-rune.ps1 -Mode wave -Seconds 12`。每版取 4 次整机 CPU 占比的中位数。全量 `z` 为 4.83%（同轮基线 3.84%），便携配置为 4.28%（同轮基线 4.06%）。保留光栅器速度优化使包体增加 246,272 字节，缩小了本次测到的波形 CPU 差距。
 

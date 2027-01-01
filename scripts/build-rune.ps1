@@ -22,9 +22,6 @@ try {
     cargo @cargoOptions build --locked -p serialidea-app --profile $profileName --target $target --target-dir target
     if ($LASTEXITCODE -ne 0) { throw "Native release build failed ($LASTEXITCODE)" }
     $exe = Get-Item -LiteralPath "target/$target/$profileName/serialidea-rune.exe"
-    if ($exe.Length -gt 20MB) {
-        Write-Warning "Portable EXE exceeds 20 MiB ($($exe.Length) bytes)."
-    }
     $dest = New-Item -ItemType Directory -Path "target/portable" -Force
     # Do not leave a checksum for a different binary in the same directory.
     foreach ($name in 'release.json','SHA256SUMS.txt','build.json') {
@@ -38,6 +35,7 @@ try {
         BuiltUtc = [DateTime]::UtcNow.ToString('o')
         Target = $target
         Profile = $profileName
+        Bytes = $exe.Length
         Sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash
     }
     [IO.File]::WriteAllText((Join-Path $dest.FullName 'build.json'), ($meta | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
