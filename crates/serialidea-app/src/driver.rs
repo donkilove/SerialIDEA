@@ -66,6 +66,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         tab.trace.protocol = PlotProtocol::Text;
     }
     let model = Model {
+        shell: Default::default(),
         tabs: vec![tab],
         active: 0,
         reveal_tab: false,

@@ -1,5 +1,6 @@
 pub mod model;
 mod palette;
+pub mod shell;
 
 use crate::{
     components::{icons::*, *},

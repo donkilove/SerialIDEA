@@ -1,3 +1,4 @@
+pub(crate) mod state;
 use crate::{
     Action, Model, Status, Workbench,
     components::{icons::*, *},

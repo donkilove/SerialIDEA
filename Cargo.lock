@@ -3355,6 +3355,8 @@ dependencies = [
 name = "serialidea-ui"
 version = "0.2.0"
 dependencies = [
+ "png",
+ "regex",
  "rune",
  "rune-kit",
  "serialidea-core",
