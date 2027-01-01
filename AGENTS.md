@@ -27,6 +27,7 @@ type(scope): 中文动宾式摘要
 - 选择与改动匹配的类型和模块，例如 `fix(reliability)`、`feat(terminal)`、`test(simulator)` 或 `docs(workflow)`。一个提交处理一件完整的事。
 - 禁止复制其他提交的测试成绩。未运行时写明原因，风险确实为空时可填“无”。提交前检查暂存范围和空白错误，提交后用 `git log -1 --format=%B` 确认中文、空行和字段顺序。
 - 使用 UTF-8 无 BOM 保存提交消息。PowerShell 可用 `[IO.File]::WriteAllText` 和 `[Text.UTF8Encoding]::new($false)` 写入临时文件，再用 `git commit -F` 读取。
+- 在仓库根目录运行 `./scripts/check-commits.ps1` 可只读检查本轮提交。默认范围为 `ec360f9..HEAD`，覆盖约定生效后的提交。检查单条可传 `-Since HEAD~1 -Until HEAD`。脚本核对结构和编码，提交者仍需核实正文内容与本次实际验证相符。不要为套用新约定改写旧历史。
 
 ## 校验
 
