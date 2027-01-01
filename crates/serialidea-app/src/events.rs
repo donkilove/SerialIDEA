@@ -201,6 +201,7 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                 tab.error.clear();
                 if reconnected {
                     tab.reconnect_count += 1;
+                    m.shell.reconnected(&tab.id, tab.generation, &tab.cfg.port);
                 } else {
                     if batch.clear_epoch >= tab.epoch {
                         tab.clear(batch.clear_epoch);

@@ -69,8 +69,8 @@
   },
   {
     "scene":"live", "script":"reconnect", "at":"1.5", "live":true,
-    "keys":["graph","channel-0","channel-2"],
-    "texts":["重连 1","已连接","模拟拔出"]
+    "keys":["graph","channel-0","channel-2","reconnected"],
+    "texts":["重连 1","已连接","模拟拔出","SIM:WAVE 已自动重连"]
   },
   {
     "scene":"live-fast", "size":"1366x768", "at":"2.35", "live":true,

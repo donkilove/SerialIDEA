@@ -3,6 +3,40 @@ use super::*;
 use serialidea_core::plotter::PlotProtocol;
 
 #[test]
+fn background_reconnect_is_announced_without_changing_the_active_tab_or_draft() {
+    let mut rt = app();
+    dispatch(&mut rt, Action::New);
+    rt.state.model.tab_mut().input.replace_text("draft");
+    assert!(rt.find("reconnected").is_none());
+    let announce = |rt: &mut Runtime<Workbench>| {
+        rt.update(|s, _| {
+            let tab = &mut s.model.tabs[0];
+            tab.status = Status::Waiting;
+            tab.generation = 12;
+            let batch = SessionBatch {
+                session_id: tab.id.clone(),
+                generation: 12,
+                clear_epoch: 1,
+                events: vec![SessionEvent::Opened { reconnected: true }],
+            };
+            assert!(events::apply(&mut s.model, batch));
+        });
+        tick(rt);
+        assert_eq!(rt.state.model.active, 1);
+        assert!(rt.find("reconnected").is_some());
+        assert_eq!(rt.state.model.tab().input.text, "draft");
+    };
+    announce(&mut rt);
+    for _ in 0..30 {
+        rt.frame(0.1);
+    }
+    assert!(rt.find("reconnected").is_none());
+    announce(&mut rt);
+    dispatch(&mut rt, Action::Close(0));
+    assert!(rt.find("reconnected").is_none());
+}
+
+#[test]
 fn choosing_a_device_preserves_exportable_history_until_a_successful_open() {
     let mut rt = app();
     choose(&mut rt, "SIM:LOOP");

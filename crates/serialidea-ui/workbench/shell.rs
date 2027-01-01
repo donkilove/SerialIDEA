@@ -5,11 +5,58 @@ use rune::{ColorScheme, Key, KeyEvent, PointerPress, Tx};
 #[derive(Default)]
 pub struct Shell {
     pub light: bool,
+    reconnect: Option<ReconnectNotice>,
     pub(super) popup: Option<Popup>,
     pub(super) cursor: usize,
     pub(super) results: Vec<super::palette::Entry>,
     pub(super) drag: Option<TabDrag>,
     pub(super) maximized: Option<Pane>,
+}
+
+struct ReconnectNotice {
+    session: String,
+    generation: u64,
+    text: String,
+    until: Option<f64>,
+}
+
+impl Shell {
+    /// A passive, temporary notice. A background tab may reconnect while
+    /// the user is composing a command or reading a different session.
+    pub fn reconnected(&mut self, session: &str, generation: u64, port: &str) {
+        self.reconnect = Some(ReconnectNotice {
+            session: session.into(),
+            generation,
+            text: format!("{port} 已自动重连"),
+            until: None,
+        });
+    }
+
+    pub(super) fn reconnect_text(&self) -> Option<&str> {
+        self.reconnect.as_ref().map(|notice| notice.text.as_str())
+    }
+
+    pub(super) fn poll_notice(m: &mut Model, tx: &mut Tx) -> bool {
+        let Some(notice) = &mut m.shell.reconnect else {
+            return false;
+        };
+        let now = tx.clock();
+        if notice.until.is_some_and(|due| due <= now)
+            || !m.tabs.iter().any(|t| {
+                t.id == notice.session && t.generation == notice.generation && t.connected()
+            })
+        {
+            m.shell.reconnect = None;
+            return true;
+        }
+        if notice.until.is_none() {
+            let due = now + 2.5;
+            notice.until = Some(due);
+            tx.wake_at(due);
+            return true;
+        }
+        false
+    }
 }
 
 pub(super) enum Popup {

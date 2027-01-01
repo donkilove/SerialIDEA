@@ -110,6 +110,7 @@ impl Workbench {
         // unrelated hit targets while a serial batch or the next click arrives.
         tx.instant();
         let dirty = self.driver.poll(&mut self.model, tx);
+        let notice_changed = super::shell::Shell::poll_notice(&mut self.model, tx);
         let filtered = self.model.sync_filter();
         if std::mem::take(&mut self.model.reveal_tab) {
             tx.scroll_into_view_in("tab-strip", format!("tab-{}", self.model.active));
@@ -121,7 +122,7 @@ impl Workbench {
             tx.scroll_to_bottom_instant(format!("log-{}", tab.id));
             tab.scroll_pending = false;
         }
-        dirty || filtered
+        dirty || filtered || notice_changed
     }
 }
 

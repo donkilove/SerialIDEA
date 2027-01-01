@@ -780,13 +780,30 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                 .child(splitter("right-split", Pane::Right, g.right))
                 .child(panels::inspector(m, g.right));
         }
-        let page = col()
+        let mut page = col()
             .w_full()
             .h_full()
             .fill(c(BG))
             .child(title(m, w, cx.chrome_insets()))
             .child(body.child(rail(m, false)))
             .child(footer(m, w));
+        if let Some(text) = m.shell.reconnect_text() {
+            page = page.child(
+                row()
+                    .key("reconnected")
+                    .role("status")
+                    .absolute((w - 244.) * 0.5, TITLE_HEIGHT + TABS_HEIGHT + 8.)
+                    .size(244., 33.)
+                    .center()
+                    .gap(7.)
+                    .radius(7.)
+                    .fill(c(SURFACE))
+                    .border(1., c(GREEN))
+                    .inert()
+                    .child(glyph(&CHECK, 16., GREEN))
+                    .child(small(text, TEXT).max_w(198.)),
+            );
+        }
         if m.palette.is_some() {
             return page.child(palette::view(m, w, h));
         }
