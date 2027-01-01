@@ -1,0 +1,4 @@
+[
+  {"t":0.1,"hold":0.025,"key":"down-step-0","wait_s":1.5},
+  {"t":0.27,"hold":0.025,"key":"toggle-step-0","wait_s":1.5}
+]

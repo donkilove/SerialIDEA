@@ -1,0 +1,9 @@
+[
+  {"t":0.04,"hold":0.025,"key":"port-picker","wait_s":1.5},
+  {"t":0.13,"hold":0.025,"key":"port-SIM:LOOP","wait_s":1.5},
+  {"t":0.25,"hold":0.025,"key":"connect","wait_s":1.5},
+  {"t":0.41,"hold":0.025,"key":"hide-plot","wait_s":1.5},
+  {"t":0.52,"hold":0.025,"key":"commands","wait_s":1.5},
+  {"t":0.71,"hold":0.025,"key":"send-command-2","wait_s":1.5},
+  {"t":0.87,"hold":0.025,"key":"mode-H","wait_s":1.5}
+]

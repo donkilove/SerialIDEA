@@ -1,0 +1,12 @@
+[
+  {"t":0.04,"hold":0.025,"key":"port-picker","wait_s":1.5},
+  {"t":0.13,"hold":0.025,"key":"port-SIM:LOOP","wait_s":1.5},
+  {"t":0.25,"hold":0.025,"key":"connect","wait_s":1.5},
+  {"t":0.41,"hold":0.025,"key":"hide-plot","wait_s":1.5},
+  {"t":0.52,"hold":0.025,"key":"payload","wait_s":1.5},
+  {"t":0.63,"type":"type","text":"TEST","every":0.02},
+  {"t":0.81,"type":"key","name":"Enter"},
+  {"t":0.93,"type":"key","name":"a","cmd":true},
+  {"t":1,"type":"type","text":"temp","every":0.02},
+  {"t":1.3,"type":"key","name":"Up"}
+]

@@ -1,0 +1,6 @@
+[
+  {"t":0.08,"hold":0.025,"key":"connect","wait_s":1.5},
+  {"t":0.45,"hold":0.025,"key":"plug","wait_s":1.5},
+  {"t":0.86,"hold":0.025,"key":"reconnect","wait_s":1.5},
+  {"t":1.23,"hold":0.025,"key":"plug","wait_s":1.5}
+]

@@ -1,0 +1,5 @@
+[
+  {"t":0.1,"hold":0.025,"key":"add-highlight","wait_s":1.5},
+  {"t":0.21,"hold":0.025,"key":"field-0","wait_s":1.5},
+  {"t":0.33,"type":"type","text":"ALARM","every":0.02}
+]

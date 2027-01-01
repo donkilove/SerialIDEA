@@ -1,0 +1,17 @@
+[
+  {"scene":"commands","script":"command-filter","at":"0.8","keys":["library-query","command-1","quick-slots","slot-7"],"texts":["查询固件版本"],"absent":["command-0","command-2"]},
+  {"scene":"commands","script":"command-error","at":"0.6","keys":["edit-error","field-2","submit-edit","wire-mode","cancel-edit"],"patterns":["HEX|十六进制"]},
+  {"scene":"commands","script":"slot-save","at":"0.5","keys":["store-7","slot-7","quick-slots","notice"],"texts":["已保存到快捷槽 8"],"size":"960x620"},
+  {"scene":"reply","script":"reply-edit","at":"0.92","keys":["field-1","field-2","wire-mode","submit-edit","cancel-edit"],"patterns":["PING","PONG"]},
+  {"scene":"reply","script":"reply-add","at":"1.1","keys":["rule-2","auto-reply","edit-rule-2"],"patterns":["PING","PONG"]},
+  {"scene":"highlights","script":"highlight-form","at":"0.66","keys":["field-0","edit-mode","submit-edit","cancel-edit"],"patterns":["ALARM"]},
+  {"scene":"sequence","script":"sequence-edit","at":"0.46","keys":["field-0","field-1","field-2","field-3","field-4","wire-mode","edit-mode","cancel-edit"],"patterns":["AT\\+CHECK"],"absent":["step-from-input"]},
+  {"scene":"sequence","script":"sequence-order","at":"0.58","keys":["toggle-step-0","step-step-2","step-step-1","sequence-config"],"texts":["2. 文本握手校验","1. Modbus 帧回环校验"]},
+  {"scene":"empty","script":"sequence-live","at":"2.6","keys":["sequence-result","sequence-summary","sequence-stats","sequence-loops","run"],"live":true,"patterns":["PASS 6 +FAIL 0","^RX 54 B","^TX 54 B","01 03 00 00 00 0A C5 CD"],"texts":["3/3","SIM:LOOP"]},
+  {"scene":"empty","script":"command-send","at":"1.3","keys":["command-2","packet-2","send-H","checksum"],"live":true,"patterns":["01 03 00 00 00 0A C5 CD","^TX 8 B","^RX 8 B"]},
+  {"scene":"empty","script":"timer-run","at":"2.55","keys":["packet-2","auto-send","interval"],"live":true,"texts":["定时发送"],"patterns":["^RX [1-9]","^TX [1-9]","hello"]},
+  {"scene":"empty","script":"timer-stop","at":"2.5","keys":["packet-2","auto-send","interval"],"live":true,"excludes":["定时发送"],"patterns":["^RX [1-9]","^TX [1-9]"]},
+  {"scene":"empty","script":"loop-history","at":"1.55","keys":["packet-1","payload","send"],"live":true,"texts":["TEST"],"patterns":["^TX 6 B","^RX 6 B"]},
+  {"scene":"empty","script":"port-cancel","at":"1.85","keys":["reconnect","plug","connect"],"live":true,"texts":["未连接"],"excludes":["等待重连","设备已拔出"]},
+  {"scene":"sequence","script":"sequence-add","at":"0.56","keys":["field-0","field-1","step-from-input","submit-edit","cancel-edit"],"patterns":["AT\\+GMR"]}
+]

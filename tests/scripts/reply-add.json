@@ -1,0 +1,8 @@
+[
+  {"t":0.07,"hold":0.025,"key":"add-rule","wait_s":1.5},
+  {"t":0.17,"hold":0.025,"key":"field-1","wait_s":1.5},
+  {"t":0.25,"type":"type","text":"PING","every":0.02},
+  {"t":0.46,"hold":0.025,"key":"field-2","wait_s":1.5},
+  {"t":0.59,"type":"type","text":"PONG","every":0.02},
+  {"t":0.81,"hold":0.025,"key":"submit-edit","wait_s":1.5}
+]
