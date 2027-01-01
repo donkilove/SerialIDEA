@@ -8,6 +8,10 @@ members = [
 ]
 default-members = ["crates/serialidea-app", "crates/serialidea-ui", "crates/serialidea-core"]
 
+# Native desktop release. The shared core and legacy Tauri client version independently.
+[workspace.package]
+version = "0.0.5"
+
 [workspace.dependencies]
 serialidea-core = { path = "crates/serialidea-core" }
 serialidea-ui = { path = "crates/serialidea-ui" }
