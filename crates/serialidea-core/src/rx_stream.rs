@@ -289,10 +289,6 @@ impl RxAnalysisStream {
         self.text_end
     }
 
-    pub(crate) fn ends_with_since(&self, start: usize, suffix: &[u8]) -> bool {
-        self.byte_end.saturating_sub(start) >= suffix.len() && self.byte_data.ends_with(suffix)
-    }
-
     pub fn append(&mut self, chunk: &[u8]) {
         if chunk.is_empty() {
             return;

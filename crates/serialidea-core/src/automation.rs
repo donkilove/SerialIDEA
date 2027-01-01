@@ -1,7 +1,5 @@
 use crate::codec;
-use crate::rx_stream::{
-    MAX_STREAM_BYTES, MatchMode, RxAnalysisStream, StreamPatternState, TextEncoding,
-};
+use crate::rx_stream::{MAX_STREAM_BYTES, RxAnalysisStream, StreamPatternState, TextEncoding};
 use crate::settings::{AutoReplyRule, CommandSequence, SequenceStep};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -55,9 +53,139 @@ struct PendingAutoReply {
 }
 
 struct RecentReply {
-    dispatched: Instant,
+    expires: Instant,
+    // Earliest RX position still eligible for this particular send.
     rx_start: usize,
     wire: Vec<u8>,
+}
+
+#[derive(Default)]
+struct EchoGuard {
+    recent: VecDeque<RecentReply>,
+    // Hold an undecided prefix from the start of its first packet. Keep
+    // packet ends and times so a mismatch can replay the exact input.
+    bytes: Vec<u8>,
+    packets: VecDeque<(usize, Instant)>,
+    prefix_at: usize,
+    wake_at: Option<Instant>,
+}
+
+impl EchoGuard {
+    fn remember(&mut self, replies: &[ReadyAutoReply], rx_start: usize, now: Instant) {
+        let mut size: usize = self.recent.iter().map(|r| r.wire.len()).sum();
+        for reply in replies {
+            size += reply.wire_bytes.len();
+            self.recent.push_back(RecentReply {
+                expires: now + REPLY_GUARD,
+                rx_start,
+                wire: reply.wire_bytes.clone(),
+            });
+            while size > MAX_STREAM_BYTES
+                && let Some(old) = self.recent.pop_front()
+            {
+                size -= old.wire.len();
+                if !self.bytes.is_empty() {
+                    // Reconsider a prefix that lost its candidate even on an idle link.
+                    self.wake_at = Some(now);
+                }
+            }
+        }
+    }
+
+    // Only a packet start, a line start or the end of a confirmed echo is
+    // eligible. Don't strip an arbitrary matching suffix from "REAL PONG".
+    // Keep contiguous genuine lines in the original read for regex anchors.
+    fn split_packet(
+        &mut self,
+        base: usize,
+        mut pos: usize,
+        mut checked: usize,
+        now: Instant,
+    ) -> (usize, Option<usize>) {
+        let limit = self.packets[0].0 - base;
+        while pos < limit && !self.recent.is_empty() {
+            let echo = self.echo_len(base + pos, pos, checked, now);
+            if echo != Some(0) {
+                return (pos, echo);
+            }
+            let Some(line_end) = self.bytes[pos..limit].iter().position(|&b| b == b'\n') else {
+                break;
+            };
+            pos += line_end + 1;
+            checked = 0;
+        }
+        (limit, Some(0))
+    }
+
+    // Wait while the input is ambiguous. Prefer consecutive sends in wire
+    // order, then the longest complete echo. Zero means genuine input.
+    fn echo_len(
+        &mut self,
+        start: usize,
+        offset: usize,
+        checked: usize,
+        now: Instant,
+    ) -> Option<usize> {
+        let data = &self.bytes[offset..];
+        let received_at = |byte_end| {
+            let packet = self.packets.partition_point(|&(end, _)| end < byte_end);
+            self.packets[packet].1
+        };
+        let mut first = None;
+        let mut best = None;
+        let mut longest = 0;
+        for (index, reply) in self.recent.iter_mut().enumerate() {
+            let len = reply.wire.len();
+            if reply.rx_start > start || (len > data.len() && now >= reply.expires) {
+                continue;
+            }
+            let n = len.min(data.len());
+            if checked < n && data[checked..n] != reply.wire[checked..n] {
+                // Never rescan a rejected candidate on each new fragment.
+                reply.rx_start = start + 1;
+                continue;
+            }
+            if len > data.len() {
+                self.wake_at = Some(self.wake_at.map_or(reply.expires, |t| t.min(reply.expires)));
+            } else if len > longest && received_at(start + len) < reply.expires {
+                // A shorter echo may have completed inside its window while
+                // we were waiting for an ambiguous longer one to resolve.
+                first.get_or_insert(index);
+                best = Some(index);
+                longest = len;
+            }
+        }
+        if self.wake_at.is_some() {
+            return None;
+        }
+        let (Some(first), Some(mut index)) = (first, best) else {
+            return Some(0);
+        };
+        if first != index {
+            // AB then ABA can arrive as ABA | BA. Consuming ABA first
+            // would expose the last BA to the reverse rule.
+            let cut = self.recent[first].wire.len();
+            let next = &self.recent[first + 1];
+            let suffix = &data[cut..];
+            if next.rx_start <= start + cut {
+                if suffix.starts_with(&next.wire) {
+                    if received_at(start + cut + next.wire.len()) < next.expires {
+                        index = first;
+                    }
+                } else if now < next.expires && next.wire.starts_with(suffix) {
+                    self.wake_at = Some(next.expires);
+                    return None;
+                }
+            }
+        }
+        self.recent.remove(index).map(|reply| reply.wire.len())
+    }
+}
+
+struct ReplyMatcher {
+    // A rule added while a prefix was on hold must not inherit earlier RX.
+    enabled_at: usize,
+    state: Option<StreamPatternState>,
 }
 
 struct SequenceWaiter {
@@ -93,11 +221,12 @@ pub struct RxAutomationEngine {
     stream: RxAnalysisStream,
     auto_reply_enabled: bool,
     auto_reply_rules: Vec<AutoReplyRule>,
-    auto_reply_matchers: HashMap<String, StreamPatternState>,
+    reply_stream: RxAnalysisStream,
+    auto_reply_matchers: HashMap<String, ReplyMatcher>,
     auto_reply_cooldowns: HashMap<String, Instant>,
     // A loopback can feed one rule's output straight into another rule. Only
     // suppress an exact recent echo, and never hide RX from a sequence waiter.
-    recent_replies: VecDeque<RecentReply>,
+    echoes: EchoGuard,
     auto_reply_hits: HashMap<String, u64>,
     hit_epoch: u64,
     pending_replies: Vec<PendingAutoReply>,
@@ -114,9 +243,10 @@ impl RxAutomationEngine {
             stream: RxAnalysisStream::new(0, encoding),
             auto_reply_enabled: false,
             auto_reply_rules: rules,
+            reply_stream: RxAnalysisStream::new(0, encoding),
             auto_reply_matchers: HashMap::new(),
             auto_reply_cooldowns: HashMap::new(),
-            recent_replies: VecDeque::new(),
+            echoes: EchoGuard::default(),
             auto_reply_hits: HashMap::new(),
             hit_epoch: 0,
             pending_replies: Vec::new(),
@@ -177,7 +307,8 @@ impl RxAutomationEngine {
     fn clear_replies(&mut self) {
         self.pending_replies.clear();
         self.auto_reply_cooldowns.clear();
-        self.recent_replies.clear();
+        self.echoes = EchoGuard::default();
+        self.reply_stream = RxAnalysisStream::new(self.generation, self.encoding);
         self.auto_reply_matchers.clear();
     }
 
@@ -236,6 +367,9 @@ impl RxAutomationEngine {
         }
         self.auto_reply_hits
             .retain(|id, _| rules.iter().any(|rule| rule.id == *id));
+        if !rules.iter().any(|rule| rule.enabled) {
+            self.clear_replies();
+        }
         self.auto_reply_rules = rules;
     }
 
@@ -292,7 +426,9 @@ impl RxAutomationEngine {
     pub fn next_reply_wait(&self, now: Instant, max_wait: Duration) -> Duration {
         self.pending_replies
             .iter()
-            .map(|pending| pending.due_at.saturating_duration_since(now))
+            .map(|pending| pending.due_at)
+            .chain(self.echoes.wake_at)
+            .map(|deadline| deadline.saturating_duration_since(now))
             .min()
             .map_or(max_wait, |wait| wait.min(max_wait))
     }
@@ -306,6 +442,9 @@ impl RxAutomationEngine {
             return Vec::new();
         }
         let mut ready = Vec::new();
+        if self.echoes.wake_at.is_some_and(|deadline| now >= deadline) {
+            self.process_reply_rx(&[], now, &mut ready);
+        }
         let mut remaining = Vec::new();
         for pending in std::mem::take(&mut self.pending_replies) {
             if pending.due_at > now {
@@ -330,22 +469,12 @@ impl RxAutomationEngine {
         if replies.is_empty() {
             return;
         }
-        let mut size: usize = self.recent_replies.iter().map(|r| r.wire.len()).sum();
         for reply in replies {
             self.auto_reply_cooldowns.insert(reply.rule_id.clone(), now);
-            if self.auto_reply_rules.len() > 1 {
-                size += reply.wire_bytes.len();
-                self.recent_replies.push_back(RecentReply {
-                    dispatched: now,
-                    rx_start: self.stream.cursor().byte,
-                    wire: reply.wire_bytes.clone(),
-                });
-                while size > MAX_STREAM_BYTES
-                    && let Some(old) = self.recent_replies.pop_front()
-                {
-                    size -= old.wire.len();
-                }
-            }
+        }
+        if self.auto_reply_rules.len() > 1 {
+            self.echoes
+                .remember(replies, self.stream.cursor().byte, now);
         }
     }
 
@@ -366,33 +495,7 @@ impl RxAutomationEngine {
             return (Vec::new(), false);
         }
 
-        // Initialize matchers BEFORE appending bytes so newly enabled rules see this packet.
-        if can_auto_reply {
-            let stream_token = self.stream.token();
-            for rule in &self.auto_reply_rules {
-                if !rule.enabled {
-                    continue;
-                }
-                let needs_create = match self.auto_reply_matchers.get(&rule.id) {
-                    Some(existing) => {
-                        existing.token() != stream_token
-                            || MatchMode::parse(&rule.match_mode) != Some(existing.mode())
-                            || existing.pattern() != rule.match_pattern
-                    }
-                    None => true,
-                };
-                if needs_create
-                    && let Ok(matcher) = StreamPatternState::create(
-                        &self.stream,
-                        &rule.match_mode,
-                        &rule.match_pattern,
-                    )
-                {
-                    self.auto_reply_matchers.insert(rule.id.clone(), matcher);
-                }
-            }
-        }
-
+        let start = self.stream.cursor().byte;
         self.stream.append(bytes);
 
         let mut sequence_matched = false;
@@ -407,66 +510,144 @@ impl RxAutomationEngine {
 
         let mut immediate = Vec::new();
         if can_auto_reply {
-            self.recent_replies
-                .retain(|r| now.saturating_duration_since(r.dispatched) < REPLY_GUARD);
-            // A read can split a loopback reply. Match its exact suffix
-            // using only post-dispatch RX. Never suppress a packet that
-            // also contains unrelated bytes.
-            let echo = self.recent_replies.iter().position(|r| {
-                bytes.len() <= r.wire.len() && self.stream.ends_with_since(r.rx_start, &r.wire)
-            });
-            if let Some(i) = echo {
-                self.recent_replies.remove(i);
-            }
             for rule in &self.auto_reply_rules {
-                if !rule.enabled {
-                    continue;
+                if rule.enabled && !self.auto_reply_matchers.contains_key(&rule.id) {
+                    self.auto_reply_matchers.insert(
+                        rule.id.clone(),
+                        ReplyMatcher {
+                            enabled_at: start,
+                            state: None,
+                        },
+                    );
                 }
-                let Some(matcher) = self.auto_reply_matchers.get_mut(&rule.id) else {
-                    continue;
-                };
-                if !matcher.find_new_match(&self.stream) || echo.is_some() {
-                    continue;
-                }
-                // A long delay must not consume the echo guard before the
-                // bytes even reach the link. Keep one pending send per rule.
-                if self
+            }
+            self.process_reply_rx(bytes, now, &mut immediate);
+            self.guard_replies(&immediate, now);
+        }
+        (immediate, sequence_matched)
+    }
+
+    fn process_reply_rx(&mut self, bytes: &[u8], now: Instant, ready: &mut Vec<ReadyAutoReply>) {
+        let end = self.stream.cursor().byte;
+        let first = self.echoes.packets.front().map_or(now, |p| p.1);
+        self.echoes.recent.retain(|r| first < r.expires);
+        if self.echoes.recent.is_empty() && self.echoes.bytes.is_empty() {
+            self.match_requests(bytes, end - bytes.len(), now, ready);
+            return;
+        }
+
+        let mut guard = std::mem::take(&mut self.echoes);
+        let mut checked = guard.bytes.len() - guard.prefix_at;
+        guard.wake_at = None;
+        if !bytes.is_empty() {
+            guard.bytes.extend_from_slice(bytes);
+            guard.packets.push_back((end, now));
+        }
+        let base = end - guard.bytes.len();
+        let mut offset = 0;
+        while offset < guard.bytes.len() {
+            let pos = offset + std::mem::take(&mut guard.prefix_at);
+            let (real_end, echo) = guard.split_packet(base, pos, checked, now);
+            let Some(len) = echo else {
+                // Splitting the packet early would create a synthetic '$'
+                // for regex rules if the apparent echo later mismatches.
+                guard.prefix_at = real_end - offset;
+                break;
+            };
+            checked = 0;
+            if real_end > offset {
+                self.match_requests(
+                    &guard.bytes[offset..real_end],
+                    base + offset,
+                    guard.packets[0].1,
+                    ready,
+                );
+            }
+            offset = real_end;
+            if len > 0 {
+                // An echo is a gap. Neither its suffix nor a synthetic join
+                // across it may become the prefix of another rule.
+                self.reply_stream = RxAnalysisStream::new(self.generation, self.encoding);
+                offset += len;
+            }
+            while guard.packets.front().is_some_and(|p| p.0 <= base + offset) {
+                guard.packets.pop_front();
+            }
+        }
+        guard.bytes.drain(..offset);
+        self.echoes = guard;
+    }
+
+    fn match_requests(
+        &mut self,
+        bytes: &[u8],
+        start: usize,
+        received: Instant,
+        immediate: &mut Vec<ReadyAutoReply>,
+    ) {
+        // Only confirmed non-echo input enters the rule matchers. Arm them
+        // before appending so a new rule can see the whole first packet.
+        for rule in &self.auto_reply_rules {
+            if let Some(matcher) = self.auto_reply_matchers.get_mut(&rule.id)
+                && matcher.enabled_at <= start
+                && matcher.state.is_none()
+            {
+                matcher.state = StreamPatternState::create(
+                    &self.reply_stream,
+                    &rule.match_mode,
+                    &rule.match_pattern,
+                )
+                .ok();
+            }
+        }
+        self.reply_stream.append(bytes);
+        for rule in &self.auto_reply_rules {
+            let Some(matcher) = self
+                .auto_reply_matchers
+                .get_mut(&rule.id)
+                .and_then(|m| m.state.as_mut())
+            else {
+                continue;
+            };
+            if !matcher.find_new_match(&self.reply_stream) {
+                continue;
+            }
+            // A long delay must not consume the echo guard before the
+            // bytes even reach the link. Keep one pending send per rule.
+            if immediate.iter().any(|r| r.rule_id == rule.id)
+                || self
                     .pending_replies
                     .iter()
                     .any(|p| p.rule_snapshot.id == rule.id)
-                    || self
-                        .auto_reply_cooldowns
-                        .get(&rule.id)
-                        .is_some_and(|last| now.saturating_duration_since(*last) < REPLY_GUARD)
-                {
-                    continue;
-                }
-                let Ok(wire_bytes) = codec::encode(
-                    &rule.reply_payload,
-                    rule.reply_mode,
-                    rule.reply_checksum,
-                    rule.reply_ending,
-                ) else {
-                    continue;
-                };
-                if rule.delay_ms == 0 {
-                    immediate.push(ReadyAutoReply {
-                        rule_id: rule.id.clone(),
-                        wire_bytes,
-                    });
-                } else {
-                    self.pending_replies.push(PendingAutoReply {
-                        due_at: now + Duration::from_millis(rule.delay_ms),
-                        generation,
-                        rule_snapshot: rule.clone(),
-                        wire_bytes,
-                    });
-                }
+                || self
+                    .auto_reply_cooldowns
+                    .get(&rule.id)
+                    .is_some_and(|last| received.saturating_duration_since(*last) < REPLY_GUARD)
+            {
+                continue;
+            }
+            let Ok(wire_bytes) = codec::encode(
+                &rule.reply_payload,
+                rule.reply_mode,
+                rule.reply_checksum,
+                rule.reply_ending,
+            ) else {
+                continue;
+            };
+            if rule.delay_ms == 0 {
+                immediate.push(ReadyAutoReply {
+                    rule_id: rule.id.clone(),
+                    wire_bytes,
+                });
+            } else {
+                self.pending_replies.push(PendingAutoReply {
+                    due_at: received + Duration::from_millis(rule.delay_ms),
+                    generation: self.generation,
+                    rule_snapshot: rule.clone(),
+                    wire_bytes,
+                });
             }
         }
-
-        self.guard_replies(&immediate, now);
-        (immediate, sequence_matched)
     }
 }
 

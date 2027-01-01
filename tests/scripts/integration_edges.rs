@@ -47,16 +47,21 @@ impl Host {
         }
     }
 
-    fn reply(&mut self, pattern: &str, response: &str) -> String {
-        let mut form = Editor::new(None, &["", pattern, response, "0"]);
+    fn add_rule(&mut self, pattern: &str, response: &str, delay: &str, ending: usize) -> String {
+        let mut form = Editor::new(None, &["", pattern, response, delay]);
         form.option = true;
-        form.wire = Some(('T', 'N', 0));
+        form.wire = Some(('T', 'N', ending));
         self.app.model.open_library_form(form);
         self.app.dispatch(Action::SaveRule);
         assert!(self.app.model.note.is_empty(), "{}", self.app.model.note);
+        self.app.model.rules.last().unwrap().id.clone()
+    }
+
+    fn reply(&mut self, pattern: &str, response: &str) -> String {
+        let id = self.add_rule(pattern, response, "0", 0);
         self.app.dispatch(Action::AutoReply);
         assert!(self.app.model.tab().auto_reply);
-        self.app.model.rules.last().unwrap().id.clone()
+        id
     }
 
     fn send(&mut self, text: &str) {
@@ -66,6 +71,52 @@ impl Host {
         self.app.dispatch(Action::Send);
         assert!(self.app.model.note.is_empty(), "{}", self.app.model.note);
     }
+}
+
+#[test]
+fn multiline_loopback_reaches_the_sequence_without_starting_a_reply_cycle() {
+    let mut host = Host::attach(driver::workbench(true));
+    host.app.dispatch(Action::Choose("SIM:LOOP".into()));
+    host.app.dispatch(Action::Frame('N'));
+    let forward = host.add_rule("ONE", "TWO\nx", "80", 2);
+    let reverse = host.add_rule("TWO", "ONE\ny", "80", 2);
+    let fence = host.add_rule("CHECK", "END", "120", 2);
+    host.app.dispatch(Action::AutoReply);
+    host.app.dispatch(Action::Connect);
+    host.until(|m| m.tab().connected());
+
+    let seq = &mut host.app.model.sequences[0];
+    seq.loops = 1;
+    seq.steps.truncate(1);
+    let step = &mut seq.steps[0];
+    step.payload = "ONE".into();
+    step.ending = 2;
+    step.delay_ms = 0;
+    step.expect_pattern = "TWO\nx\n".into();
+    step.timeout_ms = 5000;
+    host.app.dispatch(Action::Sequence(0));
+    assert!(host.app.model.tab().running, "{}", host.app.model.note);
+    host.until(|m| !m.tab().running);
+    let result = host.app.model.tab().sequence.as_ref().unwrap();
+    assert_eq!((result.pass_count, result.fail_count), (1, 0), "{result:?}");
+
+    // This independent reply is due strictly after any reverse reply
+    // triggered by the first line. Wait for its RX, never for silence.
+    host.send("CHECK\n");
+    host.until(|m| m.tab().packets.iter().any(|p| !p.tx && p.bytes == b"END\n"));
+    let tab = host.app.model.tab();
+    assert!(!tab.hits.contains_key(&reverse), "{}", tab.copy_log());
+    assert_eq!((tab.hits[&forward], tab.hits[&fence]), (1, 1));
+    let rx: Vec<_> = tab
+        .packets
+        .iter()
+        .filter(|p| !p.tx)
+        .map(|p| p.bytes.as_slice())
+        .collect();
+    assert_eq!(
+        rx,
+        [b"ONE\n".as_slice(), b"TWO\n", b"x\n", b"CHECK\n", b"END\n"]
+    );
 }
 
 #[test]
