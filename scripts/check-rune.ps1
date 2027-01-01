@@ -21,6 +21,33 @@ function Get-SceneName($Case) {
     return $Case.scene
 }
 
+# Rune paints the three Windows caption glyphs outside the application tree.
+# Sample a 20-point square at the center of each 46-point button in the
+# 44-point title bar. Test the foreground separately from the background.
+function Assert-RuneCaption([string]$File, [double]$Scale, [bool]$Light) {
+    Add-Type -AssemblyName System.Drawing
+    $bitmap = [Drawing.Bitmap]::new($File)
+    try {
+        foreach ($offset in 23,69,115) {
+            $cx = $bitmap.Width - [int]($offset * $Scale)
+            $cy = [int](22 * $Scale)
+            $r = [int](10 * $Scale)
+            $bg = $bitmap.GetPixel($cx, [int](5 * $Scale)).GetBrightness()
+            $ink = 0
+            for ($y = $cy-$r; $y -lt $cy+$r; $y++) {
+                for ($x = $cx-$r; $x -lt $cx+$r; $x++) {
+                    $fg = $bitmap.GetPixel($x,$y).GetBrightness()
+                    $delta = if ($Light) { $bg-$fg } else { $fg-$bg }
+                    if ($delta -gt 0.45) { $ink++ }
+                }
+            }
+            if ($ink -lt 5) { throw "Unreadable caption glyph at offset $offset in $File" }
+        }
+    } finally {
+        $bitmap.Dispose()
+    }
+}
+
 function Test-RuneScene($Case) {
     $name = Get-SceneName $Case
     $size = if ($Case.size) { $Case.size } else { "1280x800" }
@@ -55,6 +82,9 @@ function Test-RuneScene($Case) {
     $pxH = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($png,20))
     if ($png[0] -ne 137 -or $pxW -ne ($w * [double]$scale) -or $pxH -ne ($h * [double]$scale)) {
         throw "$name invalid PNG dimensions $pxW x $pxH"
+    }
+    if ($Case.scene -like "light*" -or $name -eq "theme-flip" -or $name -eq "dashboard") {
+        Assert-RuneCaption "$output.png" ([double]$scale) ($name -ne "dashboard")
     }
     $controls = @{}
     $texts = @()

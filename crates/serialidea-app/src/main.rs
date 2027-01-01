@@ -125,22 +125,28 @@ fn initial_state(args: &mut Vec<String>) -> Workbench {
             )
         });
     let mut state = driver::workbench(isolated);
-    if !args
-        .iter()
-        .any(|v| v == "--scene" || v.starts_with("--scene="))
-    {
-        if let Some(path) = replay {
-            state.dispatch(Action::Choose("SIM:REPLAY".into()));
-            state.dispatch(Action::SetPlot(false));
-            if path.is_empty() {
-                state.model.note = "请用 --replay 指定 RX 原始抓包文件".into();
-            } else {
-                let id = state.model.tab().id.clone();
-                state.dispatch(Action::LoadReplay(id, path.into(), true));
-            }
-        } else if let Some(source) = demo {
-            start_demo(&mut state, &source);
+    let scene = args.iter().enumerate().find_map(|(index, arg)| {
+        if arg == "--scene" {
+            Some(args.get(index + 1).map_or("", String::as_str))
+        } else {
+            arg.strip_prefix("--scene=")
         }
+    });
+    if let Some(name) = scene {
+        // Rune selects the caption colors before applying the fixture. Match
+        // its initial chrome to the light scenes before building the window.
+        state.model.shell.light = name == "light" || name.starts_with("light-");
+    } else if let Some(path) = replay {
+        state.dispatch(Action::Choose("SIM:REPLAY".into()));
+        state.dispatch(Action::SetPlot(false));
+        if path.is_empty() {
+            state.model.note = "请用 --replay 指定 RX 原始抓包文件".into();
+        } else {
+            let id = state.model.tab().id.clone();
+            state.dispatch(Action::LoadReplay(id, path.into(), true));
+        }
+    } else if let Some(source) = demo {
+        start_demo(&mut state, &source);
     }
     state
 }

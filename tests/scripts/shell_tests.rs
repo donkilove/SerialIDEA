@@ -27,6 +27,26 @@ fn select(rt: &mut Runtime<Workbench>, value: &str) {
 }
 
 #[test]
+fn scene_caption_uses_the_fixture_theme_before_rune_builds_the_window() {
+    for (name, apply_scene) in crate::scenes::SCENES {
+        if *name != "light" && !name.starts_with("light-") {
+            continue;
+        }
+        for mut args in [
+            vec!["--scene".to_owned(), name.to_string()],
+            vec![format!("--scene={name}")],
+        ] {
+            let mut wb = crate::initial_state(&mut args);
+            assert!(wb.model.isolated && wb.model.shell.light, "{name}");
+            apply_scene(&mut wb);
+            assert!(wb.model.shell.light, "{name}");
+        }
+    }
+    let mut args = vec!["--scene".to_owned(), "highlights".to_owned()];
+    assert!(!crate::initial_state(&mut args).model.shell.light);
+}
+
+#[test]
 fn title_picker_never_connects_on_selection_and_locks_when_busy() {
     let mut rt = sized_app((960., 620.));
     click(&mut rt, "title-port");
