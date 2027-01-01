@@ -33,17 +33,34 @@ pub struct PlotSeries {
     pub samples: Vec<PlotSample>,
 }
 
+// FireWater channel names come from the device and may include delimiters.
+fn csv_text(out: &mut String, field: &str) {
+    if !field.contains([',', '"', '\r', '\n']) {
+        out.push_str(field);
+        return;
+    }
+    out.push('"');
+    for c in field.chars() {
+        if c == '"' {
+            out.push('"');
+        }
+        out.push(c);
+    }
+    out.push('"');
+}
+
 impl PlotSeries {
     pub fn to_csv(&self) -> String {
         let mut out = String::new();
         out.push_str("seq,time");
         for ch in &self.channels {
             out.push(',');
-            out.push_str(ch);
+            csv_text(&mut out, ch);
         }
         out.push('\n');
         for sample in &self.samples {
-            let _ = write!(out, "{},{}", sample.seq, sample.time);
+            let _ = write!(out, "{},", sample.seq);
+            csv_text(&mut out, &sample.time);
             for idx in 0..self.channels.len() {
                 out.push(',');
                 if let Some(Some(v)) = sample.values.get(idx)
@@ -1441,6 +1458,23 @@ mod tests {
                     values: vec![3.0, 4.5],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn firewater_csv_keeps_embedded_delimiters_inside_their_column() {
+        let frame = parse_text_line("电机,\"左\": 1, 2").unwrap();
+        let series = PlotSeries {
+            channels: frame.channels,
+            samples: vec![PlotSample {
+                seq: 3,
+                time: "t1\r\nt2".to_string(),
+                values: vec![Some(1.0), Some(2.0)],
+            }],
+        };
+        assert_eq!(
+            series.to_csv(),
+            "seq,time,\"电机,\"\"左\"\"1\",\"电机,\"\"左\"\"2\"\n3,\"t1\r\nt2\",1,2\n"
         );
     }
 
