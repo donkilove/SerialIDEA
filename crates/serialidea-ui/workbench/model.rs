@@ -145,7 +145,14 @@ impl Editor {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Inspection {
+    pub frame: (u64, u64),
+    pub pages: [usize; 4],
+}
+
 pub struct Model {
+    pub inspection: Inspection,
     pub shell: super::shell::Shell,
     /// Display batches discarded since startup, across all sessions. This is
     /// independent of the serial driver's lost bytes and normal log eviction.

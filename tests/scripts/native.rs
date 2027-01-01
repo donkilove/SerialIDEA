@@ -69,6 +69,41 @@ fn dispatch(rt: &mut Runtime<Workbench>, a: Action) {
     tick(rt);
 }
 #[test]
+fn paged_inspector_can_navigate_a_long_frame_and_copy_all_bytes() {
+    let mut rt = sized_app((960., 620.));
+    rt.update(|s, _| {
+        let t = s.model.tab_mut();
+        t.push(serialidea_core::codec::Packet {
+            id: 57,
+            tx: false,
+            bytes: (0..=255).cycle().take(4096).collect(),
+            time: "10:00:01.235".into(),
+        });
+        t.selected = t.packets.back().cloned();
+        s.model.layout.right_panel = Some("inspector".into());
+        s.model.layout.right_width = 220;
+    });
+    tick(&mut rt);
+    click(&mut rt, "next-HEX");
+    assert_eq!(rt.state.model.inspection.pages, [1, 0, 0, 0]);
+    click(&mut rt, "prev-HEX");
+    click(&mut rt, "prev-HEX");
+    assert_eq!(rt.state.model.inspection.pages[0], 42);
+    click(&mut rt, "copy-HEX");
+    assert_eq!(rt.state.model.note, "已复制");
+    let copied = rt.take_copy_request().unwrap();
+    let expected = (0..=255)
+        .cycle()
+        .take(4096)
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(&*copied, expected);
+    click(&mut rt, "next-HEX");
+    assert_eq!(rt.state.model.inspection.pages[0], 0);
+}
+
+#[test]
 fn renderer_backpressure_preserves_connections_and_latest_automation_state() {
     let mut bench = driver::workbench(true);
     let m = &mut bench.model;

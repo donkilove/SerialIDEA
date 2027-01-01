@@ -72,6 +72,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         settings::NativePreferences::load()
     };
     let mut model = Model {
+        inspection: Default::default(),
         shell: Default::default(),
         skipped_batches: 0,
         tabs: vec![tab],
