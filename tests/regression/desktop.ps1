@@ -3,18 +3,19 @@
 [CmdletBinding()]
 param(
     [string]$ExePath,
-    [ValidateSet('Desktop', 'Minimized')][string]$Check = 'Desktop',
+    [ValidateSet('Desktop', 'Minimized', 'Dialogs')][string]$Check = 'Desktop',
     [ValidateRange(3, 30)][int]$Seconds = 15,
     [ValidateRange(0, 999)][int]$StopDelayMs = 0
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../stress/process.ps1')
 $timed = $Check -eq 'Minimized'
+$dialogs = $Check -eq 'Dialogs'
 if (!$timed -and ($PSBoundParameters.ContainsKey('Seconds') -or $PSBoundParameters.ContainsKey('StopDelayMs'))) {
     throw 'Seconds and StopDelayMs require -Check Minimized.'
 }
 if (!$PSBoundParameters.ContainsKey('ExePath')) {
-    $build = if ($timed) { 'debug' } else { 'portable' }
+    $build = if ($timed -or $dialogs) { 'debug' } else { 'portable' }
     $ExePath = Join-Path $PSScriptRoot "../../target/$build/serialidea-rune.exe"
 }
 if (!$env:SystemRoot -or ![Environment]::Is64BitProcess) {
@@ -23,7 +24,10 @@ if (!$env:SystemRoot -or ![Environment]::Is64BitProcess) {
 
 # ProcessStartInfo does not expose STARTUPINFO.lpDesktop. Hidden alone cannot
 # prevent a GUI program from activating a window when it shows its first frame.
-if (!('RuneDesktopProbe' -as [type])) {
+# Load the optional native-dialog helper only on request. Both variants can
+# coexist in one PowerShell session, in either invocation order.
+$probeType = if ($dialogs) { 'NativeDialogs.RuneDesktopProbe' } else { 'RuneDesktopProbe' }
+if (!($probeType -as [type])) {
     $source = @'
 using System;
 using System.Collections.Generic;
@@ -289,11 +293,16 @@ public sealed partial class RuneDesktopProbe {
             flags = 1, show = 0 // STARTF_USESHOWWINDOW, SW_HIDE
         };
         var command = new StringBuilder("\"" + exe + "\" --simulate=" + mode);
-        if (mode == "loop") command.Append(@" --inspect-background --inspect-socket \\.\pipe\" + name);
         clock.Start();
         // CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT. No inherited handles.
+#if NATIVE_DIALOGS
+        // An inspector socket makes Rune substitute virtual file dialogs.
+        StartRestricted(exe, command, environment, ref startup);
+#else
+        if (mode == "loop") command.Append(@" --inspect-background --inspect-socket \\.\pipe\" + name);
         Check(CreateProcess(exe, command, IntPtr.Zero, IntPtr.Zero, false, 0x08000400,
             environment, Path.GetDirectoryName(exe), ref startup, out child), "CreateProcess");
+#endif
         CloseHandle(child.thread);
         try {
             string port = mode == "loop" ? "LOOP" : "WAVE";
@@ -301,10 +310,18 @@ public sealed partial class RuneDesktopProbe {
             if (!IsWindowVisible(Owned()))
                 Check(ShowWindowAsync(Owned(), 4), "SW_SHOWNOACTIVATE");
             Sample start = Wait("Normal", port);
+#if NATIVE_DIALOGS
+            ExerciseDialogs(desktop, start, Path.GetDirectoryName(exe));
+#else
             if (mode == "loop") ExerciseTimer(name, start);
             else Exercise(start);
+#endif
             Close();
+#if NATIVE_DIALOGS
+            CheckDialogs(Path.GetDirectoryName(exe));
+#else
             if (mode == "loop") CheckHistory(Path.Combine(Path.GetDirectoryName(exe), "loop.txt"));
+#endif
         } finally {
             try {
                 if (!Exited(0)) {
@@ -343,8 +360,14 @@ public sealed partial class RuneDesktopProbe {
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         $references.ReferencedAssemblies = 'System', 'System.Core', 'System.Runtime.Serialization', 'System.Xml'
     }
-    $timerSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'minimized.cs') -Encoding UTF8 -Raw
-    Add-Type -TypeDefinition ($source + [Environment]::NewLine + $timerSource) @references
+    if ($dialogs) {
+        $dialogSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'dialogs.cs') -Encoding UTF8 -Raw
+        $source = '#define NATIVE_DIALOGS', 'namespace NativeDialogs {', $source, $dialogSource, '}' -join [Environment]::NewLine
+    } else {
+        $timerSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'minimized.cs') -Encoding UTF8 -Raw
+        $source += [Environment]::NewLine + $timerSource
+    }
+    Add-Type -TypeDefinition $source @references
 }
 
 $run = New-RuneRunDirectory $Check.ToLowerInvariant()
@@ -367,13 +390,29 @@ try {
     [IO.File]::WriteAllText((Join-Path $run 'SHA256SUMS.txt'),
         "$($result.Sha256)  $($exe.Name)" + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 
-    $modes = if ($timed) { 'loop' } else { 'idle', 'all' }
+    if ($dialogs) {
+        # The extra access check on the restricted token needs a matching
+        # inherited ACE only here, under this run's private directory.
+        $acl = Get-Acl -LiteralPath $run
+        $restricted = [Security.Principal.SecurityIdentifier]::new('S-1-5-12')
+        $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $restricted, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        Set-Acl -LiteralPath $run -AclObject $acl
+    }
+    $modes = if ($timed -or $dialogs) { 'loop' } else { 'idle', 'all' }
     foreach ($mode in $modes) {
         $envMap = Get-RuneIsolatedEnvironment $run
         $envMap.USERPROFILE = Join-Path $envMap.USERPROFILE $mode
         $envMap.TEMP = $envMap.TMP = Join-Path $envMap.TEMP $mode
         $envMap.APPDATA = Join-Path $envMap.USERPROFILE 'Roaming'
         $envMap.LOCALAPPDATA = Join-Path $envMap.USERPROFILE 'Local'
+        if ($dialogs) {
+            $envMap.ProgramData = Join-Path $run 'ProgramData'
+            $envMap.PUBLIC = Join-Path $run 'Public'
+            foreach ($folder in 'Desktop', 'Documents') {
+                [void][IO.Directory]::CreateDirectory((Join-Path $envMap.USERPROFILE $folder))
+            }
+        }
         foreach ($path in $envMap.Values) { [void][IO.Directory]::CreateDirectory($path) }
         $envMap.SystemRoot = $env:SystemRoot
         $envMap.WINDIR = $env:SystemRoot
@@ -381,7 +420,8 @@ try {
         # Explicit double-NUL terminated Unicode environment for the child only.
         $entries = foreach ($key in ($envMap.Keys | Sort-Object)) { "$key=$($envMap[$key])" }
         $block = [Text.Encoding]::Unicode.GetBytes(($entries -join [char]0) + [char]0 + [char]0)
-        $probe = [RuneDesktopProbe]::new()
+        $probe = ($probeType -as [type])::new()
+        if ($dialogs) { $result.Dialogs = $probe.Dialogs }
         if ($timed) {
             $probe.Timer.Seconds = $Seconds
             $probe.Timer.StopDelayMs = $StopDelayMs
