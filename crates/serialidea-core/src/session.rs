@@ -6,7 +6,7 @@ use crate::plotter::{PlotProtocol, PlotSample, PlotterSnapshot, PlotterState};
 use crate::rx_stream::TextEncoding;
 use crate::settings::{self, AutoReplyRule, CommandSequence, HighlightRule};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{
     Arc, Condvar, Mutex,
@@ -129,7 +129,10 @@ pub struct SessionBatch {
 }
 
 const CLOSE_WAIT_TIMEOUT: Duration = Duration::from_millis(2000);
-const RATE_INTERVAL: Duration = Duration::from_millis(1000);
+// A one-second tumbling window can display stale activity for nearly two
+// seconds. Leave time for a pump tick and UI delivery after the last byte.
+const RATE_INTERVAL: Duration = Duration::from_millis(160);
+const RATE_WINDOW: Duration = Duration::from_millis(750);
 pub const DEFAULT_PORT_POLL_INTERVAL: Duration = Duration::from_millis(2000);
 
 type SharedSink = Arc<Mutex<Box<dyn BatchSink>>>;
@@ -1187,9 +1190,7 @@ fn dispatch_ready_replies(
 
 struct RateTracker {
     interval: Duration,
-    last_ts: Instant,
-    last_rx: u64,
-    last_tx: u64,
+    samples: VecDeque<(Instant, u64, u64)>,
     last_clear_epoch: u64,
     emitted_rx: u64,
     emitted_tx: u64,
@@ -1199,9 +1200,7 @@ impl RateTracker {
     fn new(interval: Duration) -> Self {
         Self {
             interval,
-            last_ts: Instant::now(),
-            last_rx: 0,
-            last_tx: 0,
+            samples: VecDeque::from([(Instant::now(), 0, 0)]),
             last_clear_epoch: 0,
             emitted_rx: 0,
             emitted_tx: 0,
@@ -1209,9 +1208,8 @@ impl RateTracker {
     }
 
     fn reset(&mut self, rx: u64, tx: u64, clear_epoch: u64, now: Instant) {
-        self.last_ts = now;
-        self.last_rx = rx;
-        self.last_tx = tx;
+        self.samples.clear();
+        self.samples.push_back((now, rx, tx));
         self.last_clear_epoch = clear_epoch;
         self.emitted_rx = 0;
         self.emitted_tx = 0;
@@ -1223,16 +1221,19 @@ impl RateTracker {
             self.reset(rx, tx, clear_epoch, now);
             return had_non_zero.then_some((0, 0));
         }
-        let elapsed = now.duration_since(self.last_ts);
-        if elapsed < self.interval {
+        if now.duration_since(self.samples.back()?.0) < self.interval {
             return None;
         }
-        let dt = elapsed.as_secs_f64().max(0.001);
-        let rx_rate = ((rx.saturating_sub(self.last_rx)) as f64 / dt).round() as u64;
-        let tx_rate = ((tx.saturating_sub(self.last_tx)) as f64 / dt).round() as u64;
-        self.last_ts = now;
-        self.last_rx = rx;
-        self.last_tx = tx;
+        // Keep the last baseline even after a long scheduling gap. RX and TX
+        // share time stamps, but neither direction keeps the other active.
+        while self.samples.len() > 1 && now.duration_since(self.samples[0].0) > RATE_WINDOW {
+            self.samples.pop_front();
+        }
+        let (start, rx_base, tx_base) = self.samples[0];
+        let dt = now.duration_since(start).as_secs_f64().max(0.001);
+        let rx_rate = (rx.saturating_sub(rx_base) as f64 / dt).round() as u64;
+        let tx_rate = (tx.saturating_sub(tx_base) as f64 / dt).round() as u64;
+        self.samples.push_back((now, rx, tx));
         if rx_rate == self.emitted_rx && tx_rate == self.emitted_tx {
             return None;
         }
@@ -1793,6 +1794,36 @@ mod tests {
         assert!(display.is_empty());
         assert_eq!(analysis.len(), 1);
         assert!(!analysis[0].tx);
+    }
+
+    #[test]
+    fn rate_tracker_expires_stopped_tx_while_rx_remains_busy_for_every_stop_phase() {
+        for stop_ms in (1100u64..=2100).step_by(10) {
+            let start = Instant::now();
+            let mut tracker = RateTracker::new(RATE_INTERVAL);
+            tracker.reset(0, 0, 1, start);
+            let mut shown = (0, 0);
+            let mut zero_at = None;
+            for ms in (10u64..=stop_ms + 1500).step_by(10) {
+                let tx = ms.min(stop_ms) / 50 * 4;
+                if let Some(update) = tracker.sample(ms, tx, 1, start + Duration::from_millis(ms)) {
+                    shown = update;
+                }
+                if ms == stop_ms {
+                    assert!(shown.1 > 0);
+                }
+                if ms > stop_ms && shown.1 == 0 {
+                    zero_at.get_or_insert(ms);
+                }
+                if zero_at.is_some() {
+                    assert_eq!(shown, (1000, 0), "stop={stop_ms}ms t={ms}ms");
+                }
+            }
+            assert!(
+                zero_at.is_some_and(|t| t <= stop_ms + 1000),
+                "stop={stop_ms}ms zero={zero_at:?}"
+            );
+        }
     }
 
     #[test]
