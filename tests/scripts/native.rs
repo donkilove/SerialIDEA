@@ -829,7 +829,10 @@ fn startup_flags_isolate_device_access_and_keep_scenes_deterministic() {
 struct FastStream {
     frames: u64,
     bytes: u64,
+    loop_rx: u64,
+    loop_tx: u64,
 }
+const LOOP_FRAME: &[u8] = &[0, 0x80, 0xff, 0x42, 13, 10, 0x55, 0xaa];
 thread_local! {
     static FAST_STREAM: std::cell::Cell<Option<FastStream>> = const { std::cell::Cell::new(None) };
 }
@@ -837,12 +840,28 @@ thread_local! {
 // The observer lives on the test's own Rune UI thread. The app may receive
 // over 4096 frames while initializing the remaining four simulated devices.
 pub(crate) fn observe_packets(tab: &Tab, packets: &[serialidea_core::codec::Packet], rx: u64) {
-    if tab.cfg.port != "SIM:FAST" {
-        return;
-    }
     let Some(mut stream) = FAST_STREAM.get() else {
         return;
     };
+    if tab.cfg.port == "SIM:LOOP" {
+        for packet in packets {
+            let position = if packet.tx {
+                &mut stream.loop_tx
+            } else {
+                &mut stream.loop_rx
+            };
+            for &byte in &packet.bytes {
+                assert_eq!(byte, LOOP_FRAME[*position as usize % LOOP_FRAME.len()]);
+                *position += 1;
+            }
+        }
+        assert_eq!(stream.loop_rx, rx);
+        FAST_STREAM.set(Some(stream));
+        return;
+    }
+    if tab.cfg.port != "SIM:FAST" {
+        return;
+    }
     for p in packets {
         assert!(!p.tx);
         let line = std::str::from_utf8(&p.bytes).unwrap();
@@ -882,6 +901,17 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
         dispatch(&mut rt, Action::Switch(i));
         wait_for(&mut rt, Tab::connected);
     }
+    dispatch(&mut rt, Action::Switch(3));
+    rt.update(|s, _| {
+        let t = s.model.tab_mut();
+        t.input.replace_text("00 80 FF 42 0D 0A 55 AA");
+        t.cfg.send_mode = 'H';
+        t.cfg.ending = 0;
+        t.interval.replace_text("200");
+        assert_eq!(t.encode().unwrap(), LOOP_FRAME);
+    });
+    dispatch(&mut rt, Action::AutoSend);
+    wait_for(&mut rt, |t| t.auto_send && t.counter.rx > 0);
     // Longer runs use the exact same test, with a periodic unplug/replug while
     // all the other sessions keep running. Only the virtual bus is reachable.
     let duration = std::env::var("SERIALIDEA_SOAK_SECONDS")
@@ -927,6 +957,9 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
         assert_eq!(validated.bytes, fast.counter.rx);
         last_rx = fast.counter.rx;
         for tab in &m.tabs {
+            assert!(tab.connected(), "{}", tab.cfg.port);
+            assert_eq!(tab.counter.lost, 0, "{}", tab.cfg.port);
+            assert!(tab.packets.len() <= serialidea_core::codec::LIMIT);
             assert!(tab.trace.series.samples.len() <= serialidea_core::plotter::MAX_PLOT_SAMPLES);
             assert!(tab.error.is_empty(), "{} {}", tab.cfg.port, tab.error);
         }
@@ -935,13 +968,16 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
                 minimum_rate = minimum_rate.min(fast.counter.rx_rate);
             }
             eprintln!(
-                "t={sec}s frames={frames} switches={switches} fast_rx={last_rx} rate={} lost={} expired={} hits={} hotplugs={hotplugs} ui_skipped={} validated_frames={}",
+                "t={sec}s frames={frames} switches={switches} fast_rx={last_rx} rate={} lost={} expired={} hits={} hotplugs={hotplugs} ui_skipped={} validated_frames={} loop_rx={} loop_tx={} at_tx={}",
                 fast.counter.rx_rate,
                 fast.counter.lost,
                 fast.counter.expired,
                 m.tabs[2].hits.get("ar-at-ok").unwrap_or(&0),
                 m.skipped_batches,
-                validated.frames
+                validated.frames,
+                validated.loop_rx,
+                validated.loop_tx,
+                m.tabs[2].counter.tx
             );
             next_sample += 10;
         }
@@ -949,6 +985,10 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
         tick(&mut rt);
         frames += 1;
     }
+    dispatch(&mut rt, Action::Switch(3));
+    assert!(rt.state.model.tab().auto_send);
+    dispatch(&mut rt, Action::AutoSend);
+    wait_for(&mut rt, |t| !t.auto_send && t.counter.rx == t.counter.tx);
     let m = &rt.state.model;
     let wave = &m.tabs[0];
     assert_eq!(wave.reconnect_count, hotplugs);
@@ -981,7 +1021,10 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
             .iter()
             .any(|p| p.tx && p.bytes == b"OK\r\n")
     );
-    assert!(m.tabs[3].packets.is_empty());
+    assert_eq!(validated.loop_tx, validated.loop_rx);
+    assert_eq!(validated.loop_tx, m.tabs[3].counter.tx);
+    assert!(validated.loop_tx.is_multiple_of(LOOP_FRAME.len() as u64));
+    assert!(validated.loop_tx >= duration * LOOP_FRAME.len() as u64);
     assert_eq!(m.tabs[4].trace.series.channels, ["CH1", "CH2", "CH3"]);
     assert!(
         m.tabs[4]
@@ -990,12 +1033,16 @@ fn five_simulators_remain_independent_and_bounded_under_load() {
             .all(|p| !p.tx && p.bytes.len() % 16 == 0)
     );
     eprintln!(
-        "completed {duration}s frames={frames} switches={switches} fast_rx={} min_sampled_rate={:?} lost={} expired={} hotplugs={hotplugs} ui_skipped={} validated_frames={}",
+        "completed {duration}s frames={frames} switches={switches} fast_rx={} min_sampled_rate={:?} lost={} expired={} hotplugs={hotplugs} ui_skipped={} validated_frames={} loop_rx={} loop_tx={} at_tx={} hits={}",
         fast.counter.rx,
         (minimum_rate != u64::MAX).then_some(minimum_rate),
         fast.counter.lost,
         fast.counter.expired,
         m.skipped_batches,
-        validated.frames
+        validated.frames,
+        validated.loop_rx,
+        validated.loop_tx,
+        m.tabs[2].counter.tx,
+        m.tabs[2].hits.get("ar-at-ok").unwrap_or(&0)
     );
 }

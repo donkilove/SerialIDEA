@@ -59,6 +59,6 @@ New-Item -ItemType File -Path (Join-Path $run 'STOP')
 
 ## 覆盖边界与接口
 
-实际执行 [native.rs](../scripts/native.rs) 的 `tests::five_simulators_remain_independent_and_bounded_under_load`，子进程专用 `SERIALIDEA_SOAK_SECONDS` 指定秒数。它使用 Rune 无头运行时和 `--simulate=all`，覆盖[验收清单](../../docs/ACCEPTANCE_CHECKLIST.md)中的并发、收发与热插拔逻辑。WAVE 在第 10 秒首次断开再重连，之后约每 20 秒一次。每 400 毫秒轮换标签。FAST 持续接收，AT 自动应答，FLOAT 接收波形。基线用例中的 LOOP 保持连接空闲，是否增加回环收发由原生用例控制。
+实际执行 [native.rs](../scripts/native.rs) 的 `tests::five_simulators_remain_independent_and_bounded_under_load`，子进程专用 `SERIALIDEA_SOAK_SECONDS` 指定秒数。它使用 Rune 无头运行时和 `--simulate=all`，覆盖[验收清单](../../docs/ACCEPTANCE_CHECKLIST.md)中的并发、收发与热插拔逻辑。WAVE 在第 10 秒首次断开再重连，之后约每 20 秒一次。每 400 毫秒轮换标签。FAST 持续接收，AT 自动应答，FLOAT 接收波形。LOOP 每 200 毫秒发送含 NUL、非 ASCII 和换行的 8 字节二进制载荷，逐字节验证 TX 与 RX，结束前停发并等到收发总数相等。FAST 在数据进入界面缓存前逐帧核对序号及累计字节。
 
 保持原有 stderr 的 `t=…s` 和 `completed …s` 前缀以及以空格分隔的 `key=value`，可在 `hotplugs` 后追加 `ui_skipped` 和 `validated_frames`。建议原生用例同时在结束行报告 `hits`。窗口启动与二进制依赖检查见[独立回归](../regression/README.md)。实际硬件收发与物理拔插仍须单独验收。
