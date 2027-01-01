@@ -174,6 +174,7 @@ struct ConnectionState {
     phase: Phase,
     auto_reconnect: bool,
     timer: Option<Timer>,
+    timer_ended: Arc<AtomicBool>,
     sequence: Option<thread::JoinHandle<()>>,
 }
 
@@ -183,6 +184,7 @@ impl ConnectionState {
             phase: Phase::Opening,
             auto_reconnect,
             timer: None,
+            timer_ended: Arc::new(AtomicBool::new(false)),
             sequence: None,
         }))
     }
@@ -769,13 +771,15 @@ impl SessionManager {
         let sink = active.sink.clone();
         let log = record.log.clone();
         let interval = Duration::from_millis(interval_ms);
+        let timer_ended = state.timer_ended.clone();
         let id = session_id.to_owned();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let worker = thread::Builder::new()
             .name(format!("serial-autosend-{session_id}"))
             .spawn(move || {
-                let report = |active, error| {
+                let report = |active: bool, error| {
+                    timer_ended.store(!active, Ordering::Release);
                     let Some(clear_epoch) = log.lock().ok().and_then(|log| {
                         (log.connection_generation() == generation).then(|| log.clear_epoch())
                     }) else {
@@ -1195,6 +1199,8 @@ fn dispatch_ready_replies(
 
 struct RateTracker {
     interval: Duration,
+    timer_ended: Arc<AtomicBool>,
+    settling: u8,
     samples: VecDeque<(Instant, u64, u64)>,
     last_clear_epoch: u64,
     emitted_rx: u64,
@@ -1205,6 +1211,8 @@ impl RateTracker {
     fn new(interval: Duration) -> Self {
         Self {
             interval,
+            timer_ended: Arc::default(),
+            settling: 0,
             samples: VecDeque::from([(Instant::now(), 0, 0)]),
             last_clear_epoch: 0,
             emitted_rx: 0,
@@ -1215,6 +1223,7 @@ impl RateTracker {
     fn reset(&mut self, rx: u64, tx: u64, clear_epoch: u64, now: Instant) {
         self.samples.clear();
         self.samples.push_back((now, rx, tx));
+        self.settling = 0;
         self.last_clear_epoch = clear_epoch;
         self.emitted_rx = 0;
         self.emitted_tx = 0;
@@ -1226,8 +1235,21 @@ impl RateTracker {
             self.reset(rx, tx, clear_epoch, now);
             return had_non_zero.then_some((0, 0));
         }
+        // After the timer stops, measure two short intervals to let the
+        // final write/echo drain. The first idle interval should show zero
+        // without hiding ongoing traffic in either direction.
+        if self.timer_ended.swap(false, Ordering::AcqRel) {
+            self.samples.clear();
+            self.samples.push_back((now, rx, tx));
+            self.settling = 2;
+            return None;
+        }
         if now.duration_since(self.samples.back()?.0) < self.interval {
             return None;
+        }
+        if self.settling > 0 {
+            self.settling -= 1;
+            self.samples.drain(..self.samples.len() - 1);
         }
         // Keep the last baseline even after a long scheduling gap. RX and TX
         // share time stamps, but neither direction keeps the other active.
@@ -1286,6 +1308,9 @@ fn pump_events(ctx: PumpContext) {
     let mut last_flush = Instant::now();
     let mut had_opened = was_reconnecting;
     let mut rate_tracker = RateTracker::new(RATE_INTERVAL);
+    if let Ok(connection) = state.lock() {
+        rate_tracker.timer_ended = connection.timer_ended.clone();
+    }
     if let Ok(guard) = log.lock() {
         rate_tracker.reset(guard.rx, guard.tx, guard.clear_epoch(), Instant::now());
     }
@@ -1810,6 +1835,24 @@ mod tests {
         assert!(display.is_empty());
         assert_eq!(analysis.len(), 1);
         assert!(!analysis[0].tx);
+    }
+
+    #[test]
+    fn timer_stop_accounts_for_the_last_inflight_echo_without_a_rate_rebound() {
+        let start = Instant::now();
+        let mut rates = RateTracker::new(RATE_INTERVAL);
+        rates.reset(0, 0, 1, start);
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(rates.sample(16, 16, 1, at(160)), Some((100, 100)));
+        rates.timer_ended.store(true, Ordering::Release);
+        assert_eq!(rates.sample(20, 20, 1, at(200)), None);
+        assert_eq!(rates.sample(21, 21, 1, at(360)), Some((6, 6)));
+        assert_eq!(rates.sample(21, 21, 1, at(520)), Some((0, 0)));
+        assert_eq!(rates.sample(21, 21, 1, at(680)), None);
+        rates.timer_ended.store(true, Ordering::Release);
+        assert_eq!(rates.sample(21, 21, 1, at(700)), None);
+        assert_eq!(rates.sample(37, 21, 1, at(860)), Some((100, 0)));
+        assert_eq!(rates.sample(53, 21, 1, at(1020)), None);
     }
 
     #[test]
