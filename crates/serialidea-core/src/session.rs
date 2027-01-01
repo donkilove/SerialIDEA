@@ -1367,6 +1367,8 @@ fn pump_events(ctx: PumpContext) {
                             }
                             if !preserve_log {
                                 guard.clear();
+                            } else if was_reconnecting {
+                                guard.mark_stream_boundary();
                             }
                             Some((guard.rx, guard.tx, guard.clear_epoch()))
                         });

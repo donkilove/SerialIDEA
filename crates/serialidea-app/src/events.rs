@@ -147,9 +147,7 @@ impl Sender {
                 .iter_mut()
                 .find(|t| t.id == id && t.generation == generation)
             {
-                t.input.replace_text_recorded(text);
-                t.cfg.send_mode = 'T';
-                t.history_pos = None;
+                t.replace_payload(text);
                 m.layout.composer_open = true;
                 dirty = true;
             }
@@ -278,6 +276,7 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
             SessionEvent::Closed => {
                 offline(tab);
                 tab.generation = 0;
+                tab.error.clear();
             }
             SessionEvent::Error { message } => {
                 offline(tab);

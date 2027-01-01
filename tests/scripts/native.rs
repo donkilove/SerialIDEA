@@ -5,6 +5,8 @@ use super::*;
 mod plot_exports;
 #[path = "presets.rs"]
 mod presets;
+#[path = "send_tests.rs"]
+mod send_tests;
 #[path = "shell_tests.rs"]
 mod shell_tests;
 #[path = "sources.rs"]
@@ -595,8 +597,11 @@ fn timed_send_framing_history_and_modem_lines_are_local_to_each_tab() {
     event(&mut rt, Key::Text("55".into()), Mods::NONE);
     rt.state.model.tab_mut().interval = rune::TextEdit::new("25");
     tick(&mut rt);
+    let expected = [0xaa, 1, 3, 0, 0, 0, 10, 0x55];
+    click(&mut rt, "send");
+    wait_for(&mut rt, |t| t.counter.rx == expected.len() as u64);
+    assert_eq!(rt.state.model.tab().history.len(), 1);
     click(&mut rt, "auto-send");
-    let expected = [0xaa, 1, 3, 0, 0, 0, 10, 0x55, 13, 10];
     wait_for(&mut rt, |t| {
         t.auto_send && t.counter.rx >= expected.len() as u64 * 2
     });

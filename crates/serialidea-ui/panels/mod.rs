@@ -10,23 +10,12 @@ use rune::{El, FileDialogOptions, FileDialogResult, Tx, col};
 use serialidea_core::highlight::inspect_bytes;
 
 pub(crate) fn export(tx: &mut Tx, s: &mut Workbench, binary: bool) {
-    let t = s.model.tab();
-    let (id, generation) = (t.id.clone(), t.generation);
-    let (task, name, ext) = if binary {
-        (crate::FileTask::Binary, "RX 原始字节", "bin")
+    let task = if binary {
+        crate::FileTask::Binary
     } else {
-        (crate::FileTask::Text, "TX/RX 记录", "txt")
+        crate::FileTask::Text
     };
-    let mut opts = FileDialogOptions::new().filter(name, &[ext]);
-    opts.file_name = Some(format!("serialidea-log.{ext}"));
-    tx.save_file(
-        opts,
-        move |s: &mut Workbench, result: FileDialogResult, _: &mut Tx| match result {
-            Ok(Some(path)) => s.dispatch(crate::Action::File(task, id, generation, path)),
-            Ok(None) => {}
-            Err(e) => s.model.note = format!("文件对话框错误 {e:?}"),
-        },
-    );
+    task.choose(s, tx);
 }
 
 pub fn left(m: &Model, width: f32) -> El {

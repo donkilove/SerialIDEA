@@ -304,8 +304,8 @@ impl Driver {
             self.manager.start_auto_send(&t.id, bytes, ms)?;
         } else {
             self.manager.send(&t.id, bytes)?;
+            t.remember();
         }
-        t.remember();
         t.error.clear();
         Ok(())
     }
