@@ -11,6 +11,11 @@ use serialidea_ui::{Action, Status, Workbench};
 type Scene = (&'static str, fn(&mut Workbench));
 pub const SCENES: &[Scene] = &[
     ("empty", |_| {}),
+    // Exercise the unassigned hardware form without enabling actual device
+    // discovery or loading a user's persisted preferences.
+    ("unassigned", |s| {
+        s.model.tab_mut().restore_hardware_form(Default::default());
+    }),
     ("dashboard", dashboard),
     ("fast", fast),
     ("inspector", inspector),
