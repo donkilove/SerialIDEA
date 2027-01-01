@@ -5,12 +5,13 @@ use rune::TextEdit;
 use serialidea_core::{
     automation::SequenceRunState,
     codec::{self, Packet, Rows},
-    highlight::format_bytes_text,
+    highlight::{ByteInspection, format_bytes_text, inspect_bytes},
     link::{Config, LineStates},
     rx_stream::TextEncoding,
     settings::Settings,
 };
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap},
     sync::Arc,
 };
@@ -117,6 +118,11 @@ impl ViewSnapshot {
     }
 }
 
+pub(crate) struct InspectedFrame {
+    pub key: (u64, u64),
+    pub info: ByteInspection,
+}
+
 pub struct Tab {
     pub id: String,
     pub cfg: Settings,
@@ -134,6 +140,7 @@ pub struct Tab {
     pub packets: Rows,
     pub frozen: Option<Rows>,
     pub selected: Option<Arc<Packet>>,
+    inspected: RefCell<Option<Arc<InspectedFrame>>>,
     pub search: TextEdit,
     pub search_open: bool,
     pub direction: Option<bool>,
@@ -199,6 +206,7 @@ impl Tab {
             packets: Rows::new(),
             frozen: None,
             selected: None,
+            inspected: RefCell::default(),
             search: field(""),
             search_open: false,
             direction: None,
@@ -301,6 +309,27 @@ impl Tab {
             self.rows()
         }
     }
+    // Only an open inspector requests this. Keep one decoded frame per tab,
+    // independent of virtual row rebuilds, page changes and freeze/thaw.
+    pub(crate) fn inspected_frame(&self) -> Option<(&Packet, Arc<InspectedFrame>)> {
+        let mut cached = self.inspected.borrow_mut();
+        let Some(p) = self.selected.as_ref().or_else(|| self.visible().back()) else {
+            *cached = None;
+            return None;
+        };
+        if let Some(frame) = cached.as_ref()
+            && frame.key.1 == p.id
+        {
+            return Some((p, frame.clone()));
+        }
+        let frame = Arc::new(InspectedFrame {
+            key: (new_stream_id(), p.id),
+            info: inspect_bytes(&p.bytes),
+        });
+        *cached = Some(frame.clone());
+        Some((p, frame))
+    }
+
     pub(crate) fn following(&self) -> bool {
         self.cfg.follow && !self.interaction.paused
     }
@@ -474,6 +503,7 @@ impl Tab {
         self.filtered.clear();
         self.frozen = None;
         self.selected = None;
+        self.inspected.get_mut().take();
         self.interaction = Interaction::default();
         self.boundaries = Boundaries::default();
         self.raw = raw_encoding(&self.cfg).map(RawText::new);

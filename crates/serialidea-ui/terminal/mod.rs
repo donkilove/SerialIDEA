@@ -23,11 +23,29 @@ pub fn search(s: &mut Workbench, tx: &mut Tx) {
     if t.search_open {
         tx.focus("filter", false);
     } else {
-        t.search = TextEdit::default();
-        t.regex = false;
-        t.sync_filter(true);
+        clear_query(t);
         tx.blur();
     }
+}
+
+fn clear_query(t: &mut state::Tab) {
+    t.search = TextEdit::default();
+    t.regex = false;
+    t.sync_filter(true);
+}
+
+fn restore_all() -> El {
+    pill("restore-all", "恢复显示全部", true)
+        .help("清空关键字、关闭正则并显示 RX 和 TX")
+        .on_press(|s: &mut Workbench, tx: &mut Tx| {
+            let t = s.model.tab_mut();
+            t.direction = None;
+            clear_query(t);
+            // A frozen list remounts without sticky scrolling. Align the
+            // snapshot once if following, just as on entering freeze.
+            t.scroll_pending = t.following();
+            tx.focus(if t.search_open { "filter" } else { "packets" }, false);
+        })
 }
 
 fn toolbar(m: &Model, width: f32) -> El {
@@ -290,45 +308,56 @@ pub fn view(m: &Model, width: f32, height: f32) -> El {
     if let Some(i) = t.interaction.expanded.and_then(|id| t.index_of(id)) {
         return pane.child(packet::reader(m, &t.visible()[i], width));
     }
-    if let Some(error) = t.filter.error() {
-        return pane.child(
-            col()
-                .key("search-error")
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .center()
-                .px(10.)
-                .child(
-                    small(error.lines().next().unwrap_or("匹配条件无效"), RED)
-                        .w_full()
-                        .help(error.to_owned()),
-                ),
-        );
-    }
     if t.visible().is_empty() {
-        let title = if !t.rows().is_empty() {
-            "没有匹配的数据"
-        } else {
-            match t.status {
-                Status::Closed => "准备连接串口",
-                Status::Opening => "正在打开串口",
-                Status::Waiting => "等待设备回归",
-                Status::Open => "等待接收数据",
-            }
-        };
         let space = height
             - 41.
             - if t.search_open { 39. } else { 0. }
             - if t.frozen.is_some() { 26. } else { 0. };
-        let mut empty = col().key("empty").grow(1.).w_full().center().gap(8.);
+        let mut empty = col().grow(1.).min_h(0.).w_full().center().gap(8.);
+        if !t.rows().is_empty() {
+            if let Some(error) = t.filter.error() {
+                empty = empty.key("search-error").px(10.).child(
+                    small(error.lines().next().unwrap_or("匹配条件无效"), RED)
+                        .w_full()
+                        .help(error.to_owned()),
+                );
+            } else {
+                empty = empty.key("empty");
+                if space >= 128. {
+                    empty = empty.child(glyph(&SEARCH, 28., MUTED));
+                }
+                empty = empty.child(bold("没有匹配的数据"));
+                if space >= 92. {
+                    let direction = match t.direction {
+                        Some(true) => "，仅看 TX",
+                        Some(false) => "，仅看 RX",
+                        None => "",
+                    };
+                    empty = empty.child(small(
+                        format!("已隐藏 {} 帧{direction}", t.rows().len()),
+                        MUTED,
+                    ));
+                }
+            }
+            return pane.child(empty.child(restore_all()));
+        }
+        empty = empty.key("empty");
+        if t.frozen.is_some() {
+            return pane.child(empty.child(bold("冻结时没有数据帧")));
+        }
+        let title = match t.status {
+            Status::Closed => "准备连接串口",
+            Status::Opening => "正在打开串口",
+            Status::Waiting => "等待设备回归",
+            Status::Open => "等待接收数据",
+        };
         if space >= 128. {
             empty = empty.child(glyph(&PORT, 28., MUTED));
         }
-        if space >= 65. || !t.rows().is_empty() || t.status != Status::Closed {
+        if space >= 65. || t.status != Status::Closed {
             empty = empty.child(bold(title));
         }
-        if t.status == Status::Closed && t.rows().is_empty() {
+        if t.status == Status::Closed {
             if space >= 92. {
                 empty = empty.child(small(
                     if t.virtual_port() {

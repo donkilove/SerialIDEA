@@ -1,0 +1,15 @@
+[
+  {
+    "scene":"inspector", "script":"inspect-restore", "name":"inspect-miss", "size":"960x620", "at":"0.72",
+    "keys":["filter","search-regex","frozen-bar","restore-all","inspector-empty"],
+    "texts":["没有匹配的数据","恢复显示全部","0 / 247"],
+    "absent":["open-empty","copy-HEX","packets","search-error"],
+    "separate":[["frozen-bar","restore-all"],["restore-all","plotter"]]
+  },
+  {
+    "scene":"inspector", "script":"inspect-restore", "size":"960x620", "at":"1.05",
+    "keys":["filter","frozen-bar","packet-247","copy-HEX","bytes-HEX"],
+    "texts":["全部","247 / 247","可见末帧","#247  RX","30 字节"],
+    "absent":["restore-all","inspector-empty","search-error"]
+  }
+]

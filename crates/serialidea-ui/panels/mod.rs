@@ -4,10 +4,12 @@ mod ports;
 use crate::{
     Model, Workbench,
     components::{icons::*, *},
+    terminal::state::InspectedFrame,
     theme::*,
 };
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, col};
-use serialidea_core::highlight::inspect_bytes;
+use serialidea_core::codec::Packet;
+use std::sync::Arc;
 
 pub(crate) fn export(tx: &mut Tx, s: &mut Workbench, binary: bool) {
     let task = if binary {
@@ -100,6 +102,17 @@ pub fn left(m: &Model, width: f32) -> El {
 }
 
 pub fn inspector(m: &Model, width: f32) -> El {
+    let t = m.tab();
+    let inspected = t.inspected_frame();
+    let mut header = heading("帧检查器").child(spacer());
+    if inspected.is_some() {
+        let source = if t.selected.is_some() {
+            "已选帧"
+        } else {
+            "可见末帧"
+        };
+        header = header.child(small(source, MUTED));
+    }
     let root = col()
         .key("inspector-pane")
         .w(width)
@@ -107,25 +120,31 @@ pub fn inspector(m: &Model, width: f32) -> El {
         .fill(c(SURFACE))
         .radius(8.)
         .child(
-            heading("帧检查器").child(spacer()).child(
+            header.child(
                 tool("collapse-right", "收起检查器", &CLOSE, false)
                     .on_press(|s: &mut Workbench| s.model.layout.right_panel = None),
             ),
         );
-    let Some(p) = &m.tab().selected else {
+    let Some((p, inspected)) = inspected else {
+        let message = if !t.rows().is_empty() {
+            "当前筛选没有匹配帧"
+        } else if t.frozen.is_some() {
+            "冻结时没有数据帧"
+        } else {
+            "收到数据后将显示末帧"
+        };
         return root.child(
             col()
+                .key("inspector-empty")
                 .w_full()
                 .grow(1.)
                 .center()
                 .gap(9.)
                 .child(glyph(&FRAME, 26., MUTED))
-                .child(small("点击终端中的数据帧", MUTED)),
+                .child(small(message, MUTED)),
         );
     };
-    // A live stream may append thousands of packets per second. Checksums,
-    // decoded strings and clipboard data depend only on the selected frame.
-    let frame = (m.tab().stream_id, p.id);
+    let frame = inspected.key;
     let pages = if m.inspection.frame == frame {
         m.inspection.pages
     } else {
@@ -134,17 +153,26 @@ pub fn inspector(m: &Model, width: f32) -> El {
     root.child(rune::memo(
         "inspection-data",
         (frame, pages, m.shell.light),
-        || inspect_frame(p, frame, pages),
+        || inspect_frame(p, &inspected, pages),
     ))
 }
 
-fn page_value(value: &str, index: usize, numeric: bool) -> (String, usize) {
-    if numeric {
-        // Keep complete byte tokens, including three-digit decimal numbers.
+fn frame_value(frame: &InspectedFrame, column: usize) -> &str {
+    let info = &frame.info;
+    [&info.hex, &info.dec, &info.utf8, &info.gb18030][column]
+}
+
+fn page_value(value: &str, index: usize, bytes: Option<usize>) -> (String, usize) {
+    if let Some(len) = bytes {
+        // The byte count already tells us how many tokens there are, even
+        // for variable-width decimals. Don't scan the full frame to count.
         const BYTES: usize = 96;
-        let tokens = value.split_whitespace();
-        let pages = tokens.clone().count().div_ceil(BYTES).max(1);
-        let text = tokens
+        let pages = len.div_ceil(BYTES).max(1);
+        if pages == 1 {
+            return (value.to_owned(), 1);
+        }
+        let text = value
+            .split(' ')
             .skip(index * BYTES)
             .take(BYTES)
             .collect::<Vec<_>>()
@@ -160,27 +188,27 @@ fn page_value(value: &str, index: usize, numeric: bool) -> (String, usize) {
     }
 }
 
-fn inspect_frame(p: &serialidea_core::codec::Packet, frame: (u64, u64), pages: [usize; 4]) -> El {
-    let info = inspect_bytes(&p.bytes);
+fn inspect_frame(p: &Packet, inspected: &Arc<InspectedFrame>, pages: [usize; 4]) -> El {
+    let frame = inspected.key;
+    let info = &inspected.info;
     let mut body = scroll_panel()
         .child(
             line()
-                .child(code(format!("#{}  {}", p.id, p.direction()), GREEN))
+                .child(code(
+                    format!("#{}  {}", p.id, p.direction()),
+                    if p.tx { YELLOW } else { GREEN },
+                ))
                 .child(spacer())
                 .child(code(&p.time, MUTED)),
         )
         .child(bold(format!("{} 字节", info.length)));
-    for (i, (name, value)) in [
-        ("HEX", info.hex),
-        ("DEC", info.dec),
-        ("UTF-8", info.utf8),
-        ("GB18030", info.gb18030),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (i, name) in ["HEX", "DEC", "UTF-8", "GB18030"].into_iter().enumerate() {
         let index = pages[i];
-        let (text, count) = page_value(&value, index, i < 2);
+        let (text, count) = page_value(
+            frame_value(inspected, i),
+            index,
+            (i < 2).then_some(info.length),
+        );
         let mut header = line().child(small(name, SOFT)).child(spacer());
         if count > 1 {
             let change = move |next: usize| {
@@ -207,33 +235,42 @@ fn inspect_frame(p: &serialidea_core::codec::Packet, frame: (u64, u64), pages: [
                         .on_press(change((index + 1) % count)),
                 );
         }
-        body = body
-            .child(header.child(
-                copy_button(&format!("copy-{name}"), value).help(format!("复制整帧 {name}")),
-            ))
-            .child(
-                rune::text(text)
-                    .key(format!("bytes-{name}"))
-                    .font(CODE)
-                    .color(c(TEXT))
-                    .w_full()
-                    .wrap()
-                    .wrap_anywhere()
-                    .selectable(true),
-            );
+        // Capture the rendered frame, even if another packet arrives before
+        // the press is handled. Only clone its full string on actual copy.
+        let inspected = inspected.clone();
+        let copy = tool(
+            &format!("copy-{name}"),
+            &format!("复制整帧 {name}"),
+            &COPY,
+            false,
+        )
+        .on_press(move |s: &mut Workbench, tx: &mut Tx| {
+            tx.copy(frame_value(&inspected, i));
+            s.model.note = "已复制".into();
+        });
+        body = body.child(header.child(copy)).child(
+            rune::text(text)
+                .key(format!("bytes-{name}"))
+                .font(CODE)
+                .color(c(TEXT))
+                .w_full()
+                .wrap()
+                .wrap_anywhere()
+                .selectable(true),
+        );
     }
     body = body.child(hline()).child(bold("校验值与首字节解码"));
     fn show<T: std::fmt::Display>(v: Option<T>) -> String {
         v.map(|n| n.to_string()).unwrap_or_else(|| "—".into())
     }
     for (name, value) in [
-        ("XOR-8", info.xor8),
-        ("SUM-8", info.sum8),
-        ("LRC", info.lrc),
-        ("CRC-8/MAXIM", info.crc8_maxim),
-        ("Modbus LE", info.crc16_le),
-        ("CRC-16 CCITT", info.crc16_ccitt),
-        ("CRC-32", info.crc32),
+        ("XOR-8", info.xor8.clone()),
+        ("SUM-8", info.sum8.clone()),
+        ("LRC", info.lrc.clone()),
+        ("CRC-8/MAXIM", info.crc8_maxim.clone()),
+        ("Modbus LE", info.crc16_le.clone()),
+        ("CRC-16 CCITT", info.crc16_ccitt.clone()),
+        ("CRC-32", info.crc32.clone()),
         ("u16 LE", show(info.u16_le)),
         ("u16 BE", show(info.u16_be)),
         ("i16 LE", show(info.i16_le)),
@@ -276,11 +313,11 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         let chinese = "温度🌡️=25\r\n".repeat(256);
-        for (text, numeric, separator) in [(&decimal, true, " "), (&chinese, false, "")] {
-            let (_, count) = page_value(text, 0, numeric);
+        for (text, bytes, separator) in [(&decimal, Some(256), " "), (&chinese, None, "")] {
+            let (_, count) = page_value(text, 0, bytes);
             assert!(count > 1);
             let combined = (0..count)
-                .map(|i| page_value(text, i, numeric).0)
+                .map(|i| page_value(text, i, bytes).0)
                 .collect::<Vec<_>>()
                 .join(separator);
             assert_eq!(&combined, text);

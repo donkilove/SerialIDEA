@@ -3,6 +3,8 @@
 use super::*;
 #[path = "automation_tests.rs"]
 mod automation_tests;
+#[path = "inspector.rs"]
+mod inspector;
 #[path = "integration_edges.rs"]
 mod integration_edges;
 #[path = "plot_exports.rs"]
