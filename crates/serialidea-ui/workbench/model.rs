@@ -83,6 +83,10 @@ pub enum Action {
 }
 
 pub trait Controller {
+    /// Quiet active links while the window is not responding to normal controls.
+    fn suspend(&mut self, _: &mut Model) -> bool {
+        false
+    }
     fn setup(&mut self, model: &mut Model, wake: Waker) -> Result<(), String>;
     fn poll(&mut self, model: &mut Model, tx: &mut Tx) -> bool;
     fn handle(&mut self, model: &mut Model, action: Action) -> Result<(), String>;
@@ -99,6 +103,11 @@ impl Workbench {
         }
     }
     pub fn dispatch(&mut self, action: Action) {
+        // Native close and async callbacks can arrive while the fallback is
+        // visible. Do not persist incomplete state or deliver commands then.
+        if self.model.shell.recovery.is_some() {
+            return;
+        }
         self.model.note.clear();
         if let Err(e) = self.driver.handle(&mut self.model, action) {
             self.model.note = e;
@@ -106,6 +115,9 @@ impl Workbench {
         self.model.sync_filter();
     }
     pub fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
+        if self.model.shell.recovery.is_some() {
+            return false;
+        }
         // Reflow must be atomic. Animating inserted rows or the port menu shifts
         // unrelated hit targets while a serial batch or the next click arrives.
         tx.instant();

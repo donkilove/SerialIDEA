@@ -5,6 +5,7 @@ use rune::{ColorScheme, Key, KeyEvent, PointerPress, Tx};
 #[derive(Default)]
 pub struct Shell {
     pub light: bool,
+    pub(super) recovery: Option<super::recovery::Suspension>,
     reconnect: Option<ReconnectNotice>,
     pub(super) popup: Option<Popup>,
     pub(super) cursor: usize,

@@ -403,6 +403,29 @@ impl Driver {
 }
 
 impl Controller for Driver {
+    fn suspend(&mut self, m: &mut Model) -> bool {
+        self.replay = None;
+        m.replay_loading = false;
+        m.palette = None;
+        m.picker = None;
+        m.active = m.active.min(m.tabs.len().saturating_sub(1));
+        // Use the driver registry. The view may have failed mid-tab removal.
+        let mut stopped = true;
+        for id in &self.connected {
+            if self.manager.disconnect(id).is_err() {
+                stopped = false;
+            }
+        }
+        for t in &mut m.tabs {
+            // Invalidate any enqueued callbacks, including pending file jobs.
+            t.generation = 0;
+            t.auto_reply = false;
+            t.change_device();
+            events::offline(t);
+        }
+        stopped
+    }
+
     fn setup(&mut self, m: &mut Model, wake: Waker) -> Result<(), String> {
         self.sender.attach(wake);
         if !m.isolated

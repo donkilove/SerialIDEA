@@ -176,6 +176,12 @@ fn remember_placement(layout: &mut WorkbenchLayout, p: rune::WindowPlacement) {
     }
 }
 
+fn recoverable(app: rune::App<Workbench>) -> rune::App<Workbench> {
+    app.recover_panics_with(serialidea_ui::workbench::recovery::recovery_view)
+        .capture_panic_location(true)
+        .on_panic(|s, _, _| s.suspend())
+}
+
 fn main() {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let state = initial_state(&mut args);
@@ -190,8 +196,14 @@ fn main() {
     } else {
         CpuFirst::Only
     };
-    let mut app = spec()
-        .with_state(state)
+    let app = spec().with_state(state);
+    // Automation must surface the original panic to the scene runner.
+    let app = if cfg!(feature = "devtools") {
+        app
+    } else {
+        recoverable(app)
+    };
+    let mut app = app
         .args(args)
         .color_scheme(scheme)
         .titlebar(Titlebar::new(44.))

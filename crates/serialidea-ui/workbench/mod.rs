@@ -1,5 +1,6 @@
 pub mod model;
 mod palette;
+pub mod recovery;
 pub mod shell;
 
 use crate::{
@@ -829,6 +830,9 @@ fn show_search(s: &mut Workbench, tx: &mut Tx) {
 }
 
 pub fn key(s: &mut Workbench, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.model.shell.recovery.is_some() {
+        return false;
+    }
     if s.model.palette.is_some() {
         return palette::input_key(s, e, tx);
     }

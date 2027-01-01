@@ -15,6 +15,8 @@ mod plot_exports;
 mod presets;
 #[path = "quality_additions.rs"]
 mod quality_additions;
+#[path = "recovery.rs"]
+mod recovery;
 #[path = "relaunch.rs"]
 mod relaunch;
 #[path = "send_tests.rs"]

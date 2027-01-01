@@ -12,7 +12,7 @@ Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256
 
 仅分发 `target\portable\serialidea-rune.exe`。构建脚本为 `x86_64-pc-windows-msvc` 启用静态 CRT，使用锁定依赖构建 `serialidea-app`。发布流程应直接读取上述路径。Cargo 中间产物位于 `target\x86_64-pc-windows-msvc\rune-portable`。
 
-便携配置 `rune-portable` 继承 `release` 的单代码生成单元、完整 LTO、去符号和 `panic = "abort"`。默认用 `opt-level = "z"` 缩减代码段。CPU 渲染会持续使用软件光栅器，因此对 `rune-cpu-boot` 单独设 `opt-level = 3`。Tauri 的 `release` 仍使用 `"s"`。
+便携配置 `rune-portable` 继承 `release` 的单代码生成单元、完整 LTO 和去符号，显式选择 `panic = "unwind"` 以启用 Rune 窗口内的异常恢复。默认用 `opt-level = "z"` 缩减代码段。CPU 渲染会持续使用软件光栅器，因此对 `rune-cpu-boot` 单独设 `opt-level = 3`。Tauri 的 `release` 仍使用 `"s"` 和 `panic = "abort"`。如需制作原生便携包，请使用发布脚本，普通 `cargo build --release` 沿用旧版配置。
 
 体积目标为 **20 MiB（20,971,520 字节）**。脚本超限时告警，保留产物供分析。需要在验收时阻止超限包通过，可执行下列检查。
 
