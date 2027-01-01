@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashSet,
     env, fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -809,6 +809,47 @@ fn save_json_config<T: Clone + Serialize + DeserializeOwned>(
     })
 }
 
+/// Preferences specific to the native client live outside layout.json so an
+/// older client can still save the shared window geometry without erasing them.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePreferences {
+    pub light: bool,
+    pub highlighting: bool,
+    pub advanced: bool,
+}
+
+impl Default for NativePreferences {
+    fn default() -> Self {
+        Self {
+            light: false,
+            highlighting: true,
+            advanced: false,
+        }
+    }
+}
+
+impl NativePreferences {
+    const FILE: &str = "rune.json";
+
+    pub fn load() -> Self {
+        read_config_contents(Self::FILE)
+            .into_iter()
+            .find_map(|contents| serde_json::from_str(&contents).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let path = config_dir()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows用户配置目录不可用"))?
+            .join(Self::FILE);
+        let data = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        atomic_write_config(&path, &data, |existing| {
+            serde_json::from_slice::<Self>(existing).is_ok()
+        })
+    }
+}
+
 pub fn load_layout() -> WorkbenchLayout {
     for contents in read_config_contents("layout.json") {
         if let Some(layout) = parse_layout_contents(&contents) {
@@ -929,7 +970,7 @@ pub fn default_highlights() -> Vec<HighlightRule> {
     ]
 }
 
-fn default_commands() -> Vec<CommandPreset> {
+pub fn default_commands() -> Vec<CommandPreset> {
     vec![
         CommandPreset {
             id: "cmd-at-ping".into(),
@@ -1267,14 +1308,27 @@ fn read_config_contents(filename: &str) -> Vec<String> {
     for dir in config_dirs() {
         for name in [filename, backup_name.as_str()] {
             let path = dir.join(name);
-            if fs::metadata(&path).is_ok_and(|metadata| metadata.len() <= MAX_CONFIG_FILE_BYTES)
-                && let Ok(text) = fs::read_to_string(path)
+            if let Ok(Some(data)) = read_bounded(&path)
+                && let Ok(text) = String::from_utf8(data)
             {
                 contents.push(text);
             }
         }
     }
     contents
+}
+
+fn read_bounded(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_CONFIG_FILE_BYTES {
+        return Ok(None);
+    }
+    // Even if a different application appends data after the metadata
+    // check, loading or promoting a backup never reads the whole file.
+    let mut data = Vec::new();
+    file.take(MAX_CONFIG_FILE_BYTES + 1)
+        .read_to_end(&mut data)?;
+    Ok((data.len() as u64 <= MAX_CONFIG_FILE_BYTES).then_some(data))
 }
 
 fn atomic_write_config(
@@ -1294,11 +1348,11 @@ fn atomic_write_config(
         path.file_name().unwrap_or_default().to_string_lossy()
     ));
     let had_primary = path.exists();
-    if had_primary {
-        let existing = fs::read(path)?;
-        if existing.len() as u64 <= MAX_CONFIG_FILE_BYTES && current_is_valid(&existing) {
-            atomic_replace_bytes(&backup, &existing)?;
-        }
+    if had_primary
+        && let Some(existing) = read_bounded(path)?
+        && current_is_valid(&existing)
+    {
+        atomic_replace_bytes(&backup, &existing)?;
     }
 
     atomic_replace_bytes(path, data)?;
@@ -1310,7 +1364,9 @@ fn atomic_write_config(
     Ok(())
 }
 
-fn atomic_replace_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
+/// Stage the data beside its destination and replace only after a full flush.
+/// Also used for a user-selected export that may already exist.
+pub fn atomic_replace_bytes(path: &Path, data: &[u8]) -> io::Result<()> {
     let temp = unique_temp_path(path);
     let result = (|| {
         let mut file = fs::OpenOptions::new()

@@ -1,0 +1,6 @@
+[
+  {"t":0.05,"type":"key","name":"f","cmd":true},
+  {"t":0.11,"type":"type","text":"ERROR","every":0.02},
+  {"t":0.28,"hold":0.02,"key":"freeze"},
+  {"t":0.36,"hold":0.02,"key":"packet-4089","wait_s":1}
+]

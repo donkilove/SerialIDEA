@@ -1,0 +1,15 @@
+[package]
+name = "serialidea-ui"
+version.workspace = true
+edition = "2024"
+license-file = "../../LICENSE"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+rune.workspace = true
+rune-kit.workspace = true
+serialidea-core.workspace = true
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+png = "0.18"

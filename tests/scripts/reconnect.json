@@ -1,0 +1,6 @@
+[
+  {"t":0.12,"key":"graph","type":"wait","wait_s":3},
+  {"t":0.30,"hold":0.02,"key":"plug"},
+  {"t":0.65,"hold":0.02,"key":"plug"},
+  {"t":1.15,"hold":0.02,"key":"pause-plot"}
+]

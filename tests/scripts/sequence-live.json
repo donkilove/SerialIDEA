@@ -1,0 +1,11 @@
+[
+  {"t":0.04,"hold":0.025,"key":"port-picker","wait_s":1.5},
+  {"t":0.13,"hold":0.025,"key":"port-SIM:LOOP","wait_s":1.5},
+  {"t":0.25,"hold":0.025,"key":"connect","wait_s":1.5},
+  {"t":0.41,"hold":0.025,"key":"hide-plot","wait_s":1.5},
+  {"t":0.53,"hold":0.025,"key":"sequence","wait_s":1.5},
+  {"t":0.62,"hold":0.025,"key":"mode-S"},
+  {"t":0.75,"hold":0.025,"key":"run","wait_s":1.5},
+  {"t":1.1,"type":"wait","key":"sequence-result","wait_s":2},
+  {"t":1.85,"type":"wait","key":"run","wait_s":4}
+]

@@ -1,0 +1,5 @@
+[
+  {"t":0.08,"key":"choose-wave","hold":0.025,"wait_s":1.5},
+  {"t":0.22,"key":"open-empty","hold":0.025,"wait_s":1.5},
+  {"t":0.47,"type":"wait","key":"channel-2","wait_s":2}
+]

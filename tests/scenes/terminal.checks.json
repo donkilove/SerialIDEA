@@ -1,0 +1,8 @@
+[
+  {"scene":"long-frame","script":"read-frame","at":"0.5","keys":["expanded-frame","frame-reader"],"scrollBody":{"viewport":"frame-reader","content":"frame-body","chars":12287},"patterns":["4096 B","^00 01 02 03.*FC FD FE FF$"]},
+  {"scene":"fast","script":"invalid-regex","at":"0.6","keys":["filter","search-bar","search-regex","search-error","end-search"],"texts":["无效"]},
+  {"scene":"fast","script":"regex-next","at":"0.7","keys":["filter","search-next","search-prev","search-regex","search-bar"],"texts":["315 / 4096"],"patterns":["ERROR","第 [0-9]+ 条"],"absent":["search-error","packet-4096"]},
+  {"scene":"fast","script":"bookmarks","at":"0.6","keys":["bookmark-4096","prev-bookmark","next-bookmark","frozen-bar","packet-4096"],"absent":["packet-1"],"texts":["已冻结显示，后台继续接收"]},
+  {"scene":"reply","script":"rx-only","at":"0.5","keys":["auto-reply","packet-19"],"absent":["packet-20","packet-18"],"texts":["应答 10"]},
+  {"scene":"reply","script":"tx-only","at":"0.5","keys":["auto-reply","packet-20"],"absent":["packet-19","packet-17"],"texts":["应答 10"]}
+]

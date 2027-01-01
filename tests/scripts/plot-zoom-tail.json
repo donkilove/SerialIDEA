@@ -1,0 +1,6 @@
+[
+  {"t":0.1,"hold":0.02,"key":"zoom-in"},
+  {"t":0.2,"hold":0.02,"key":"zoom-in"},
+  {"t":0.3,"hold":0.02,"key":"channel-2"},
+  {"t":0.4,"hold":0.02,"key":"pause-plot"}
+]

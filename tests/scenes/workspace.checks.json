@@ -1,0 +1,22 @@
+[
+  {"scene":"long-frame","size":"960x620","keys":["bytes-HEX","next-HEX","prev-HEX","copy-HEX"],"texts":["4096 字节","1/43"],"separate":[["prev-HEX","next-HEX"],["next-HEX","copy-HEX"]]},
+  {"scene":"long-frame","script":"inspect-last","at":"0.5","keys":["next-HEX","copy-HEX"],"texts":["4096 字节","43/43","已复制"]},
+  {"scene":"checksums","size":"1280x900","keys":["inspector-pane","copy-HEX","copy-UTF-8"],"texts":["123456789","9 字节","31 32 33 34 35 36 37 38 39"]},
+  {"scene":"gbk","keys":["bytes-GB18030","copy-GB18030","encoding"],"texts":["温度","CE C2 B6 C8","4 字节"]},
+  {"scene":"monitor","require":["terminal","tabs","palette","packet-4096","log-s1","new"],"absent":["left-panel","composer","plotter","inspector-pane","packet-1"],"patterns":["^#00004095"]},
+  {"scene":"alert","keys":["connect","open-empty"],"texts":["未连接","无法打开端口，设备正在使用中"]},
+  {"scene":"commands","keys":["left-panel"],"texts":["指令库","AT 握手测试","查询固件版本"]},
+  {"scene":"sequence","keys":["left-panel"],"texts":["指令序列","串口回环自检流"]},
+  {"scene":"highlights","keys":["left-panel"],"texts":["终端高亮"],"patterns":["ERROR","WARN","OK"]},
+  {"scene":"transfer","keys":["load-file","send-file","capture","export-text","export-binary","export-csv"],"texts":["文件与抓包"]},
+  {"scene":"recording","keys":["stop-file","stop-capture"],"absent":["send-file","capture"],"patterns":["32(.0)? KiB","抓包中"]},
+  {"scene":"send-hex","keys":["send-H","checksum"],"patterns":["8 B","MODBUS|Modbus"]},
+  {"scene":"send-invalid","keys":["send-H"],"patterns":["HEX.*(成对|偶数)"],"excludes":["帧长 [0-9]+"]},
+  {"scene":"send-dec","keys":["send-D"],"patterns":["3 B"]},
+  {"scene":"send-text","keys":["send-T","ending"],"patterns":["8 B","CRLF"]},
+  {"scene":"dashboard","name":"compact-125","size":"960x624","scale":"1.25","keys":["graph","connect","tab-0","new"],"separate":[["tab-0","new"],["send","payload"],["plotter","composer"]]},
+  {"scene":"inspector","name":"inspector-200","size":"1280x800","scale":"2","keys":["inspector-pane","copy-HEX","graph","packet-247"],"separate":[["inspector-pane","terminal"]]},
+  {"scene":"reply","name":"reply-125","size":"1120x720","scale":"1.25","keys":["auto-reply","rule-0"],"texts":["应答 10"]},
+  {"scene":"fast","name":"fast-150","size":"1060x680","scale":"1.5","keys":["packet-4096","log-s1","clear"],"absent":["packet-1"]},
+  {"scene":"sessions","name":"compact-tabs-200","size":"960x620","scale":"2","keys":["tab-0","tab-1","new","quick-connect"],"separate":[["new","quick-connect"]]}
+]

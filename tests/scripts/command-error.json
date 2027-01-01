@@ -1,0 +1,5 @@
+[
+  {"t":0.05,"hold":0.025,"key":"edit-command-0","wait_s":1.5},
+  {"t":0.21,"hold":0.025,"key":"wire-mode","wait_s":1.5},
+  {"t":0.35,"hold":0.025,"key":"submit-edit","wait_s":1.5}
+]

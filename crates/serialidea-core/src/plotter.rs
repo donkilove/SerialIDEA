@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
 pub const MAX_PLOT_SAMPLES: usize = 2000;
+/// Bound both dimensions of a session, including streams that keep inventing
+/// keys. These limits only affect the plot, never RX logging or capture.
+pub const MAX_PLOT_CHANNELS: usize = 64;
+pub const MAX_CHANNEL_NAME_BYTES: usize = 128;
 const MAX_AUTO_BUFFER: usize = 64 * 1024;
 const MAX_TEXT_LINE: usize = 64 * 1024;
 const MAX_BINARY_BUFFER: usize = 64 * 1024;
@@ -29,17 +33,34 @@ pub struct PlotSeries {
     pub samples: Vec<PlotSample>,
 }
 
+// FireWater channel names come from the device and may include delimiters.
+fn csv_text(out: &mut String, field: &str) {
+    if !field.contains([',', '"', '\r', '\n']) {
+        out.push_str(field);
+        return;
+    }
+    out.push('"');
+    for c in field.chars() {
+        if c == '"' {
+            out.push('"');
+        }
+        out.push(c);
+    }
+    out.push('"');
+}
+
 impl PlotSeries {
     pub fn to_csv(&self) -> String {
         let mut out = String::new();
         out.push_str("seq,time");
         for ch in &self.channels {
             out.push(',');
-            out.push_str(ch);
+            csv_text(&mut out, ch);
         }
         out.push('\n');
         for sample in &self.samples {
-            let _ = write!(out, "{},{}", sample.seq, sample.time);
+            let _ = write!(out, "{},", sample.seq);
+            csv_text(&mut out, &sample.time);
             for idx in 0..self.channels.len() {
                 out.push(',');
                 if let Some(Some(v)) = sample.values.get(idx)
@@ -58,6 +79,8 @@ impl PlotSeries {
 pub struct PlotterSnapshot {
     pub plot_epoch: u64,
     pub series: PlotSeries,
+    #[serde(skip)]
+    pub limited: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +104,12 @@ struct ParsedJustFloatFrame {
     end: usize,
 }
 
+impl ParsedJustFloatFrame {
+    fn wire_channels(&self) -> usize {
+        (self.end - self.start - JUSTFLOAT_TAIL.len()) / 4
+    }
+}
+
 fn is_justfloat_tail(bytes: &[u8], offset: usize) -> bool {
     bytes.get(offset..offset + 4) == Some(JUSTFLOAT_TAIL.as_slice())
 }
@@ -95,7 +124,8 @@ fn parse_justfloat_frames_from(bytes: &[u8], start: usize) -> Vec<ParsedJustFloa
             let payload_len = i - frame_start;
             if payload_len >= 4 && payload_len.is_multiple_of(4) {
                 let ch_count = payload_len / 4;
-                let mut values = Vec::with_capacity(ch_count);
+                // Validate the whole frame, including the omitted tail.
+                let mut values = Vec::with_capacity(ch_count.min(MAX_PLOT_CHANNELS));
                 let mut valid = true;
                 for c in 0..ch_count {
                     let off = frame_start + c * 4;
@@ -105,7 +135,9 @@ fn parse_justfloat_frames_from(bytes: &[u8], start: usize) -> Vec<ParsedJustFloa
                         valid = false;
                         break;
                     }
-                    values.push(v);
+                    if values.len() < MAX_PLOT_CHANNELS {
+                        values.push(v);
+                    }
                 }
                 if valid && !values.is_empty() {
                     let channels = (1..=values.len()).map(|idx| format!("CH{idx}")).collect();
@@ -204,7 +236,7 @@ fn find_auto_justfloat_frames(bytes: &[u8]) -> Option<(Vec<ParsedJustFloatFrame>
         let direct_is_consistent = direct.len() >= 2
             && direct
                 .iter()
-                .all(|f| f.values.len() == direct[0].values.len());
+                .all(|f| f.wire_channels() == direct[0].wire_channels());
         if !starts_with_zero_float || direct_is_consistent {
             return Some((direct, 0));
         }
@@ -252,7 +284,9 @@ fn find_auto_justfloat_frames(bytes: &[u8]) -> Option<(Vec<ParsedJustFloatFrame>
                 let frames = parse_justfloat_frames_from(bytes, candidate_start);
                 if frames.len() >= 2
                     && frames[0].start == candidate_start
-                    && frames.iter().all(|f| f.channels.len() == expected_channels)
+                    && frames
+                        .iter()
+                        .all(|f| f.wire_channels() == expected_channels)
                 {
                     return Some((frames, candidate_start));
                 }
@@ -264,7 +298,7 @@ fn find_auto_justfloat_frames(bytes: &[u8]) -> Option<(Vec<ParsedJustFloatFrame>
                 && frames_from_second[0].start == second_start
                 && frames_from_second
                     .iter()
-                    .all(|f| f.channels.len() == expected_channels)
+                    .all(|f| f.wire_channels() == expected_channels)
             {
                 return Some((frames_from_second, second_start));
             }
@@ -390,7 +424,7 @@ fn scan_number_prefix(s: &str) -> Option<(f64, usize)> {
         .map(|v| (v, i))
 }
 
-fn parse_kv_pairs(line: &str) -> Option<ParsedValues> {
+fn parse_kv_pairs(line: &str, limited: &mut bool) -> Option<ParsedValues> {
     let bytes = line.as_bytes();
     let mut channels = Vec::new();
     let mut values = Vec::new();
@@ -424,9 +458,13 @@ fn parse_kv_pairs(line: &str) -> Option<ParsedValues> {
             cursor += 1;
         }
         if let Some((num, consumed)) = scan_number_prefix(&line[cursor..]) {
+            i = cursor + consumed;
+            if key_end - key_start > MAX_CHANNEL_NAME_BYTES || channels.len() >= MAX_PLOT_CHANNELS {
+                *limited = true;
+                continue;
+            }
             channels.push(line[key_start..key_end].to_string());
             values.push(num);
-            i = cursor + consumed;
         }
     }
 
@@ -441,6 +479,10 @@ fn parse_kv_pairs(line: &str) -> Option<ParsedValues> {
 /// - VOFA+ FireWater: `prefix: 1.2, 3.4, 5.6` or `1.2, 3.4, 5.6`
 /// - Key-Value: `temp:25.4, hum=60.2` or `x=1.0 y=2.0 z=-0.5`
 pub fn parse_text_line(raw_line: &str) -> Option<ParsedValues> {
+    parse_bounded_line(raw_line, &mut false)
+}
+
+fn parse_bounded_line(raw_line: &str, limited: &mut bool) -> Option<ParsedValues> {
     let line = raw_line.trim();
     if line.is_empty() {
         return None;
@@ -460,8 +502,15 @@ pub fn parse_text_line(raw_line: &str) -> Option<ParsedValues> {
             .collect();
         if parts.len() >= 2 {
             let parsed: Option<Vec<f64>> = parts.iter().map(|p| parse_finite_number(p)).collect();
-            if let Some(values) = parsed {
+            if let Some(mut values) = parsed {
                 let prefix = line[..ci].trim();
+                *limited |= values.len() > MAX_PLOT_CHANNELS;
+                values.truncate(MAX_PLOT_CHANNELS);
+                // Check before duplicating a long FireWater prefix per value.
+                if prefix.len() + values.len().to_string().len() > MAX_CHANNEL_NAME_BYTES {
+                    *limited = true;
+                    return None;
+                }
                 let channels = (1..=values.len())
                     .map(|idx| {
                         if prefix.is_empty() {
@@ -477,7 +526,7 @@ pub fn parse_text_line(raw_line: &str) -> Option<ParsedValues> {
     }
 
     // 2) Key-Value pairs (`temp:25.4, vol=3.3`)
-    if let Some(kv) = parse_kv_pairs(line) {
+    if let Some(kv) = parse_kv_pairs(line, limited) {
         return Some(kv);
     }
 
@@ -488,7 +537,9 @@ pub fn parse_text_line(raw_line: &str) -> Option<ParsedValues> {
         .collect();
     if !tokens.is_empty() {
         let parsed: Option<Vec<f64>> = tokens.iter().map(|t| parse_finite_number(t)).collect();
-        if let Some(values) = parsed {
+        if let Some(mut values) = parsed {
+            *limited |= values.len() > MAX_PLOT_CHANNELS;
+            values.truncate(MAX_PLOT_CHANNELS);
             let channels = (1..=values.len()).map(|idx| format!("CH{idx}")).collect();
             return Some(ParsedValues { channels, values });
         }
@@ -592,6 +643,7 @@ struct AutoSegment {
 }
 
 pub struct PlotStreamDecoder {
+    limited: bool,
     protocol: PlotProtocol,
     mode: DecoderMode,
     utf8: StreamingUtf8Decoder,
@@ -612,6 +664,7 @@ impl PlotStreamDecoder {
             PlotProtocol::JustFloat => DecoderMode::JustFloat,
         };
         Self {
+            limited: false,
             protocol,
             mode,
             utf8: StreamingUtf8Decoder::default(),
@@ -671,7 +724,7 @@ impl PlotStreamDecoder {
                 {
                     if complete_text
                         .split('\n')
-                        .any(|line| parse_text_line(line).is_some())
+                        .any(|line| parse_bounded_line(line, &mut self.limited).is_some())
                     {
                         self.mode = DecoderMode::Text;
                         let segments = self.take_auto_segments();
@@ -766,7 +819,7 @@ impl PlotStreamDecoder {
         let mut complete_len = 0usize;
         for (index, line) in parts.iter().enumerate() {
             complete_len += line.len() + 1;
-            if let Some(parsed) = parse_text_line(line) {
+            if let Some(parsed) = parse_bounded_line(line, &mut self.limited) {
                 let frame_time = if index == 0 && (had_full_partial || had_pending_decoder) {
                     line_start_time.clone()
                 } else {
@@ -827,6 +880,9 @@ impl PlotStreamDecoder {
         }
 
         let parsed = parse_justfloat_frames_from(&self.binary_buffer, 0);
+        self.limited |= parsed
+            .iter()
+            .any(|frame| frame.wire_channels() > MAX_PLOT_CHANNELS);
         let frames: Vec<PlotFrame> = parsed
             .iter()
             .map(|frame| PlotFrame {
@@ -860,6 +916,10 @@ pub struct PlotterState {
     series: PlotSeries,
     next_seq: u64,
     plot_epoch: u64,
+    last_packet: Option<u64>,
+    cleared_through: Option<u64>,
+    pending_gap: bool,
+    limited: bool,
 }
 
 impl Default for PlotterState {
@@ -877,6 +937,10 @@ impl PlotterState {
             series: PlotSeries::default(),
             next_seq: 0,
             plot_epoch: 0,
+            last_packet: None,
+            cleared_through: None,
+            pending_gap: false,
+            limited: false,
         }
     }
 
@@ -892,6 +956,10 @@ impl PlotterState {
         self.plot_epoch
     }
 
+    pub fn limited(&self) -> bool {
+        self.limited
+    }
+
     pub fn series(&self) -> &PlotSeries {
         &self.series
     }
@@ -900,6 +968,7 @@ impl PlotterState {
         PlotterSnapshot {
             plot_epoch: self.plot_epoch,
             series: self.series.clone(),
+            limited: self.limited,
         }
     }
 
@@ -910,13 +979,50 @@ impl PlotterState {
     pub fn reset(&mut self, protocol: PlotProtocol) {
         self.protocol = protocol;
         self.decoder = PlotStreamDecoder::new(protocol);
+        self.last_packet = self.cleared_through;
+        self.pending_gap = false;
+        self.limited = false;
         self.series = PlotSeries::default();
         self.next_seq = 0;
         self.plot_epoch = self.plot_epoch.wrapping_add(1);
     }
 
     pub fn clear(&mut self) {
+        self.cleared_through = self.last_packet;
         self.reset(self.protocol);
+    }
+
+    pub(crate) fn clear_through(&mut self, packet_id: u64) {
+        self.last_packet = Some(packet_id);
+        self.clear();
+    }
+
+    /// Keep complete samples, channel alignment and cursors. An incomplete
+    /// text line, binary value or auto-detection buffer cannot span a gap.
+    pub(crate) fn restart_stream(&mut self) {
+        self.decoder = PlotStreamDecoder::new(self.protocol);
+        self.pending_gap = !self.series.samples.is_empty();
+    }
+
+    pub(crate) fn push_packet(
+        &mut self,
+        packet: &crate::codec::Packet,
+        discontinuity: bool,
+    ) -> Vec<PlotSample> {
+        // A panel opening between log insertion and live delivery may have
+        // already replayed this packet. Packet ids survive log clears.
+        if !self.enabled || self.last_packet.is_some_and(|id| packet.id <= id) {
+            return Vec::new();
+        }
+        self.last_packet = Some(packet.id);
+        if discontinuity {
+            self.restart_stream();
+        }
+        if packet.tx {
+            Vec::new()
+        } else {
+            self.push_rx(&packet.time, &packet.bytes)
+        }
     }
 
     /// Feed a received RX packet into the plotter when enabled, returning newly
@@ -926,6 +1032,7 @@ impl PlotterState {
             return Vec::new();
         }
         let frames = self.decoder.append(time, bytes);
+        self.limited |= self.decoder.limited;
         self.append_frames(frames)
     }
 
@@ -933,37 +1040,60 @@ impl PlotterState {
         if frames.is_empty() {
             return Vec::new();
         }
-        let mut added = Vec::with_capacity(frames.len());
+        let mut added =
+            std::collections::VecDeque::with_capacity(frames.len().min(MAX_PLOT_SAMPLES));
         for frame in frames {
-            let mut row = vec![None; self.series.channels.len()];
+            // Sparse frames should not allocate a dense row until one
+            // accepted value actually needs its column.
+            let mut row = Vec::new();
             for (idx, val) in frame.values.into_iter().enumerate() {
-                let name = frame
-                    .channels
-                    .get(idx)
-                    .filter(|s| !s.is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| format!("CH{}", idx + 1));
-                if let Some(ch_idx) = self.series.channels.iter().position(|c| c == &name) {
-                    row[ch_idx] = Some(val);
-                } else {
-                    self.series.channels.push(name);
-                    row.push(Some(val));
+                if idx >= MAX_PLOT_CHANNELS {
+                    self.limited = true;
+                    break;
                 }
+                let fallback;
+                let name = if let Some(name) = frame.channels.get(idx).filter(|s| !s.is_empty()) {
+                    name
+                } else {
+                    fallback = format!("CH{}", idx + 1);
+                    &fallback
+                };
+                let column = if let Some(ch) = self.series.channels.iter().position(|c| c == name) {
+                    ch
+                } else if self.series.channels.len() < MAX_PLOT_CHANNELS
+                    && name.len() <= MAX_CHANNEL_NAME_BYTES
+                {
+                    self.series.channels.push(name.clone());
+                    self.series.channels.len() - 1
+                } else {
+                    self.limited = true;
+                    continue;
+                };
+                if row.len() <= column {
+                    row.resize(column + 1, None);
+                }
+                row[column] = Some(val);
             }
-            self.next_seq += 1;
+            if row.is_empty() {
+                continue;
+            }
+            // Reserve a sequence number at a real discontinuity. This breaks
+            // connected lines without inventing a zero-valued measurement.
+            self.next_seq += 1 + u64::from(std::mem::take(&mut self.pending_gap));
             let sample = PlotSample {
                 seq: self.next_seq,
                 time: frame.time,
                 values: row,
             };
-            self.series.samples.push(sample.clone());
-            added.push(sample);
+            if added.len() == MAX_PLOT_SAMPLES {
+                added.pop_front();
+            }
+            added.push_back(sample);
         }
-        if self.series.samples.len() > MAX_PLOT_SAMPLES {
-            let excess = self.series.samples.len() - MAX_PLOT_SAMPLES;
-            self.series.samples.drain(..excess);
-        }
-        added
+        let excess = (self.series.samples.len() + added.len()).saturating_sub(MAX_PLOT_SAMPLES);
+        self.series.samples.drain(..excess);
+        self.series.samples.extend(added.iter().cloned());
+        added.into()
     }
 }
 
@@ -978,6 +1108,112 @@ mod tests {
         }
         out.extend_from_slice(&JUSTFLOAT_TAIL);
         out
+    }
+
+    #[test]
+    fn replay_live_overlap_and_tx_boundaries_never_duplicate_or_join_samples() {
+        use crate::codec::Packet;
+        let f = |id, tx, bytes: &[u8]| Packet {
+            id,
+            tx,
+            time: format!("T{id}"),
+            bytes: bytes.to_vec(),
+        };
+        for protocol in [PlotProtocol::Auto, PlotProtocol::Text] {
+            let mut plot = PlotterState::new(true, protocol);
+            let first = f(10, false, b"a=1\na=9");
+            plot.push_packet(&first, false);
+            assert!(plot.push_packet(&first, false).is_empty());
+            assert!(plot.push_packet(&f(11, true, b"QUERY"), true).is_empty());
+            plot.push_packet(&f(12, false, b"8\na=2\n"), false);
+            let ix = plot
+                .series()
+                .channels
+                .iter()
+                .position(|k| k == "a")
+                .unwrap();
+            let values: Vec<_> = plot
+                .series()
+                .samples
+                .iter()
+                .filter_map(|p| p.values.get(ix).copied().flatten())
+                .collect();
+            assert_eq!(values, [1., 2.]);
+            assert_eq!(plot.epoch(), 0);
+        }
+        let mut plot = PlotterState::new(true, PlotProtocol::JustFloat);
+        let bytes = justfloat_bytes(&[42.]);
+        plot.push_packet(&f(1, false, &bytes), false);
+        plot.push_packet(&f(2, false, &bytes[..4]), false);
+        plot.push_packet(&f(3, false, &bytes[4..]), true);
+        plot.push_packet(&f(4, false, &justfloat_bytes(&[64.])), false);
+        assert_eq!(plot.series().samples.len(), 2);
+        assert_eq!(plot.series().samples[0].values, [Some(42.)]);
+        assert_eq!(plot.series().samples[1].values, [Some(64.)]);
+        // Sequence 2 is deliberately absent at the link break.
+        assert_eq!(plot.series().samples[1].seq, 3);
+    }
+
+    #[test]
+    fn rotating_channel_names_are_bounded_and_existing_values_stay_aligned() {
+        let mut state = PlotterState::new(true, PlotProtocol::Text);
+        let mut telemetry = String::new();
+        for i in 0..10_000 {
+            writeln!(telemetry, "sensor{i}=9,temp={i}").unwrap();
+        }
+        let added = state.push_rx("start", telemetry.as_bytes());
+        assert!(state.limited());
+        assert_eq!(state.series().channels.len(), MAX_PLOT_CHANNELS);
+        assert_eq!(state.series().channels[1], "temp");
+        assert_eq!(state.series().samples.len(), MAX_PLOT_SAMPLES);
+        assert_eq!(added.len(), MAX_PLOT_SAMPLES);
+        assert_eq!(added.last().unwrap().seq, 10_000);
+        assert_eq!(added.last().unwrap().values[1], Some(9999.));
+        assert!(state.push_rx("new", b"other=1\n").is_empty());
+        assert!(state.snapshot().limited);
+        state.clear();
+        assert!(!state.limited());
+        state.push_rx("new", b"other=1\n");
+        assert_eq!(state.series().channels, ["other"]);
+    }
+
+    #[test]
+    fn wide_firewater_csv_and_justfloat_keep_first_columns_and_next_frame() {
+        let wide = (0..90).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        for prefix in ["", "温度:"] {
+            let data = format!("{prefix}{wide}\n{prefix}5,6\n");
+            for protocol in [PlotProtocol::Text, PlotProtocol::Auto] {
+                let mut state = PlotterState::new(true, protocol);
+                let added = state.push_rx("T", data.as_bytes());
+                assert!(state.limited());
+                assert_eq!(state.series().channels.len(), MAX_PLOT_CHANNELS);
+                assert_eq!(added[0].values.last(), Some(&Some(63.)));
+                assert_eq!(added[1].values[1], Some(6.));
+            }
+        }
+        for protocol in [PlotProtocol::JustFloat, PlotProtocol::Auto] {
+            let mut state = PlotterState::new(true, protocol);
+            let wire = justfloat_bytes(&[9.0; 90]);
+            let first = state.push_rx("F", &wire);
+            assert!(state.limited());
+            assert_eq!(first[0].values.len(), MAX_PLOT_CHANNELS);
+            let next = state.push_rx("F2", &justfloat_bytes(&[7.0]));
+            assert_eq!(next[0].values[0], Some(7.));
+        }
+    }
+
+    #[test]
+    fn long_names_are_rejected_before_firewater_expansion_and_never_alias() {
+        let huge = "A".repeat(30_000);
+        let wire = format!("{huge}:{}\n{huge}=42,good=1\n", "7,".repeat(12_000));
+        for protocol in [PlotProtocol::Text, PlotProtocol::Auto] {
+            let mut state = PlotterState::new(true, protocol);
+            let frames = state.push_rx("T", wire.as_bytes());
+            assert_eq!(frames.len(), 1);
+            assert!(state.limited());
+            assert_eq!(state.series().channels, ["good"]);
+            assert_eq!(frames[0].values, [Some(1.)]);
+        }
     }
 
     #[test]
@@ -1222,6 +1458,23 @@ mod tests {
                     values: vec![3.0, 4.5],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn firewater_csv_keeps_embedded_delimiters_inside_their_column() {
+        let frame = parse_text_line("电机,\"左\": 1, 2").unwrap();
+        let series = PlotSeries {
+            channels: frame.channels,
+            samples: vec![PlotSample {
+                seq: 3,
+                time: "t1\r\nt2".to_string(),
+                values: vec![Some(1.0), Some(2.0)],
+            }],
+        };
+        assert_eq!(
+            series.to_csv(),
+            "seq,time,\"电机,\"\"左\"\"1\",\"电机,\"\"左\"\"2\"\n3,\"t1\r\nt2\",1,2\n"
         );
     }
 

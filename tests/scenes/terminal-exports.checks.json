@@ -1,0 +1,36 @@
+[
+  {
+    "scene":"dashboard","script":"terminal-exports","at":"0.4",
+    "keys":["terminal-capture","terminal-export","terminal-exports","terminal-export-text","terminal-export-rx-text","terminal-export-binary","terminal-export-view","time","copy-log","clear","packet-247"],
+    "texts":["完整 TX/RX 记录 · TXT","仅 RX 文本 · TXT","仅 RX 原始字节 · BIN","当前视图 · TXT"],
+    "separate":[["terminal-capture","terminal-export"],["terminal-export","time"],["terminal-export","terminal-exports"],["terminal-export-text","terminal-export-rx-text"],["terminal-export-rx-text","terminal-export-binary"],["terminal-export-binary","terminal-export-view"]]
+  },
+  {
+    "scene":"recording","name":"terminal-exports-recording","script":"terminal-exports","at":"0.4","scale":"1.5",
+    "keys":["stop-capture","terminal-stop-capture","terminal-export","export-view","terminal-export-view","terminal-export-binary"],
+    "absent":["capture","terminal-capture"],"separate":[["terminal-stop-capture","terminal-export"],["terminal-exports","left-panel"]]
+  },
+  {
+    "scene":"fast","name":"terminal-exports-bookmarks","script":"bookmarks","at":"0.6","size":"1086x760",
+    "keys":["mode-S","encoding","direction","terminal-capture","terminal-export","time","highlight","prev-bookmark","next-bookmark","search","follow","freeze","copy-log","clear","frozen-bar","packet-4096"],
+    "separate":[["direction","terminal-capture"],["terminal-export","time"],["next-bookmark","search"],["clear","frozen-bar"]]
+  },
+  {
+    "scene":"light","name":"terminal-exports-compact","size":"960x620","scale":"1.25",
+    "keys":["mode-T","mode-H","mode-S","mode-D","encoding","direction","time","highlight","search","follow","freeze","copy-log","clear","packet-247","graph"],
+    "absent":["terminal-capture","terminal-stop-capture","terminal-export","terminal-exports"],
+    "separate":[["direction","time"],["copy-log","clear"],["terminal","plotter"]]
+  },
+  {
+    "scene":"recording","name":"terminal-exports-compact-recording","size":"960x620",
+    "keys":["stop-capture","encoding","direction","time","follow","copy-log","clear","packet-247"],
+    "absent":["terminal-stop-capture","terminal-capture","terminal-export","terminal-exports"],
+    "texts":["记录中","● 抓包中"]
+  },
+  {
+    "scene":"inspector","name":"terminal-exports-narrow","size":"960x620",
+    "keys":["mode-S","encoding","direction","time","highlight","search","follow","freeze","copy-log","clear","inspector-pane","packet-247","graph"],
+    "absent":["terminal-capture","terminal-export","terminal-exports"],
+    "separate":[["direction","time"],["clear","inspector-pane"],["terminal","inspector-pane"]]
+  }
+]

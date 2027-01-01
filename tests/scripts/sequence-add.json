@@ -1,0 +1,4 @@
+[
+  {"t":0.1,"hold":0.03,"key":"new-step"},
+  {"t":0.25,"hold":0.03,"key":"step-from-input"}
+]

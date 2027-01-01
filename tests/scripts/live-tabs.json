@@ -1,0 +1,12 @@
+[
+  {"t":0.10,"hold":0.02,"key":"new"},
+  {"t":0.20,"hold":0.02,"key":"connect"},
+  {"t":0.34,"hold":0.02,"key":"new"},
+  {"t":0.44,"hold":0.02,"key":"autoreply"},
+  {"t":0.54,"hold":0.02,"key":"auto-reply"},
+  {"t":0.64,"hold":0.02,"key":"quick-connect"},
+  {"t":1.12,"hold":0.02,"key":"tab-0"},
+  {"t":1.30,"hold":0.02,"key":"tab-1"},
+  {"t":1.72,"hold":0.02,"key":"tab-2"},
+  {"t":1.90,"hold":0.02,"key":"hide-plot"}
+]

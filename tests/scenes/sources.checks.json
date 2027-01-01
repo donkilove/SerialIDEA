@@ -1,0 +1,10 @@
+[
+  {"scene":"source-modbus","name":"source-modbus","script":"modbus-read","at":"1.0","live":true,"keys":["packet-1","packet-2","send-H"],"texts":["SIM:MODBUS","已连接"],"patterns":["^01 03 00 00 00 0A C5 CD","^01 03 14 00 64","^TX 8 B","^RX 25 B"]},
+  {"scene":"source-gbk","at":"0.8","live":true,"keys":["mode-T","encoding"],"texts":["SIM:GBK","GB18030","已连接"],"patterns":["温度=25.6℃ 湿度=60%"],"excludes":["�"]},
+  {"scene":"source-noise","at":"0.7","live":true,"keys":["mode-H","packet-1"],"texts":["SIM:NOISE","已连接"],"patterns":["^00 FF FE 80","^01 03 02"]},
+  {"scene":"source-burst","at":"0.6","live":true,"keys":["log-s1"],"texts":["SIM:BURST","已连接"],"patterns":["^BURST #[0-9]+","^RX [1-9]"],"excludes":["^丢失 "]},
+  {"scene":"source-long","at":"0.7","live":true,"keys":["log-s1"],"texts":["SIM:LONG","已连接"],"patterns":["SHORT OK","^RX [1-9]","4096 B"]},
+  {"scene":"source-flaky","at":"3.45","live":true,"keys":["plug","log-s1"],"texts":["SIM:FLAKY","已连接","重连 1"],"patterns":["FLAKY READY","FLAKY DELAYED","FLAKY RECOVERED"]},
+  {"scene":"source-replay","at":"0.65","live":true,"keys":["mode-H","packet-1"],"texts":["SIM:REPLAY","已连接","内置抓包"],"patterns":["^RX 298 B"],"absent":["replay-open"]},
+  {"scene":"replay-idle","keys":["mode-H","replay-open","connect"],"texts":["SIM:REPLAY","内置抓包","载入回放","未连接"]}
+]

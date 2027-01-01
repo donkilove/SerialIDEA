@@ -1,0 +1,6 @@
+[
+  {"t":0.1,"hold":0.02,"key":"channel-color-0"},
+  {"t":0.2,"hold":0.02,"key":"plot-color-4"},
+  {"t":0.3,"hold":0.02,"key":"plot-thick"},
+  {"t":0.4,"hold":0.02,"key":"plot-solo"}
+]

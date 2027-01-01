@@ -2,6 +2,25 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格记录主要变更。
 
+## [V0.0.5](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.5) - 2027-01-01
+
+### Windows 原生工作台
+
+- 默认桌面端从 Tauri + React 切换到 Rust + Rune。Windows x64 用户下载单个 EXE 即可运行，无需 WebView2。旧前端保留用于对照。
+- 支持深浅主题、多标签、虚拟滚动终端、发送器、字节检查器和实时波形。终端可直接开始或停止 RX 抓包，导出四种日志。窄窗口可用 `Alt+3`。
+- 提供 12 种模拟串口及原始 RX 抓包回放。`--simulate=all` 同时打开五个模拟设备，可在没有硬件时验证高速刷屏、重连、波形和自动应答。
+- 新增 Rune 交互脚本、控件树、截图和 Windows 窗口回归。原生界面诊断与 Windows 文件版本统一使用发布版本号。
+
+### 升级与回退
+
+新旧版共用 `%APPDATA%\SerialIDEA\`。升级前先关闭旧程序并备份该目录。模拟模式不写入这些配置。回退时可使用 [V0.0.4](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.4) 和对应的配置备份。
+
+[使用说明](docs/RUNE_MIGRATION.md) · [功能对照](docs/FEATURE_MATRIX.md) · [完整改动](https://github.com/donkilove/SerialIDEA/compare/V0.0.4...V0.0.5)
+
+---
+
+以下历史条目沿用当时的内部包版本号。对外发布记录以 [GitHub Releases](https://github.com/donkilove/SerialIDEA/releases) 的标签为准。
+
 ## [0.2.0] - 2026-12-25
 
 ### Changed

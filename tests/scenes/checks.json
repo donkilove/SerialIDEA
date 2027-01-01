@@ -1,0 +1,108 @@
+[
+  {
+    "scene":"empty", "size":"960x620",
+    "keys":["open-empty","connect","plug","payload","baud","plot-empty"],
+    "texts":["准备连接串口","未连接"]
+  },
+  {
+    "scene":"unassigned", "size":"960x620",
+    "keys":["choose-wave","port-picker","open-empty","baud","timeout-options","line-CTS","line-DSR","line-RI","line-CD"],
+    "separate":[["line-CTS","status-bar"],["line-DSR","status-bar"],["line-RI","status-bar"],["line-CD","status-bar"]],
+    "texts":["选择串口","试用模拟口","未连接","在左侧选择串口，按 F5 连接"],
+    "absent":["plug","graph"]
+  },
+  {
+    "scene":"unassigned", "script":"try-wave","size":"960x620","at":"1.1","live":true,
+    "keys":["graph","channel-0","channel-1","channel-2","plug","connect"],
+    "texts":["SIM:WAVE","已连接","模拟拔出"],
+    "absent":["choose-wave","open-empty","timeout-options"]
+  },
+  {
+    "scene":"dashboard",
+    "keys":["graph","channel-0","channel-1","channel-2","mode-S"],
+    "texts":["CH1","CH2","CH3","已连接","200 / 240"]
+  },
+  {
+    "scene":"inspector", "size":"960x620",
+    "keys":["inspector-pane","graph","packet-247","copy-HEX","plug"],
+    "texts":["帧检查器","30 字节"]
+  },
+  {
+    "scene":"fast", "size":"1366x768",
+    "keys":["packet-4096","log-s1"],
+    "texts":["4096 / 4096","SIM:FAST"],
+    "absent":["packet-1","plotter"]
+  },
+  {
+    "scene":"fast", "script":"filter", "at":"0.55",
+    "keys":["filter","frozen-bar","packet-4089","inspector-pane"],
+    "texts":["315 / 4096","ERROR","41 字节"],
+    "absent":["packet-4096"]
+  },
+  {
+    "scene":"sessions", "size":"1280x800",
+    "keys":["tab-0","tab-1","tab-2","new","graph"],
+    "texts":["SIM:WAVE","SIM:FAST","SIM:AT"]
+  },
+  {
+    "scene":"sessions", "name":"hidpi", "size":"1440x900", "scale":"1.5",
+    "keys":["tab-2","send","graph","channel-2","port-picker"]
+  },
+  {
+    "scene":"reply",
+    "keys":["auto-reply","rule-0","packet-20"],
+    "texts":["应答 10","SIM:AT"]
+  },
+  {
+    "scene":"offline", "size":"960x620",
+    "keys":["plug","connect"],
+    "texts":["等待重连","模拟插入","模拟设备已拔出"]
+  },
+  {
+    "scene":"empty", "script":"tabs", "at":"0.6",
+    "keys":["tab-0","tab-1","port-options","port-SIM:FLOAT","port-SIM:LOOP"],
+    "absent":["tab-2"]
+  },
+  {
+    "scene":"dashboard", "script":"plot", "at":"0.6",
+    "keys":["graph","frozen-bar","resume","frame-options","header","footer","escape"],
+    "texts":["100 点","已冻结显示，后台继续接收"]
+  },
+  {
+    "scene":"dashboard", "script":"palette", "at":"0.5",
+    "keys":["palette-input","result-10","result-11"],
+    "texts":["AT 握手测试","查询固件版本"],
+    "absent":["result-0"]
+  },
+  {
+    "scene":"empty", "script":"loopback", "at":"1.1", "live":true,
+    "keys":["packet-1","packet-2","inspector-pane"],
+    "texts":["温度","SIM:LOOP","2 / 4096"],
+    "patterns":["^RX 8 B ","^TX 8 B "]
+  },
+  {
+    "scene":"live", "script":"reconnect", "at":"1.5", "live":true,
+    "keys":["graph","channel-0","channel-2","reconnected"],
+    "texts":["重连 1","已连接","模拟拔出","SIM:WAVE 已自动重连"]
+  },
+  {
+    "scene":"live-fast", "size":"1366x768", "at":"2.35", "live":true,
+    "keys":["log-s1","follow","freeze","clear"],
+    "texts":["SIM:FAST","已连接","4096 / 4096"],
+    "patterns":["^RX [1-9].* [1-9][0-9.]* KiB/s$","^#[0-9]{8}"],
+    "checkSequence":{"expired":"^累计淘汰 [1-9][0-9]* 帧$","loss":"^丢失 "},
+    "absent":["packet-1","plotter"]
+  },
+  {
+    "scene":"live-all", "size":"1366x768", "at":"1.2", "live":true,
+    "keys":["tab-0","tab-1","tab-2","tab-3","tab-4","graph","channel-2","log-s1"],
+    "texts":["SIM:WAVE","SIM:FAST","SIM:AT","SIM:LOOP","SIM:FLOAT","已连接","模拟环境"],
+    "patterns":["^RX [1-9]","^CH1="]
+  },
+  {
+    "scene":"live", "script":"live-tabs", "at":"2.2", "live":true,
+    "keys":["tab-0","tab-1","tab-2","auto-reply","log-s3"],
+    "texts":["SIM:AT","SIM:FAST","SIM:WAVE","已连接"],
+    "patterns":["^应答 [1-9]","^TX [1-9]","^RX [1-9]"]
+  }
+]
