@@ -1,6 +1,8 @@
 # Native regression suite. Uses only Cargo and Rune's own input/snapshot tools.
 param(
     [switch]$ScenesOnly,
+    [string[]]$Filter = @("*"),
+    [switch]$KeepGoing,
     [ValidateRange(3,86400)][int]$SoakSeconds = 3
 )
 $ErrorActionPreference = "Stop"
@@ -13,10 +15,14 @@ function Assert-NativeResult([string]$Step) {
     if ($LASTEXITCODE -ne 0) { throw "$Step failed ($LASTEXITCODE)" }
 }
 
+function Get-SceneName($Case) {
+    if ($Case.name) { return $Case.name }
+    if ($Case.script) { return $Case.script }
+    return $Case.scene
+}
+
 function Test-RuneScene($Case) {
-    $name = $Case.name
-    if (!$name) { $name = $Case.script }
-    if (!$name) { $name = $Case.scene }
+    $name = Get-SceneName $Case
     $size = if ($Case.size) { $Case.size } else { "1280x800" }
     $scale = if ($Case.scale) { $Case.scale } else { "1" }
     $output = Join-Path $artifactDir $name
@@ -59,7 +65,10 @@ function Test-RuneScene($Case) {
         if ($element.key -match "^packet-[0-9]+$") { $visibleRows++ }
     }
     if ($visibleRows -gt 96) { throw "$name mounted $visibleRows terminal rows" }
-    foreach ($key in (@("terminal","tabs","composer","send","payload","palette") + $Case.keys)) {
+    $base = @("terminal","tabs","composer","send","payload","palette")
+    if ($null -ne $Case.require) { $base = @($Case.require) }
+    foreach ($key in ($base + @($Case.keys))) {
+        if (!$key) { continue }
         $node = $controls[$key]
         if (!$node) { throw "$name missing control $key" }
         $x,$y,$width,$height = $node.rect
@@ -75,6 +84,18 @@ function Test-RuneScene($Case) {
     }
     foreach ($pattern in $Case.patterns) {
         if (!($texts -cmatch $pattern)) { throw "$name missing pattern $pattern" }
+    }
+    foreach ($pattern in $Case.excludes) {
+        if ($texts -cmatch $pattern) { throw "$name found forbidden text matching $pattern" }
+    }
+    foreach ($pair in $Case.separate) {
+        $a,$b = $pair
+        if (!$controls[$a] -or !$controls[$b]) { throw "$name missing node $a or $b" }
+        $ax,$ay,$aw,$ah = $controls[$a].rect
+        $bx,$by,$bw,$bh = $controls[$b].rect
+        if (($ax+$aw) -gt ($bx+1) -and ($ay+$ah) -gt ($by+1) -and ($bx+$bw) -gt ($ax+1) -and ($by+$bh) -gt ($ay+1)) {
+            throw "$name hit areas of $a and $b overlap"
+        }
     }
     if ($Case.checkSequence) {
         # The driver starts at #00000000 and never clears this scene. The
@@ -128,9 +149,47 @@ try {
     }
     cargo build --locked -p serialidea-app --features devtools --target-dir $targetDir
     Assert-NativeResult "native tooling build"
-    $cases = Get-Content -LiteralPath "tests/scenes/checks.json" -Encoding UTF8 -Raw | ConvertFrom-Json
-    foreach ($case in $cases) { Test-RuneScene $case }
-    Write-Host "Passed $($cases.Count) Rune scenes. Artifacts in $artifactDir" -ForegroundColor Green
+    $manifest = @(Get-ChildItem -LiteralPath "tests/scenes" -Filter "*checks.json" -File | Sort-Object Name)
+    $names = @{}
+    $cases = @(
+        foreach ($file in $manifest) {
+            $list = Get-Content -LiteralPath $file.FullName -Encoding UTF8 -Raw | ConvertFrom-Json
+            foreach ($case in $list) {
+                $name = Get-SceneName $case
+                if ($name -notmatch '^[a-z0-9_-]+$' -or $names.ContainsKey($name)) { throw "Invalid or duplicate scene output $name in $file" }
+                $names[$name] = $true
+                if ($Filter | Where-Object { $name -like $_ }) { $case }
+            }
+        }
+    )
+    if (!$cases.Count) { throw "No Rune scene matches $Filter" }
+    $report = Join-Path $artifactDir "scene-report.csv"
+    $failed = @()
+    $passed = 0
+    $first = $true
+    $csvOptions = @{}
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csvOptions.NoTypeInformation = $true }
+    foreach ($case in $cases) {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $name = Get-SceneName $case
+        $problem = ""
+        try {
+            Test-RuneScene $case
+            $passed++
+        } catch {
+            $problem = $_.Exception.Message
+            $failed += $name
+            Write-Host "    FAIL $problem" -ForegroundColor Red
+        }
+        [pscustomobject]@{
+            Name=$name; Scene=$case.scene; Script=$case.script
+            Passed=(!$problem); DurationMs=$timer.ElapsedMilliseconds; Error=$problem
+        } | Export-Csv -LiteralPath $report -Encoding UTF8 -Append:(!$first) @csvOptions
+        $first = $false
+        if ($problem -and !$KeepGoing) { break }
+    }
+    if ($failed.Count) { throw "Failed $($failed -join ', '). See $report" }
+    Write-Host "Passed $passed Rune scenes. Artifacts in $artifactDir" -ForegroundColor Green
 } finally {
     Pop-Location
 }

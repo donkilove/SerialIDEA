@@ -19,7 +19,52 @@ pub const SCENES: &[Scene] = &[
     ("live", |s| s.dispatch(Action::Connect)),
     ("live-all", |s| super::start_demo(s, "all")),
     ("live-fast", |s| super::start_demo(s, "fast")),
+    ("source-modbus", |s| super::start_demo(s, "modbus")),
+    ("source-gbk", |s| super::start_demo(s, "gbk")),
+    ("source-noise", |s| super::start_demo(s, "noise")),
+    ("source-burst", |s| super::start_demo(s, "burst")),
+    ("source-long", |s| super::start_demo(s, "long")),
+    ("source-flaky", |s| super::start_demo(s, "flaky")),
+    ("source-replay", |s| super::start_demo(s, "replay")),
+    ("replay-idle", |s| {
+        s.dispatch(Action::Choose("SIM:REPLAY".into()));
+        s.dispatch(Action::SetPlot(false));
+    }),
     ("offline", offline),
+    ("long-frame", long_frame),
+    ("checksums", checksums),
+    ("gbk", gbk),
+    ("alert", alert),
+    ("monitor", monitor),
+    ("commands", |s| panel(s, "commands")),
+    ("highlights", |s| panel(s, "highlights")),
+    ("sequence", |s| panel(s, "sequence")),
+    ("transfer", |s| panel(s, "transfer")),
+    ("send-hex", |s| compose(s, 'H', "01 03 00 00 00 0A")),
+    ("send-invalid", |s| compose(s, 'H', "01 0")),
+    ("send-dec", |s| compose(s, 'D', "65, 66 67")),
+    ("send-text", |s| compose(s, 'T', "温度")),
+    ("recording", recording),
+    ("light", |s| {
+        dashboard(s);
+        s.model.shell.light = true;
+    }),
+    ("light-sessions", |s| {
+        sessions(s);
+        s.model.shell.light = true;
+    }),
+    ("light-inspector", |s| {
+        inspector(s);
+        s.model.shell.light = true;
+    }),
+    ("light-alert", |s| {
+        alert(s);
+        s.model.shell.light = true;
+    }),
+    ("light-reply", |s| {
+        reply(s);
+        s.model.shell.light = true;
+    }),
 ];
 #[derive(Deserialize)]
 struct Record {
@@ -135,4 +180,69 @@ fn offline(s: &mut Workbench) {
     let t = s.model.tab_mut();
     t.status = Status::Waiting;
     t.error = "模拟设备已拔出".into();
+}
+
+fn select_bytes(s: &mut Workbench, bytes: Vec<u8>) {
+    s.dispatch(Action::Choose("SIM:LOOP".into()));
+    s.model.layout.plotter_open = false;
+    s.model.layout.right_panel = Some("inspector".into());
+    insert(s, 0, false, bytes);
+    let tab = s.model.tab_mut();
+    tab.status = Status::Open;
+    tab.selected = tab.packets.back().cloned();
+}
+
+fn long_frame(s: &mut Workbench) {
+    select_bytes(s, (0..=255).cycle().take(4096).collect());
+    s.model.layout.right_width = 220;
+    s.model.tab_mut().cfg.view_mode = 'H';
+}
+
+fn checksums(s: &mut Workbench) {
+    select_bytes(s, b"123456789".to_vec());
+}
+
+fn gbk(s: &mut Workbench) {
+    select_bytes(s, vec![0xce, 0xc2, 0xb6, 0xc8]);
+    s.dispatch(Action::Encoding);
+}
+
+fn alert(s: &mut Workbench) {
+    s.model.layout.plotter_open = false;
+    s.model.tab_mut().error = "无法打开端口，设备正在使用中".into();
+}
+
+fn monitor(s: &mut Workbench) {
+    fast(s);
+    s.model.layout.composer_open = false;
+    s.model.layout.left_panel = None;
+    s.model.tab_mut().cfg.show_time = false;
+}
+
+fn panel(s: &mut Workbench, name: &str) {
+    dashboard(s);
+    s.model.layout.left_panel = Some(name.into());
+    s.model.layout.left_width = 320;
+    s.model.layout.plotter_open = false;
+}
+
+fn compose(s: &mut Workbench, mode: char, payload: &str) {
+    s.dispatch(Action::Choose("SIM:LOOP".into()));
+    s.model.layout.plotter_open = false;
+    s.model.layout.composer_height = 200;
+    let tab = s.model.tab_mut();
+    tab.status = Status::Open;
+    tab.input = rune::TextEdit::new(payload);
+    tab.cfg.send_mode = mode;
+    tab.cfg.ending = usize::from(mode == 'T');
+    if mode == 'H' {
+        tab.cfg.checksum = 'C';
+    }
+}
+
+fn recording(s: &mut Workbench) {
+    panel(s, "transfer");
+    let t = s.model.tab_mut();
+    t.file = Some((32768, 131072));
+    t.capture = true;
 }
