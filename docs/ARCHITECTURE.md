@@ -1,6 +1,6 @@
 # SerialIDEA 架构设计
 
-本文档描述 SerialIDEA（串口IDEA，Tauri 2 + Rust + React/TS/Tailwind + Zustand）的模块分层、线程与 IPC 数据流，以及面向后续串口 IDE 能力的扩展位。
+`feat/rune-ui` 分支的默认入口为 `crates/serialidea-app`。原生界面、模拟总线和无硬件回归测试见 [Rune 迁移说明](RUNE_MIGRATION.md)。本文以下部分保留 Tauri 对照版的模块分层、线程与 IPC 数据流。
 
 ## 1. 目录结构
 

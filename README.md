@@ -1,15 +1,51 @@
 # SerialIDEA（串口IDEA）
 
-一个 Windows 优先、轻量级的现代串口调试 IDE，采用 **Tauri 2 + Rust + React / TypeScript / Tailwind CSS v4 + Zustand** 构建，工作台风格参考 OpenIDEA（JetBrains New UI / Islands）。
+面向 Windows 的串口调试工作台。`feat/rune-ui` 分支使用 **Rust + Rune + rune-kit** 实现原生界面，复用 `serialidea-core`。默认采用 CPU 渲染，原生程序不依赖 WebView2、Node.js 或前端开发服务器。原 Tauri 版本保留用于对照验证。
+
+## 原生版快速开始
+
+已构建便携版时，直接双击 `target\portable\serialidea-rune.exe` 可使用本机串口和模拟设备。程序不会自动打开硬件。想先体验多个模拟设备，在仓库根目录运行以下命令。
+
+```powershell
+.\target\portable\serialidea-rune.exe --simulate=all
+```
+
+从源码运行需要 Windows x64、Rustup、MSVC 和 Windows SDK。仓库通过 `rust-toolchain.toml` 固定 Rust 版本。第一次构建需要下载 Rust 依赖。
+
+```powershell
+# 无硬件，自动连接三通道波形
+cargo run --locked -p serialidea-app -- --simulate
+
+# 常规启动，手动选择实际串口或模拟口
+cargo run --locked -p serialidea-app
+
+# 生成静态链接 MSVC 运行库的便携版
+.\scripts\build-rune.ps1
+
+# 检查代码、运行测试、回放交互并生成截图和控件树
+.\scripts\check-rune.ps1
+```
+
+| 命令行参数 | 启动时的行为 |
+| --- | --- |
+| `--simulate` 或 `--simulate=wave` | 打开 `SIM:WAVE`，每秒 50 组文本波形 |
+| `--simulate=fast` | 打开 `SIM:FAST`，按 921600 baud、8N1 产生连续编号的日志 |
+| `--simulate=at` | 打开 `SIM:AT`，每秒收到一次 AT，并启用默认自动应答 |
+| `--simulate=loop` | 打开 `SIM:LOOP`，按字节回环，适合测试 HEX、中文、文件和序列 |
+| `--simulate=float` | 打开 `SIM:FLOAT`，使用 JustFloat 二进制波形 |
+| `--simulate=all` | 同时连接以上五个设备，默认显示波形标签 |
+| `--simulate=idle` | 仅展示模拟口，等待手动连接 |
+
+以上模式都使用独立模拟总线和内存配置。测试时可以点击设备名下方的“模拟拔出”和“模拟插入”触发断线与重连。详细说明见 [原生工作台与自动化测试](docs/RUNE_MIGRATION.md)。
 
 ## 特性亮点
 
-- **极简体积**：复用 Windows 系统原生 WebView2，开启 `LTO + opt-level="s" + strip`，集成全套串口 IDE 能力后 Release 单文件 `serialidea.exe` 约 **3.5 MB**。
+- **便携运行**：原生版将界面、CPU 渲染器、图标和串口核心编译进一个 Windows EXE。开发版可单独启用 Rune 截图和交互回放工具。
 - **OpenIDEA 风格工作台**：无边框自定义标题栏、左右极窄工具条、可折叠/拖拽 Islands 面板、`Ctrl+K` 随处搜索命令面板、高对比暗色主题与工作区/窗口布局持久化。
 - **多标签串口会话**：支持同时开启多个硬件串口会话标签页（`Ctrl+T`），各自独立维护串口线程、配置、日志、热插拔自动重连与统计。
-- **高吞吐低卡顿**：串口 I/O 运行在 Rust 独立线程，数据在后端按分帧模式组装并按 20 ms 批量合并通过 `tauri::ipc::Channel` 推送至前端虚拟滚动终端。
+- **高速终端**：独立串口线程负责读写和分帧，原生版在进程内接收 Rust 事件批次，终端只排版可见区域及上下少量预读行。
 
-## 环境与运行
+## 旧版 Tauri 对照运行
 
 前置条件：Rust stable（MSVC）、Node.js 20+、Windows 10/11（内置 WebView2 Runtime）。
 
@@ -21,7 +57,7 @@ npm run tauri dev
 构建轻量 Release 可执行文件或 NSIS 安装包：
 
 ```powershell
-# 仅构建 Release 单文件（输出至 src-tauri/target/release/serialidea.exe）
+# 仅构建 Tauri Release 可执行文件
 npx tauri build --no-bundle
 
 # 构建完整安装包（NSIS）
@@ -38,7 +74,7 @@ npm run tauri build
 
 ### 终端视图、分帧、高亮与帧检查器
 - 支持 **文本（UTF-8 / GBK·GB18030）**、**HEX**、**HEX+ASCII 双栏对照**、**DEC** 四种视图，时间戳开关、自动滚动、冻结显示快照与 `Ctrl+F` 实时过滤。
-- 支持三种接收分帧模式在线切换：**空闲超时合包（10–500 ms）**、**按换行符 `\n` 分帧**、**原始直出**。
+- 支持三种接收分帧模式在线切换：**空闲超时合包（0–5000 ms）**、**按换行符 `\n` 分帧**、**原始直出**。
 - 支持 **终端关键字/正则高亮规则**（内置 `ERROR/WARN/OK` 配色，支持自定义 5 色规则与持久化）。
 - 点击任意数据帧，可在右侧「帧字节检查器」实时查看多进制、UTF-8/GBK、`XOR-8 / SUM-8 / LRC / CRC-8 / CRC-16(MODBUS & CCITT) / CRC-32` 校验及首字节 LE/BE 数值解码。
 - 支持内存日志复制/多格式导出（`.txt` / `.bin`）以及绕过内存上限的后台 RX `.bin` 持续写盘抓包。
@@ -57,6 +93,9 @@ npm run tauri build
 | `F5` | 连接 / 断开当前标签页串口 |
 | `Ctrl+K` | 打开随处搜索命令与指令面板 |
 | `Ctrl+T` | 新建串口会话标签页 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换到下一个 / 上一个会话（原生版） |
+| `Ctrl+W` | 关闭当前会话（原生版） |
+| `Ctrl+S` | 保存参数与布局（原生版） |
 | `Ctrl+F` | 终端内日志过滤 |
 | `Ctrl+1..8` / `Ctrl+Shift+1..8` | 载入 / 直接发送快捷槽位 1–8 |
 | `↑` / `↓` | 发送框翻阅历史发送记录 |
@@ -78,21 +117,30 @@ npm run tauri build
 ## 验证与测试
 
 ```powershell
-# 前端类型检查与生产打包
-npm run build
+# 仅运行原生工作区默认成员的测试
+cargo test --locked
 
-# Rust 格式检查与单元测试
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo test --manifest-path src-tauri/Cargo.toml
+# 更新自动化截图和控件树，输出到 target/rune-qa
+.\scripts\check-rune.ps1 -ScenesOnly
+
+# 五口并发运行 300 秒，反复切换会话和模拟热插拔
+.\scripts\check-rune.ps1 -SoakSeconds 300
+
+# 在 Windows 桌面启动便携版，检查真实窗口、进程模块和正常退出
+.\scripts\smoke-rune.ps1 -Mode all -Seconds 30
+
+# 同时检查旧前端和整个 Rust 工作区，安装 npm 依赖后使用
+.\scripts\check.ps1
 
 # 可选：连接 TX/RX 短接的真实硬件串口执行 10 帧回环测试
 $env:SERIALIDEA_HW_PORT="COM10"
 $env:SERIALIDEA_HW_BAUD="9600"
-cargo test --manifest-path src-tauri/Cargo.toml hardware_loopback_round_trip -- --ignored --nocapture
+cargo test --locked -p serialidea-core hardware_loopback_round_trip -- --ignored --nocapture
 ```
 
 ## 文档与路线图
 
+- 原生版架构与验证：[docs/RUNE_MIGRATION.md](docs/RUNE_MIGRATION.md)
 - 架构设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 演进清单：[TODO.md](TODO.md)
 - 变更日志：[CHANGELOG.md](CHANGELOG.md)
