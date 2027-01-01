@@ -613,12 +613,22 @@ fn footer(m: &Model, width: f32) -> El {
     let cnt = &t.counter;
     let (note, color) = notice(m);
     let info = status_detail(m);
+    let source = if !t.log_port.is_empty() && t.log_port != t.cfg.port {
+        small(format!("记录来自 {}", t.log_port), YELLOW)
+            .key("history-port")
+            .help(format!(
+                "当前保留 {} 的记录，新串口连接成功后清空",
+                t.log_port
+            ))
+    } else {
+        code(&t.cfg.port, SOFT).help(info.clone())
+    };
     let mut bar = line()
         .key("status-bar")
         .h(STATUS_HEIGHT)
         .px(12.)
         .gap(8.)
-        .child(code(&t.cfg.port, SOFT).max_w(120.).help(info.clone()))
+        .child(source.max_w(164.))
         .child(vline())
         .child(code(
             format!("RX {}   {}/s", bytes(cnt.rx), bytes(cnt.rx_rate)),

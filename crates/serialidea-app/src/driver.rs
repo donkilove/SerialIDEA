@@ -498,25 +498,21 @@ impl Controller for Driver {
                 }
                 if m.tab().cfg.port != port {
                     let id = m.tab().id.clone();
-                    self.manager.remove_session(&id)?;
+                    // Retain the core log as well as the UI rows. A failed
+                    // open of the new port must still allow a byte-exact export.
+                    self.manager.disconnect(&id)?;
                     self.cancel_replay(m, &id);
-                    self.connected.retain(|v| v != &id);
-                    let was_virtual = m.tab().virtual_port();
-                    // A new device must never inherit live automation or the old device's log.
-                    if was_virtual && !port.starts_with("SIM:") {
-                        *m.tab_mut() = Tab::new(id, self.remember.clone());
-                    } else {
-                        let t = m.tab_mut();
-                        t.clear(0);
-                        t.trace = serialidea_ui::Trace {
-                            zoom: 2,
-                            ..Default::default()
-                        };
-                        t.auto_reply = false;
-                        t.hits.clear();
-                        t.hit_epoch = 0;
-                        t.sequence = None;
-                        t.reconnect_count = 0;
+                    let t = m.tab_mut();
+                    if t.auto_reply {
+                        self.manager.set_session_auto_reply(&id, false)?;
+                    }
+                    t.auto_reply = false;
+                    t.hit_epoch = self.manager.reset_auto_reply_hits_epoch(&id)?;
+                    t.hits.clear();
+                    t.sequence = None;
+                    t.reconnect_count = 0;
+                    if t.virtual_port() && !port.starts_with("SIM:") {
+                        t.restore_hardware_form(self.remember.clone());
                     }
                 }
                 Self::choose(m.tab_mut(), port);

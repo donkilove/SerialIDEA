@@ -94,6 +94,9 @@ pub struct Tab {
     pub status: Status,
     pub generation: u64,
     pub epoch: u64,
+    /// Port that actually produced the retained data. The picker may point
+    /// at another device before its first successful open.
+    pub log_port: String,
     pub reconnect_count: u32,
     pub counter: Counters,
     pub lines: LineStates,
@@ -158,6 +161,7 @@ impl Tab {
             status: Status::Closed,
             generation: 0,
             epoch: 0,
+            log_port: String::new(),
             reconnect_count: 0,
             counter: Counters::default(),
             lines: LineStates::default(),
@@ -208,6 +212,24 @@ impl Tab {
         self.device_revision = new_stream_id();
         self.pending_text = None;
         self.capture_path = None;
+    }
+    pub fn restore_hardware_form(&mut self, mut cfg: Settings) {
+        // Keep the old session readable. Never offer a simulator's pending
+        // transmission, history, baud rate or framing on a physical device.
+        self.before_gbk = None;
+        sync_gbk_defaults(&mut cfg, &mut self.before_gbk);
+        self.baud = TextEdit::new(&cfg.baud);
+        self.interval = TextEdit::new(cfg.interval_ms.to_string());
+        self.timeout = TextEdit::new(cfg.frame_timeout_ms.to_string());
+        self.header = TextEdit::new(&cfg.frame_header);
+        self.footer = TextEdit::new(&cfg.frame_footer);
+        self.cfg = cfg;
+        self.input = TextEdit::default();
+        self.draft.clear();
+        self.history.clear();
+        self.history_pos = None;
+        self.trace.protocol = serialidea_core::plotter::PlotProtocol::Auto;
+        self.change_device();
     }
     pub fn encoding(&self) -> TextEncoding {
         encoding(&self.cfg)
@@ -413,6 +435,10 @@ impl Tab {
     }
     pub fn clear(&mut self, epoch: u64) {
         self.stream_id = new_stream_id();
+        self.log_port.clear();
+        if self.connected() {
+            self.log_port.clone_from(&self.cfg.port);
+        }
         self.evicted_rows = 0;
         self.epoch = epoch;
         self.packets.clear();

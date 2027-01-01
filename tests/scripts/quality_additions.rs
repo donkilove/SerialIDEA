@@ -3,6 +3,89 @@ use super::*;
 use serialidea_core::plotter::PlotProtocol;
 
 #[test]
+fn choosing_a_device_preserves_exportable_history_until_a_successful_open() {
+    let mut rt = app();
+    choose(&mut rt, "SIM:LOOP");
+    dispatch(&mut rt, Action::Connect);
+    wait_for(&mut rt, Tab::connected);
+    dispatch(&mut rt, Action::AutoReply);
+    rt.state.model.tab_mut().input.replace_text("probe=42");
+    dispatch(&mut rt, Action::Send);
+    wait_for(&mut rt, |t| {
+        t.counter.rx > 0 && !t.trace.series.samples.is_empty()
+    });
+    dispatch(&mut rt, Action::Connect);
+    let previous = rt.state.model.tab().counter.rx;
+    let packets = rt.state.model.tab().packets.len();
+    let epoch = rt.state.model.tab().epoch;
+    dispatch(&mut rt, Action::Choose("SIM:FAST".into()));
+    let retained = rt.state.model.tab();
+    assert!(!retained.auto_reply);
+    assert_eq!(retained.counter.rx, previous);
+    assert_eq!(retained.log_port, "SIM:LOOP");
+    assert!(rt.find("history-port").is_some());
+    assert_eq!(retained.packets.len(), packets);
+    assert!(retained.copy_log().contains("probe=42"));
+    assert_eq!(retained.trace.series.samples.len(), 1);
+    dispatch(&mut rt, Action::Plug);
+    dispatch(&mut rt, Action::Connect);
+    wait_for(&mut rt, |t| {
+        t.status == Status::Closed && !t.error.is_empty()
+    });
+    assert_eq!(rt.state.model.tab().counter.rx, previous);
+    let dir = std::env::temp_dir().join(format!("serialidea-retained-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("retained.bin");
+    let tab = rt.state.model.tab();
+    let request = Action::File(
+        serialidea_ui::FileTask::Binary,
+        tab.id.clone(),
+        tab.generation,
+        path.clone(),
+    );
+    dispatch(&mut rt, request);
+    wait_for(&mut rt, |_| path.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), b"probe=42\r\n");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    dispatch(&mut rt, Action::Choose("SIM:AT".into()));
+    dispatch(&mut rt, Action::Connect);
+    wait_for(&mut rt, Tab::connected);
+    let current = rt.state.model.tab();
+    assert!(current.epoch > epoch);
+    assert_eq!(current.log_port, "SIM:AT");
+    assert!(rt.find("history-port").is_none());
+    assert!(!current.copy_log().contains("probe=42"));
+    assert!(current.trace.series.samples.is_empty());
+    assert_eq!(current.counter.tx, 0);
+}
+
+#[test]
+fn leaving_simulation_restores_hardware_settings_without_carrying_a_send_draft() {
+    let mut rt = app();
+    choose(&mut rt, "SIM:LOOP");
+    dispatch(&mut rt, Action::Connect);
+    wait_for(&mut rt, Tab::connected);
+    rt.state.model.tab_mut().input.replace_text("test-only");
+    dispatch(&mut rt, Action::Send);
+    wait_for(&mut rt, |t| t.counter.rx > 0);
+    dispatch(&mut rt, Action::Connect);
+    let rx = rt.state.model.tab().counter.rx;
+    // Inject only a picker row. No physical port is opened or enumerated.
+    rt.state.model.ports.push(serialidea_core::link::PortInfo {
+        name: "COM507".into(),
+        description: "fixture".into(),
+    });
+    rt.state.dispatch(Action::Choose("COM507".into()));
+    let t = rt.state.model.tab();
+    assert_eq!(t.cfg.port, "COM507");
+    assert_eq!(t.status, Status::Closed);
+    assert_eq!(t.counter.rx, rx);
+    assert_eq!(t.log_port, "SIM:LOOP");
+    assert!(t.input.text.is_empty() && t.history.is_empty());
+}
+
+#[test]
 fn old_hits_do_not_reappear_after_reset_before_the_next_ui_poll() {
     let mut bench = driver::workbench(true);
     bench.dispatch(Action::AutoReply);
