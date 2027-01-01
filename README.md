@@ -4,7 +4,9 @@
 
 ## 原生版快速开始
 
-已构建便携版时，直接双击 `target\portable\serialidea-rune.exe` 可使用本机串口和模拟设备。程序不会自动打开硬件。想先体验多个模拟设备，在仓库根目录运行以下命令。
+已构建便携版时，直接双击 `target\portable\serialidea-rune.exe` 可使用本机串口和模拟设备。普通启动会列出系统串口和模拟口，记住的设备优先，空白页可预选空闲设备。可选中端口按 F5 连接，或双击设备直接连接。没接硬件时，可以点“试用模拟口”，再按 F5。
+
+要在完全隔离的环境里同时体验波形、高速日志、应答、回环和二进制曲线，双击仓库里的 [demo-rune.cmd](scripts/demo-rune.cmd)，或在仓库根目录运行下列命令。
 
 ```powershell
 .\target\portable\serialidea-rune.exe --simulate=all
@@ -35,41 +37,30 @@ cargo run --locked -p serialidea-app
 | `--simulate=float` | 打开 `SIM:FLOAT`，使用 JustFloat 二进制波形 |
 | `--simulate=all` | 同时连接以上五个设备，默认显示波形标签 |
 | `--simulate=idle` | 仅展示模拟口，等待手动连接 |
+| `--simulate=modbus` | Modbus RTU 从站，预填读保持寄存器请求，含 CRC 预览 |
+| `--simulate=gbk` | 拆包发送中文，观察 GB18030 解码 |
+| `--simulate=noise` | 异常字节、校验和非有限浮点测试数据 |
+| `--simulate=burst` | 每批 256 行，测试突然刷屏 |
+| `--simulate=flaky` | 自行掉线并经历两次重试失败后恢复 |
+| `--simulate=long` | 长行和随后到达的短行 |
+| `--simulate=replay` | 回放内置合成抓包 |
+| `--replay ".\tests\fixtures\sim-replay.bin"` | 回放不超过 8 MiB 的 RX 原始抓包，读取完毕后自动连接模拟设备 |
 
-以上模式都使用独立模拟总线和内存配置。测试时可以点击设备名下方的“模拟拔出”和“模拟插入”触发断线与重连。详细说明见 [原生工作台与自动化测试](docs/RUNE_MIGRATION.md)。
+以上模式都使用独立模拟总线和内存配置。主动选择的载入、回放、抓包和导出路径仍会实际读写。测试时可以点击设备名下方的“模拟拔出”和“模拟插入”触发断线与重连。详细说明见 [原生工作台与自动化测试](docs/RUNE_MIGRATION.md)。
 
-## 特性亮点
+## 日常使用
 
-- **便携运行**：原生版将界面、CPU 渲染器、图标和串口核心编译进一个 Windows EXE。开发版可单独启用 Rune 截图和交互回放工具。
-- **OpenIDEA 风格工作台**：无边框自定义标题栏、左右极窄工具条、可折叠/拖拽 Islands 面板、`Ctrl+K` 随处搜索命令面板、高对比暗色主题与工作区/窗口布局持久化。
-- **多标签串口会话**：支持同时开启多个硬件串口会话标签页（`Ctrl+T`），各自独立维护串口线程、配置、日志、热插拔自动重连与统计。
-- **高速终端**：独立串口线程负责读写和分帧，原生版在进程内接收 Rust 事件批次，终端只排版可见区域及上下少量预读行。
-
-## 旧版 Tauri 对照运行
-
-前置条件：Rust stable（MSVC）、Node.js 20+、Windows 10/11（内置 WebView2 Runtime）。
-
-```powershell
-npm install
-npm run tauri dev
-```
-
-构建轻量 Release 可执行文件或 NSIS 安装包：
-
-```powershell
-# 仅构建 Tauri Release 可执行文件
-npx tauri build --no-bundle
-
-# 构建完整安装包（NSIS）
-npm run tauri build
-```
+- **单文件运行**。程序内含界面、CPU 渲染器、图标和串口核心。开发版可额外启用 Rune 截图、控件树和交互回放。
+- **工作台**。可切换深浅主题、调整分栏尺寸、拖动标签排序。用 `Ctrl+K` 搜索命令，双击分隔条最大化面板。
+- **多标签会话**。各页独立维护连接、草稿、日志、筛选、高亮、波形和统计。改选端口后仍可导出旧记录，新端口打开成功才重置。
+- **高速终端**。串口线程处理收发和分帧，Rune 只排版当前视口及少量预读行。历史保留最近 4,096 帧，长时间留存完整接收流可启用 RX 持续抓包。
 
 ## 核心功能
 
 ### 串口连接与热插拔恢复
 - 自动枚举系统真实硬件串口（每 2 秒刷新），展示端口名及 USB/硬件描述；连接期间锁定设备与通信参数，开关串口自动清理驱动缓冲。
 - 波特率支持任意正整数输入及常用档位快捷选择；数据位 `5 / 6 / 7 / 8`、停止位 `1 / 2`、校验 `None / Odd / Even`、流控 `无 / RTS-CTS / XON-XOFF`。
-- 支持 **掉线自动重连**：意外断线或设备热插拔后自动等待回归并无感恢复连接（保留历史日志）。
+- 支持 **掉线自动重连**。原端口恢复后保留历史日志并提示重连成功。定时发送、抓包和序列需手动重新开启。
 - 连接后可切换 `DTR` / `RTS` 输出，每 250 ms 轮询 `CTS / DSR / RI / CD` 状态。
 
 ### 终端视图、分帧、高亮与帧检查器
@@ -80,17 +71,18 @@ npm run tauri build
 - 支持内存日志复制/多格式导出（`.txt` / `.bin`）以及绕过内存上限的后台 RX `.bin` 持续写盘抓包。
 
 ### 发送器、校验封装、波形与自动化
-- 支持 UTF-8 / HEX / DEC 发送、10 种校验算法（含 LE/BE）、可选 **帧头/帧尾 HEX 封装**、**文本转义（`\r \n \t \0 \\ \xHH`）**、实时帧长预览与 `↑ / ↓` 发送历史翻阅。
-- 支持分组树形「指令库」、8 个快捷槽位（`Ctrl+1..8` 载入、`Ctrl+Shift+1..8` 直发）、载入文本文件及 4096 B 分块流式发送任意文件。
-- **实时波形示波器（`Alt+6`）**：原生 HiDPI Canvas，支持 CSV、键值对及 VOFA+ `FireWater` / `JustFloat`，支持缩放、暂停、通道显隐、悬停游标与 CSV 导出。
-- **自动应答引擎（`Alt+7`）**：按文本 / HEX / 正则匹配 RX 后延时回复，带防回环节流与命中计数。
-- **指令序列 / 产测流（`Alt+8`）**：多步编排、期望应答与超时 Pass/Fail 判定、有限或无限循环老化测试。
+- 支持 UTF-8 / HEX / DEC 发送、10 种校验选项（含 LE/BE）、可选 **帧头/帧尾 HEX 封装**、**文本转义（`\r \n \t \0 \\ \xHH`）**、实时帧长预览与 `↑ / ↓` 发送历史翻阅。
+- 支持分组树形「指令库」、8 个快捷槽位（`Ctrl+1..8` 载入、`Ctrl+Shift+1..8` 直发）、载入文本文件及 按波特率以 256–4096 B 分块流式发送文件。
+- **实时波形示波器（`Alt+6`）**。支持 CSV、键值对及 VOFA+ `FireWater` / `JustFloat`，可缩放、平移、暂停、调整通道样式、放置 A/B 游标并导出 CSV 和 PNG。图表保留最近 2,000 个点，最多显示 64 个通道。
+- **自动应答引擎（`Alt+7`）**。按文本 / HEX / 正则匹配 RX 后延时回复，带防回环节流与命中计数。
+- **指令序列 / 产测流（`Alt+8`）**。多步编排、期望应答与超时 Pass/Fail 判定、有限或无限循环老化测试。
 
 ## 快捷键
 
 | 快捷键 | 功能 |
 | :--- | :--- |
-| `F5` | 连接 / 断开当前标签页串口 |
+| `F5` | 选口、连接、断开或取消等待重连 |
+| `F11` / `Esc` | 最大化终端或还原 / 退出当前弹层或最大化 |
 | `Ctrl+K` | 打开随处搜索命令与指令面板 |
 | `Ctrl+T` | 新建串口会话标签页 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换到下一个 / 上一个会话（原生版） |
@@ -106,13 +98,14 @@ npm run tauri build
 
 ## 配置持久化
 
-全部用户配置统一存放在 `%APPDATA%\SerialIDEA\`（兼容自动回退读取旧版 `%APPDATA%\ComTester\`）：
-- `settings.ini`：串口偏好、收发配置、分帧与封装选项、8 快捷槽位
-- `commands.json`：分组指令库
-- `highlights.json`：终端关键字/正则高亮规则
-- `autoreply.json`：自动应答规则
-- `sequences.json`：指令序列 / 产测流
-- `layout.json`：工作区面板宽/高/展开态及主窗口尺寸位置
+普通模式的配置保存在 `%APPDATA%\SerialIDEA\`，兼容从 `%APPDATA%\ComTester\` 读取旧配置。模拟模式不会覆盖这些文件。
+- `settings.ini` 保存串口偏好、收发配置、分帧与封装选项、8 快捷槽位
+- `commands.json` 保存分组指令库
+- `highlights.json` 保存终端关键字/正则高亮规则
+- `autoreply.json` 保存自动应答规则
+- `sequences.json` 保存指令序列 / 产测流
+- `layout.json` 保存面板尺寸、展开状态和主窗口位置
+- `rune.json` 保存浅色主题、高亮默认开关和高级发送栏状态
 
 ## 验证与测试
 
@@ -138,12 +131,33 @@ $env:SERIALIDEA_HW_BAUD="9600"
 cargo test --locked -p serialidea-core hardware_loopback_round_trip -- --ignored --nocapture
 ```
 
+## 旧版 Tauri 对照运行
+
+需要 Rust stable（MSVC）、Node.js 20+、Windows 10/11（内置 WebView2 Runtime）。
+
+```powershell
+npm install
+npm run tauri dev
+```
+
+也可构建旧版程序或 NSIS 安装包。
+
+```powershell
+# 仅构建 Tauri Release 可执行文件
+npx tauri build --no-bundle
+
+# 构建完整安装包（NSIS）
+npm run tauri build
+```
+
 ## 文档与路线图
 
-- 原生版架构与验证：[docs/RUNE_MIGRATION.md](docs/RUNE_MIGRATION.md)
-- 架构设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 演进清单：[TODO.md](TODO.md)
-- 变更日志：[CHANGELOG.md](CHANGELOG.md)
+- [测试与复现](docs/TESTING.md) · [测量记录](docs/PERFORMANCE.md) · [发布核对表](docs/RELEASE_CHECKLIST.md)
+- [功能对照矩阵](docs/FEATURE_MATRIX.md) · [模拟数据说明](tests/fixtures/sim-README.md)
+- [迁移与使用说明](docs/RUNE_MIGRATION.md)
+- [架构设计](docs/ARCHITECTURE.md)
+- [演进清单](TODO.md)
+- [变更日志](CHANGELOG.md)
 
 ## 许可证
 
