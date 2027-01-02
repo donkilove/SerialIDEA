@@ -11,6 +11,41 @@ use crate::{
 use rune::{Align, El, FileDialogOptions, FileDialogResult, Icon, Side, Tx, el, row};
 use serialidea_core::plotter::{MAX_CHANNEL_NAME_BYTES, MAX_PLOT_CHANNELS, PlotProtocol};
 
+const PROTOCOLS: [(PlotProtocol, &str, &str); 3] = [
+    (PlotProtocol::Auto, "auto", "自动识别"),
+    (PlotProtocol::Text, "text", "文本"),
+    (PlotProtocol::JustFloat, "justfloat", "JustFloat"),
+];
+
+pub(crate) fn protocol_menu(m: &Model) -> El {
+    let current = m.tab().trace.protocol;
+    let mut menu = popover("plot-protocol-menu", "波形协议")
+        .anchored("protocol", Side::Top, Align::Start, 5.)
+        .w(148.)
+        .modal(true, |s: &mut Workbench| s.model.shell.popup = None)
+        .child(line().h(26.).px(8.).child(bold("波形解析协议")))
+        .child(hline());
+    for (proto, key, name) in PROTOCOLS {
+        let active = current == proto;
+        let mut item = button(format!("protocol-{key}"), name, active)
+            .w_full()
+            .h(28.)
+            .child(small(name, if active { TEXT } else { SOFT }))
+            .child(spacer());
+        if active {
+            item = item.child(glyph(&CHECK, 14., ACCENT));
+        }
+        menu = menu.child(item.on_press(move |s: &mut Workbench| {
+            s.dispatch(Action::Protocol(proto));
+            if s.model.tab().trace.protocol == proto {
+                s.model.tab_mut().trace.reset_plot_view();
+            }
+            s.model.shell.popup = None;
+        }));
+    }
+    menu
+}
+
 pub(crate) fn window_menu(m: &Model) -> El {
     let current = m.tab().trace.limit();
     let mut menu = popover("plot-window-menu", "采样点数")
@@ -124,15 +159,26 @@ fn export(p: Palette, png: bool, enabled: bool) -> El {
     })
 }
 
-pub(super) fn toolbar(t: &Trace, chart: &Chart, width: f32, window_open: bool) -> El {
+pub(super) fn toolbar(
+    t: &Trace,
+    chart: &Chart,
+    width: f32,
+    window_open: bool,
+    protocol_open: bool,
+) -> El {
     let p = chart.colors;
     let compact = width < 530.;
     let frozen = t.frozen.is_some();
     let enabled = !chart.samples.is_empty();
-    let (name, next) = match t.protocol {
-        PlotProtocol::Auto => ("自动识别", PlotProtocol::Text),
-        PlotProtocol::Text => ("文本", PlotProtocol::JustFloat),
-        PlotProtocol::JustFloat => ("JustFloat", PlotProtocol::Auto),
+    let name = match t.protocol {
+        PlotProtocol::Auto => "自动识别",
+        PlotProtocol::Text => "文本",
+        PlotProtocol::JustFloat => "JustFloat",
+    };
+    let short_name = if compact && t.protocol == PlotProtocol::Auto {
+        "自动"
+    } else {
+        name
     };
     let mut bar = line()
         .key("plot-toolbar")
@@ -147,15 +193,27 @@ pub(super) fn toolbar(t: &Trace, chart: &Chart, width: f32, window_open: bool) -
     let window_label = format!("{} 点", t.limit());
     bar = bar
         .child(
-            caption(p, "protocol", name, false)
-                .px(3.)
-                .w(66.)
-                .help("切换解析协议 · 自动识别 / 文本 / JustFloat")
-                .on_press(move |s: &mut Workbench| {
-                    s.dispatch(Action::Protocol(next));
-                    if s.model.tab().trace.protocol == next {
-                        s.model.tab_mut().trace.reset_plot_view();
-                    }
+            button("protocol", format!("解析协议 {name}"), protocol_open)
+                .h(24.)
+                .px(if compact { 4. } else { 6. })
+                .gap(if compact { 2. } else { 3. })
+                .radius(5.)
+                .fill(c(INPUT))
+                .border(1., c(if protocol_open { ACCENT } else { BORDER }))
+                .help("选择波形解析协议 · 自动识别 / 文本 / JustFloat")
+                .child(small(short_name, p.text))
+                .child(glyph(
+                    &CHEVRON_DOWN,
+                    12.,
+                    if protocol_open { ACCENT } else { p.soft },
+                ))
+                .on_press(|s: &mut Workbench| {
+                    s.model.shell.popup =
+                        if matches!(s.model.shell.popup, Some(Popup::PlotProtocol)) {
+                            None
+                        } else {
+                            Some(Popup::PlotProtocol)
+                        };
                 }),
         )
         .child(
@@ -169,8 +227,8 @@ pub(super) fn toolbar(t: &Trace, chart: &Chart, width: f32, window_open: bool) -
                 window_open,
             )
             .h(24.)
-            .px(6.)
-            .gap(3.)
+            .px(if compact { 4. } else { 6. })
+            .gap(if compact { 2. } else { 3. })
             .radius(5.)
             .fill(c(INPUT))
             .border(1., c(if window_open { ACCENT } else { BORDER }))

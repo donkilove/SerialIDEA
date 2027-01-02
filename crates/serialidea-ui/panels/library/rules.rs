@@ -27,6 +27,7 @@ fn rule_editor(m: &mut Model, index: Option<usize>) {
         e.option = true;
         e
     };
+    e.owner = "autoreply";
     e.wire.get_or_insert(('T', 'N', 1));
     m.open_library_form(e);
 }
@@ -125,7 +126,7 @@ fn rule_card(m: &Model, i: usize, indices: &[usize], pos: usize, show_group_badg
 }
 
 pub fn replies(m: &Model) -> El {
-    if let Some(e) = active_form(m) {
+    if let Some(e) = active_form_for(m, "autoreply") {
         return form(
             m,
             e,
@@ -188,34 +189,61 @@ pub fn replies(m: &Model) -> El {
         let enabled_count = all_in_group.iter().filter(|r| r.enabled).count();
         let group_hits: u64 = all_in_group.iter().filter_map(|r| t.hits.get(&r.id)).sum();
         let toggle_group_name = current_group.to_owned();
-        let mut back_bar = line()
-            .key("reply-detail-header")
-            .gap(4.)
-            .child(
-                tool("reply-back", "返回规则集列表", &LEFT_ARROW, false).on_press(
-                    |s: &mut Workbench| {
-                        s.model.reply_group = None;
+        let renaming = m
+            .group_rename
+            .as_ref()
+            .filter(|(is_reply, old, _)| *is_reply && old == current_group);
+        let mut back_bar = line().key("reply-detail-header").gap(4.).child(
+            tool("reply-back", "返回规则集列表", &LEFT_ARROW, false).on_press(
+                |s: &mut Workbench| {
+                    s.model.reply_group = None;
+                    s.model.group_rename = None;
+                    if s.model
+                        .editor
+                        .as_ref()
+                        .is_some_and(|e| e.owner == "autoreply")
+                    {
                         s.model.editor = None;
-                    },
-                ),
-            )
-            .child(bold(current_group).min_w(0.).grow(1.).help(current_group));
-        if !all_in_group.is_empty() {
-            back_bar = back_bar.child(
-                pill(
-                    "toggle-reply-group-current",
-                    if group_enabled {
-                        "已启用"
-                    } else {
-                        "已停用"
-                    },
-                    group_enabled,
-                )
-                .help("整组启用/停用（记忆组内单条开关状态）")
-                .on_press(move |s: &mut Workbench| {
-                    s.dispatch(Action::ToggleRuleGroup(toggle_group_name.clone()))
-                }),
-            );
+                    }
+                },
+            ),
+        );
+        if let Some((_, _, edit)) = renaming {
+            back_bar = back_bar.child(group_rename_bar(true, current_group, edit));
+        } else {
+            back_bar = back_bar.child(bold(current_group).min_w(0.).grow(1.).help(current_group));
+            if current_group != DEFAULT_RULE_GROUP {
+                let rename_target = current_group.to_owned();
+                back_bar = back_bar.child(
+                    tool("rename-reply-group-current", "重命名规则集", &PEN, false)
+                        .size(22., 24.)
+                        .on_press(move |s: &mut Workbench, tx: &mut Tx| {
+                            s.model.group_rename = Some((
+                                true,
+                                rename_target.clone(),
+                                rune::TextEdit::new(&rename_target),
+                            ));
+                            tx.focus("group-rename-input", true);
+                        }),
+                );
+            }
+            if !all_in_group.is_empty() {
+                back_bar = back_bar.child(
+                    pill(
+                        "toggle-reply-group-current",
+                        if group_enabled {
+                            "已启用"
+                        } else {
+                            "已停用"
+                        },
+                        group_enabled,
+                    )
+                    .help("整组启用/停用（记忆组内单条开关状态）")
+                    .on_press(move |s: &mut Workbench| {
+                        s.dispatch(Action::ToggleRuleGroup(toggle_group_name.clone()))
+                    }),
+                );
+            }
         }
         let mut body = scroll_panel()
             .key("reply-detail-list")
@@ -451,40 +479,88 @@ pub fn replies(m: &Model) -> El {
         .child(glyph(&RIGHT_ARROW, 13., MUTED))
         .on_press(move |s: &mut Workbench| {
             s.model.reply_group = Some(open_name.clone());
-            s.model.editor = None;
+            s.model.group_rename = None;
+            if s.model
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.owner == "autoreply")
+            {
+                s.model.editor = None;
+            }
         });
-        let mut card = line()
-            .key(format!("reply-group-row-{gkey}"))
-            .w_full()
-            .px(7.)
-            .py(4.)
-            .gap(4.)
-            .radius(6.)
-            .fill(c(INPUT))
-            .border(
-                1.,
-                c(if group_enabled && enabled_in_group > 0 {
-                    BORDER
-                } else {
-                    INPUT
-                }),
-            )
-            .child(left_ctrl)
-            .child(open_btn);
-        let card_el = if first_idx.is_some() {
-            let pos = sortable_pos;
-            sortable_pos += 1;
-            card = card.child(drag_handle(
-                m,
-                "reply-group",
-                &sortable_first,
-                pos,
-                54.,
-                Action::MoveRuleGroup,
-            ));
-            with_drop_bar(m, "reply-group", pos, card)
+        let renaming = m
+            .group_rename
+            .as_ref()
+            .filter(|(is_reply, old, _)| *is_reply && old == group);
+        let card_el = if let Some((_, _, edit)) = renaming {
+            if first_idx.is_some() {
+                sortable_pos += 1;
+            }
+            line()
+                .key(format!("reply-group-row-{gkey}"))
+                .w_full()
+                .px(7.)
+                .py(7.)
+                .gap(6.)
+                .radius(6.)
+                .fill(c(INPUT))
+                .border(1., c(ACCENT))
+                .child(left_ctrl)
+                .child(group_rename_bar(true, group, edit))
         } else {
-            card
+            let mut card = line()
+                .key(format!("reply-group-row-{gkey}"))
+                .w_full()
+                .px(7.)
+                .py(4.)
+                .gap(4.)
+                .radius(6.)
+                .fill(c(INPUT))
+                .border(
+                    1.,
+                    c(if group_enabled && enabled_in_group > 0 {
+                        BORDER
+                    } else {
+                        INPUT
+                    }),
+                )
+                .child(left_ctrl)
+                .child(open_btn);
+            if let Some(first) = first_idx {
+                if group != DEFAULT_RULE_GROUP {
+                    let rename_target = group.to_owned();
+                    card = card.child(
+                        tool(
+                            &format!("rename-reply-group-{first}"),
+                            "重命名规则集",
+                            &PEN,
+                            false,
+                        )
+                        .size(22., 24.)
+                        .on_press(move |s: &mut Workbench, tx: &mut Tx| {
+                            s.model.group_rename = Some((
+                                true,
+                                rename_target.clone(),
+                                rune::TextEdit::new(&rename_target),
+                            ));
+                            tx.focus("group-rename-input", true);
+                        }),
+                    );
+                }
+                let pos = sortable_pos;
+                sortable_pos += 1;
+                card = card.child(drag_handle(
+                    m,
+                    "reply-group",
+                    &sortable_first,
+                    pos,
+                    54.,
+                    Action::MoveRuleGroup,
+                ));
+                with_drop_bar(m, "reply-group", pos, card)
+            } else {
+                card
+            }
         };
         body = body.child(card_el);
     }
@@ -494,7 +570,7 @@ pub fn replies(m: &Model) -> El {
 pub(super) const COLORS: [&str; 5] = ["红色", "橙色", "绿色", "蓝色", "紫色"];
 
 fn highlight_editor(m: &mut Model, index: Option<usize>) {
-    let e = if let Some(i) = index {
+    let mut e = if let Some(i) = index {
         let Some(r) = m.tab().highlights.rules.get(i) else {
             return;
         };
@@ -510,11 +586,41 @@ fn highlight_editor(m: &mut Model, index: Option<usize>) {
         e.mode = 3;
         e
     };
+    e.owner = "highlights";
     m.open_library_form(e);
 }
 
+fn highlight_toolbar(m: &Model, add: El) -> El {
+    let filter = m.highlight_filter.as_ref();
+    let mut bar =
+        col()
+            .key("hl-toolbar")
+            .w_full()
+            .gap(5.)
+            .child(line().child(add).child(spacer()).child(
+                tool("hl-filter", "筛选高亮规则", &SEARCH, filter.is_some()).on_press(
+                    |s: &mut Workbench, tx: &mut Tx| {
+                        if s.model.highlight_filter.take().is_none() {
+                            s.model.highlight_filter = Some(Default::default());
+                            tx.focus("hl-query", false);
+                        } else {
+                            tx.blur();
+                        }
+                    },
+                ),
+            ));
+    if let Some(filter) = filter {
+        bar = bar.child(
+            field("hl-query", filter, "表达式、关键词或颜色")
+                .w_full()
+                .on_edit(|s: &mut Workbench| s.model.highlight_filter.as_mut().unwrap()),
+        );
+    }
+    bar
+}
+
 pub fn highlights(m: &Model) -> El {
-    if let Some(e) = active_form(m) {
+    if let Some(e) = active_form_for(m, "highlights") {
         return form(
             m,
             e,
@@ -548,13 +654,15 @@ pub fn highlights(m: &Model) -> El {
                     .help("恢复三条内置规则并开启高亮"),
                 ),
         )
-        .child(toolbar(
+        .child(highlight_toolbar(
             m,
             pill("add-highlight", "＋  新建高亮", true)
                 .on_press(|s: &mut Workbench| highlight_editor(&mut s.model, None)),
-            "表达式、关键词或颜色",
         ));
-    let search = query(m);
+    let search = m
+        .highlight_filter
+        .as_ref()
+        .map_or_else(String::new, |f| f.text.trim().to_lowercase());
     let indices: Vec<_> = highlights
         .rules
         .iter()
@@ -591,54 +699,84 @@ pub fn highlights(m: &Model) -> El {
         let color = HighlightColor::parse(&r.color)
             .map(highlight)
             .unwrap_or(MUTED);
-        let row_el = col()
+        let color_name = Editor::COLORS
+            .iter()
+            .position(|c| *c == r.color)
+            .map_or("", |idx| COLORS[idx]);
+        let kind_label = if r.is_regex { "正则" } else { "关键词" };
+        let card = rune::row()
             .key(format!("hl-item-{}", r.id))
             .w_full()
-            .gap(3.)
+            .center_y()
+            .padding(7.)
+            .gap(7.)
+            .radius(6.)
+            .fill(c(INPUT))
+            .border(1., c(if r.enabled { BORDER } else { INPUT }))
+            .child(rune::el().w(3.).h(42.).radius(2.).fill(if r.enabled {
+                c(color)
+            } else {
+                c(color).alpha(0.30)
+            }))
             .child(
-                line()
-                    .key(format!("hl-row-{}", r.id))
-                    .gap(1.)
-                    .child(dot(color))
+                col()
+                    .min_w(0.)
+                    .grow(1.)
+                    .gap(4.)
                     .child(
-                        check(
-                            &format!("hl-{i}"),
-                            if r.is_regex { "正则" } else { "关键词" },
-                            r.enabled,
-                        )
-                        .grow(1.)
-                        .min_w(0.)
-                        .on_press(move |s: &mut Workbench| s.dispatch(Action::ToggleHighlight(i))),
+                        line()
+                            .key(format!("hl-row-{}", r.id))
+                            .gap(2.)
+                            .child(
+                                check(&format!("hl-{i}"), kind_label, r.enabled)
+                                    .min_w(0.)
+                                    .grow(1.)
+                                    .help(format!("{kind_label} · {color_name}高亮"))
+                                    .on_press(move |s: &mut Workbench| {
+                                        s.dispatch(Action::ToggleHighlight(i))
+                                    }),
+                            )
+                            .child(drag_handle(
+                                m,
+                                "hl",
+                                &indices,
+                                pos,
+                                68.,
+                                Action::MoveHighlight,
+                            ))
+                            .child(
+                                tool(&format!("edit-hl-{i}"), "编辑高亮", &PEN, false)
+                                    .size(22., 24.)
+                                    .on_press(move |s: &mut Workbench| {
+                                        highlight_editor(&mut s.model, Some(i))
+                                    }),
+                            )
+                            .child(
+                                tool_action(
+                                    &format!("del-hl-{i}"),
+                                    "删除高亮",
+                                    &CLEAR,
+                                    false,
+                                    Action::DeleteHighlight(i),
+                                )
+                                .size(22., 24.),
+                            ),
                     )
-                    .child(drag_handle(
-                        m,
-                        "hl",
-                        &indices,
-                        pos,
-                        56.,
-                        Action::MoveHighlight,
-                    ))
                     .child(
-                        tool(&format!("edit-hl-{i}"), "编辑高亮", &PEN, false).on_press(
-                            move |s: &mut Workbench| highlight_editor(&mut s.model, Some(i)),
-                        ),
-                    )
-                    .child(tool_action(
-                        &format!("del-hl-{i}"),
-                        "删除高亮",
-                        &CLEAR,
-                        false,
-                        Action::DeleteHighlight(i),
-                    )),
-            )
-            .child(
-                preview(&r.pattern, color)
-                    .key(format!("hl-preview-{}", r.id))
-                    .w_full(),
+                        rune::row()
+                            .w_full()
+                            .px(6.)
+                            .py(3.)
+                            .radius(4.)
+                            .fill(c(color).alpha(if r.enabled { 0.14 } else { 0.06 }))
+                            .child(
+                                preview(&r.pattern, if r.enabled { color } else { MUTED })
+                                    .key(format!("hl-preview-{}", r.id))
+                                    .grow(1.),
+                            ),
+                    ),
             );
-        body = body
-            .child(hline().key(format!("hl-divider-{}", r.id)))
-            .child(with_drop_bar(m, "hl", pos, row_el));
+        body = body.child(with_drop_bar(m, "hl", pos, card));
     }
     body
 }

@@ -7,7 +7,7 @@
   {"scene":"alert","keys":["connect","open-empty"],"texts":["未连接","无法打开端口，设备正在使用中"]},
   {"scene":"commands","keys":["left-panel","group-default","group-0","group-2"],"texts":["指令库","默认指令集","AT 调试","Modbus RTU"]},
   {"scene":"sequence","keys":["left-panel"],"texts":["指令序列","串口回环自检流"]},
-  {"scene":"highlights","keys":["left-panel"],"texts":["终端高亮"],"patterns":["ERROR","WARN","OK"]},
+  {"scene":"highlights","keys":["right-panel"],"texts":["终端高亮"],"patterns":["ERROR","WARN","OK"]},
   {"scene":"transfer","keys":["load-file","send-file","capture","export-text","export-binary","export-csv"],"texts":["文件与抓包"]},
   {"scene":"recording","keys":["stop-file","stop-capture"],"absent":["send-file","capture"],"patterns":["32(.0)? KiB","抓包中"]},
   {"scene":"send-hex","keys":["send-H","checksum"],"patterns":["8 B","MODBUS|Modbus"]},

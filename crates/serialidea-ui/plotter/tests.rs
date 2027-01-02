@@ -275,6 +275,8 @@ fn bench(light: bool) -> Workbench {
         palette: None,
         picker: None,
         editor: None,
+        highlight_filter: None,
+        group_rename: None,
         reply_group: None,
         current_sequence: 0,
         sequence_detail: false,

@@ -254,3 +254,88 @@ fn live_and_rebuilt_plot_do_not_concatenate_partial_samples_across_reconnect() {
         );
     }
 }
+
+#[test]
+fn plotter_protocol_and_composer_interval_popovers_update_state() {
+    let mut rt = app();
+    dispatch(&mut rt, Action::SetPlot(true));
+    tick(&mut rt);
+
+    // Plotter protocol dropdown switches protocol directly.
+    click(&mut rt, "protocol");
+    assert!(rt.find("plot-protocol-menu").is_some());
+    click(&mut rt, "protocol-justfloat");
+    assert!(rt.find("plot-protocol-menu").is_none());
+    assert_eq!(rt.state.model.tab().trace.protocol, PlotProtocol::JustFloat);
+
+    // Composer interval preset dropdown fills the interval input.
+    click(&mut rt, "interval-presets");
+    assert!(rt.find("interval-menu").is_some());
+    click(&mut rt, "interval-100");
+    assert!(rt.find("interval-menu").is_none());
+    assert_eq!(rt.state.model.tab().interval.text, "100");
+}
+
+#[test]
+fn background_tab_data_events_and_noop_active_rates_do_not_request_redraw() {
+    let mut rt = app();
+    dispatch(&mut rt, Action::New);
+    // Tab 0 is now in the background; tab 1 is active.
+    rt.update(|s, _| {
+        s.model.tabs[0].status = Status::Open;
+        s.model.tabs[0].generation = 1;
+        s.model.tabs[1].status = Status::Open;
+        s.model.tabs[1].generation = 2;
+
+        // Background tab receives packets and rate updates: data is applied, but dirty == false.
+        let bg_packets = SessionBatch {
+            session_id: s.model.tabs[0].id.clone(),
+            generation: 1,
+            clear_epoch: 0,
+            events: vec![
+                SessionEvent::Packets {
+                    packets: vec![serialidea_core::codec::Packet {
+                        id: 1,
+                        time: "10:00:00.000".into(),
+                        tx: false,
+                        bytes: b"BG".to_vec(),
+                    }],
+                    rx: 2,
+                    tx: 0,
+                    lost: 0,
+                    expired: 0,
+                    analysis_packets: vec![],
+                },
+                SessionEvent::Rates {
+                    rx_rate: 128,
+                    tx_rate: 0,
+                },
+            ],
+        };
+        assert!(!events::apply(&mut s.model, bg_packets));
+        assert_eq!(s.model.tabs[0].packets.len(), 1);
+        assert_eq!(s.model.tabs[0].counter.rx_rate, 128);
+
+        // Background tab status change (Closed) IS visible in the tab strip -> dirty == true.
+        let bg_closed = SessionBatch {
+            session_id: s.model.tabs[0].id.clone(),
+            generation: 1,
+            clear_epoch: 0,
+            events: vec![SessionEvent::Closed],
+        };
+        assert!(events::apply(&mut s.model, bg_closed));
+        assert_eq!(s.model.tabs[0].status, Status::Closed);
+
+        // Active tab receiving an unchanged 0 B/s rate tick -> dirty == false.
+        let noop_rate = SessionBatch {
+            session_id: s.model.tabs[1].id.clone(),
+            generation: 2,
+            clear_epoch: 0,
+            events: vec![SessionEvent::Rates {
+                rx_rate: 0,
+                tx_rate: 0,
+            }],
+        };
+        assert!(!events::apply(&mut s.model, noop_rate));
+    });
+}

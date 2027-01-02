@@ -57,8 +57,14 @@ fn preview(value: &str, color: u32) -> El {
     code(visible, color).min_w(0.).help(value.to_owned())
 }
 
-fn active_form(m: &Model) -> Option<&Editor> {
-    m.editor.as_ref().filter(|e| e.is_form())
+fn active_form_for<'a>(m: &'a Model, owner: &str) -> Option<&'a Editor> {
+    m.editor
+        .as_ref()
+        .filter(|e| e.is_form() && (e.owner == owner || e.owner.is_empty()))
+}
+
+pub(crate) fn editing(m: &Model, owner: &str) -> bool {
+    active_form_for(m, owner).is_some()
 }
 
 fn query(m: &Model) -> String {
@@ -160,6 +166,65 @@ fn drag_handle(
                 }
             }
         })
+}
+
+fn group_rename_bar(is_reply: bool, old: &str, edit: &rune::TextEdit) -> El {
+    let old_submit = old.to_owned();
+    let old_confirm = old.to_owned();
+    let hint = if is_reply {
+        "输入新规则集名称"
+    } else {
+        "输入新指令集名称"
+    };
+    line()
+        .key("group-rename-bar")
+        .gap(3.)
+        .min_w(0.)
+        .grow(1.)
+        .child(
+            field("group-rename-input", edit, hint)
+                .h(26.)
+                .min_w(0.)
+                .grow(1.)
+                .on_edit(|s: &mut Workbench| &mut s.model.group_rename.as_mut().unwrap().2)
+                .on_submit(move |s: &mut Workbench, _: &mut Tx| {
+                    let next = s
+                        .model
+                        .group_rename
+                        .as_ref()
+                        .map(|(_, _, e)| e.text.to_string())
+                        .unwrap_or_default();
+                    let action = if is_reply {
+                        Action::RenameRuleGroup(old_submit.clone(), next)
+                    } else {
+                        Action::RenameCommandGroup(old_submit.clone(), next)
+                    };
+                    s.dispatch(action);
+                }),
+        )
+        .child(
+            tool("group-rename-ok", "确认重命名", &CHECK, true)
+                .size(22., 24.)
+                .on_press(move |s: &mut Workbench| {
+                    let next = s
+                        .model
+                        .group_rename
+                        .as_ref()
+                        .map(|(_, _, e)| e.text.to_string())
+                        .unwrap_or_default();
+                    let action = if is_reply {
+                        Action::RenameRuleGroup(old_confirm.clone(), next)
+                    } else {
+                        Action::RenameCommandGroup(old_confirm.clone(), next)
+                    };
+                    s.dispatch(action);
+                }),
+        )
+        .child(
+            tool("group-rename-cancel", "取消重命名", &CLOSE, false)
+                .size(22., 24.)
+                .on_press(|s: &mut Workbench| s.model.group_rename = None),
+        )
 }
 
 fn with_drop_bar(m: &Model, kind: &'static str, pos: usize, item: El) -> El {

@@ -189,11 +189,15 @@ pub fn offline(tab: &mut Tab) {
 }
 
 pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
-    let Some(tab) = m.tabs.iter_mut().find(|tab| {
+    let Some(tab_index) = m.tabs.iter().position(|tab| {
         tab.id == batch.session_id && tab.generation == batch.generation && tab.generation != 0
     }) else {
         return false;
     };
+    let is_active = tab_index == m.active;
+    let plotter_open = m.layout.plotter_open;
+    let tab = &mut m.tabs[tab_index];
+    let mut dirty = false;
     for ev in batch.events {
         match ev {
             SessionEvent::Opened { reconnected } => {
@@ -211,6 +215,7 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                     tab.trace.reset_plot_view();
                     tab.reconnect_count = 0;
                 }
+                dirty = true;
             }
             SessionEvent::Packets {
                 packets,
@@ -223,6 +228,11 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                 if batch.clear_epoch < tab.epoch {
                     continue;
                 }
+                let changed = !packets.is_empty()
+                    || tab.counter.rx != rx
+                    || tab.counter.tx != tx
+                    || tab.counter.lost != lost
+                    || tab.counter.expired != expired;
                 tab.epoch = batch.clear_epoch;
                 #[cfg(test)]
                 crate::tests::observe_packets(tab, &packets, rx);
@@ -233,6 +243,9 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                 tab.counter.tx = tx;
                 tab.counter.lost = lost;
                 tab.counter.expired = expired;
+                if is_active && changed {
+                    dirty = true;
+                }
             }
             SessionEvent::PlotSamples {
                 channels,
@@ -244,25 +257,53 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                 if plot_epoch < trace.epoch {
                     continue;
                 }
+                let mut changed = false;
                 if plot_epoch != trace.epoch {
                     trace.epoch = plot_epoch;
-                    trace.series.samples.clear();
+                    if !trace.series.samples.is_empty() {
+                        trace.series.samples.clear();
+                        changed = true;
+                    }
                 }
-                trace.series.channels = channels;
-                trace.limited = limited;
+                if trace.series.channels != channels {
+                    trace.series.channels = channels;
+                    changed = true;
+                }
+                if trace.limited != limited {
+                    trace.limited = limited;
+                    changed = true;
+                }
                 let last = trace.series.samples.last().map(|s| s.seq);
                 if let Some(last) = last {
                     samples.retain(|p| p.seq > last);
                 }
-                trace.series.samples.append(&mut samples);
-                let excess = trace.series.samples.len().saturating_sub(MAX_PLOT_SAMPLES);
-                trace.series.samples.drain(..excess);
+                if !samples.is_empty() {
+                    trace.series.samples.append(&mut samples);
+                    let excess = trace.series.samples.len().saturating_sub(MAX_PLOT_SAMPLES);
+                    trace.series.samples.drain(..excess);
+                    changed = true;
+                }
+                if is_active && plotter_open && changed {
+                    dirty = true;
+                }
             }
-            SessionEvent::Lines { lines } => tab.lines = lines,
+            SessionEvent::Lines { lines } => {
+                if tab.lines != lines {
+                    tab.lines = lines;
+                    if is_active {
+                        dirty = true;
+                    }
+                }
+            }
             SessionEvent::Rates { rx_rate, tx_rate } => {
-                if batch.clear_epoch >= tab.epoch {
+                if batch.clear_epoch >= tab.epoch
+                    && (tab.counter.rx_rate != rx_rate || tab.counter.tx_rate != tx_rate)
+                {
                     tab.counter.rx_rate = rx_rate;
                     tab.counter.tx_rate = tx_rate;
+                    if is_active {
+                        dirty = true;
+                    }
                 }
             }
             SessionEvent::AutoReplyHits {
@@ -273,11 +314,23 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                     // The snapshot may predate a rule deletion, even in the
                     // current reset epoch. Only count rules still in the UI.
                     hits.retain(|id, _| m.rules.iter().any(|rule| &rule.id == id));
+                    let changed = tab.hits != hits;
                     tab.hit_epoch = hit_epoch;
                     tab.hits = hits;
+                    if is_active && changed {
+                        dirty = true;
+                    }
                 }
             }
-            SessionEvent::FileProgress { sent, total } => tab.file = Some((sent, total)),
+            SessionEvent::FileProgress { sent, total } => {
+                let next = Some((sent, total));
+                if tab.file != next {
+                    tab.file = next;
+                    if is_active {
+                        dirty = true;
+                    }
+                }
+            }
             SessionEvent::FileFinished { cancelled, error } => {
                 tab.file = None;
                 tab.error = error.unwrap_or_default();
@@ -288,9 +341,14 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                         "文件发送完成"
                     }
                     .into();
+                    dirty = true;
+                } else if is_active {
+                    dirty = true;
                 }
             }
             SessionEvent::CaptureState { active, error } => {
+                let prev_active = tab.capture;
+                let prev_error = tab.error.clone();
                 tab.capture = active;
                 if !active {
                     tab.capture_path = None;
@@ -298,31 +356,46 @@ pub fn apply(m: &mut Model, batch: SessionBatch) -> bool {
                 if let Some(error) = error {
                     tab.error = error;
                 }
+                if is_active && (tab.capture != prev_active || tab.error != prev_error) {
+                    dirty = true;
+                }
             }
             SessionEvent::AutoSendState { active, error } => {
-                tab.auto_send = active;
-                tab.error = error.unwrap_or_default();
+                let next_error = error.unwrap_or_default();
+                if tab.auto_send != active || tab.error != next_error {
+                    tab.auto_send = active;
+                    tab.error = next_error;
+                    if is_active {
+                        dirty = true;
+                    }
+                }
             }
             SessionEvent::SequenceStatus { running, state } => {
                 tab.running = running;
                 tab.sequence = state;
+                if is_active {
+                    dirty = true;
+                }
             }
             SessionEvent::Reconnecting { message } => {
                 offline(tab);
                 tab.status = Status::Waiting;
                 tab.error = message.unwrap_or_else(|| "等待设备回归".into());
+                dirty = true;
             }
             SessionEvent::Closed => {
                 offline(tab);
                 tab.generation = 0;
                 tab.error.clear();
+                dirty = true;
             }
             SessionEvent::Error { message } => {
                 offline(tab);
                 tab.generation = 0;
                 tab.error = message;
+                dirty = true;
             }
         }
     }
-    true
+    dirty
 }

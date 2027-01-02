@@ -14,7 +14,7 @@ use crate::{
     workbench::shell::Popup,
 };
 use chart::{Chart, number, reading};
-pub(crate) use controls::window_menu;
+pub(crate) use controls::{protocol_menu, window_menu};
 use rune::{El, TextStyle, col, row};
 use state::{Panel, Trace};
 
@@ -194,6 +194,7 @@ pub fn view(m: &Model, height: f32, width: f32) -> El {
             &chart,
             width,
             matches!(m.shell.popup, Some(Popup::PlotWindow)),
+            matches!(m.shell.popup, Some(Popup::PlotProtocol)),
         ));
     let mut free = height - 33.;
     if t.scope.panel != Panel::Closed {

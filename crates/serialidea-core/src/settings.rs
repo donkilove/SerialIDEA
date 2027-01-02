@@ -261,7 +261,7 @@ impl WorkbenchLayout {
             self.left_panel = Some("ports".into());
         }
         if let Some(ref p) = self.right_panel
-            && p != "inspector"
+            && !matches!(p.as_str(), "inspector" | "highlights")
         {
             self.right_panel = None;
         }
@@ -2193,5 +2193,12 @@ mod tests {
         assert_eq!(clamped.right_width, 220);
         assert_eq!(clamped.composer_height, 116);
         assert_eq!(clamped.plotter_height, 480);
+
+        let right_hl = WorkbenchLayout {
+            right_panel: Some("highlights".into()),
+            ..WorkbenchLayout::default()
+        }
+        .clamped();
+        assert_eq!(right_hl.right_panel.as_deref(), Some("highlights"));
     }
 }

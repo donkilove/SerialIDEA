@@ -42,6 +42,39 @@ fn checksum_label(value: char) -> &'static str {
     }
 }
 
+pub const INTERVALS: [u64; 6] = [10, 50, 100, 200, 500, 1000];
+
+pub(crate) fn interval_menu(m: &Model) -> El {
+    let current = m.tab().interval.text.trim();
+    let mut menu = popover("interval-menu", "常用定时间隔")
+        .anchored("interval-presets", Side::Top, Align::End, 5.)
+        .w(136.)
+        .modal(true, |s: &mut Workbench| s.model.shell.popup = None)
+        .child(line().h(26.).px(8.).child(bold("常用定时间隔")))
+        .child(hline());
+    for ms in INTERVALS {
+        let value = ms.to_string();
+        let active = current == value;
+        let text = format!("{ms} ms");
+        let mut item = button(format!("interval-{ms}"), &text, active)
+            .w_full()
+            .h(28.)
+            .child(code(&text, if active { TEXT } else { SOFT }))
+            .child(spacer());
+        if active {
+            item = item.child(glyph(&CHECK, 14., ACCENT));
+        }
+        menu = menu.child(item.on_press(move |s: &mut Workbench| {
+            let tab = s.model.tab_mut();
+            if !tab.auto_send {
+                tab.interval.replace_text_recorded(&value);
+            }
+            s.model.shell.popup = None;
+        }));
+    }
+    menu
+}
+
 pub(crate) fn ending_menu(m: &Model) -> El {
     let current = m.tab().cfg.ending;
     let mut menu = popover("ending-menu", "行结束符")
@@ -227,7 +260,7 @@ fn toolbar(m: &Model, width: f32) -> El {
         )
         .child(advanced)
         .child(spacer().key("send-options-space"))
-        .child(timer(t, narrow).key("send-timer"));
+        .child(timer(t, narrow, matches!(m.shell.popup, Some(Popup::Interval))).key("send-timer"));
     if width >= 720. {
         bar = bar
             .child(vline().key("send-file-divider"))
@@ -236,7 +269,7 @@ fn toolbar(m: &Model, width: f32) -> El {
     bar
 }
 
-fn timer(t: &Tab, narrow: bool) -> El {
+fn timer(t: &Tab, narrow: bool, interval_open: bool) -> El {
     let invalid = parse_interval(t.interval.text.trim()).is_none();
     let label = if t.auto_send {
         "停止定时"
@@ -291,23 +324,45 @@ fn timer(t: &Tab, narrow: bool) -> El {
     } else {
         timer.disabled(true).focusable(false).opacity(0.5)
     };
-    row()
-        .center_y()
-        .gap(4.)
-        .child(
-            field("interval", &t.interval, "ms")
-                .label("定时发送间隔（毫秒）")
-                .help("1–3600000 毫秒，停止定时后可修改")
-                .w(if narrow { 58. } else { 68. })
-                .px(4.)
-                .h(26.)
-                .border(1., c(if invalid { RED } else { BORDER }))
-                .color(c(if t.auto_send { GREEN } else { TEXT }))
-                .read_only(t.auto_send)
-                .on_edit(|s: &mut Workbench| &mut s.model.tab_mut().interval),
-        )
-        .child(small("ms", MUTED))
-        .child(timer)
+    let mut group = row().center_y().gap(4.).child(
+        field("interval", &t.interval, "ms")
+            .label("定时发送间隔（毫秒）")
+            .help("1–3600000 毫秒，停止定时后可修改")
+            .w(if narrow { 56. } else { 58. })
+            .px(4.)
+            .h(26.)
+            .border(1., c(if invalid { RED } else { BORDER }))
+            .color(c(if t.auto_send { GREEN } else { TEXT }))
+            .read_only(t.auto_send)
+            .on_edit(|s: &mut Workbench| &mut s.model.tab_mut().interval),
+    );
+    if !narrow {
+        let presets = button("interval-presets", "常用定时间隔", interval_open)
+            .size(22., 26.)
+            .px(0.)
+            .radius(5.)
+            .fill(c(INPUT))
+            .border(1., c(if interval_open { ACCENT } else { BORDER }))
+            .help("选择常用定时间隔")
+            .child(glyph(
+                &CHEVRON_DOWN,
+                12.,
+                if interval_open { ACCENT } else { MUTED },
+            ));
+        let presets = if t.auto_send {
+            presets.disabled(true).focusable(false).opacity(0.5)
+        } else {
+            presets.on_press(|s: &mut Workbench| {
+                s.model.shell.popup = if matches!(s.model.shell.popup, Some(Popup::Interval)) {
+                    None
+                } else {
+                    Some(Popup::Interval)
+                };
+            })
+        };
+        group = group.child(presets);
+    }
+    group.child(small("ms", MUTED)).child(timer)
 }
 
 fn wrap_options(t: &Tab, width: f32) -> El {

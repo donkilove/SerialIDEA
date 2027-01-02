@@ -21,6 +21,7 @@ fn edit_sequence(m: &mut Model, index: Option<usize>) {
     if index.is_none() {
         editor.option = true;
     }
+    editor.owner = "sequence";
     m.open_library_form(editor);
 }
 
@@ -56,6 +57,7 @@ fn edit_step(m: &mut Model, index: Option<usize>) {
         e.option = true;
         e
     };
+    e.owner = "sequence";
     e.step = true;
     m.open_library_form(e);
 }
@@ -78,7 +80,7 @@ pub fn sequences(m: &Model) -> El {
     let t = m.tab();
     let idx = m.sequence_index();
     if !t.running
-        && let Some(e) = active_form(m)
+        && let Some(e) = active_form_for(m, "sequence")
     {
         return if e.step {
             form(

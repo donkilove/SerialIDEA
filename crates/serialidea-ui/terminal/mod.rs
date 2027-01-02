@@ -244,7 +244,7 @@ fn toolbar(m: &Model, width: f32) -> El {
         bar = bar.child(files).child(vline());
     }
     if width >= 375. {
-        let hl_open = m.layout.left_panel.as_deref() == Some("highlights");
+        let hl_open = m.layout.right_panel.as_deref() == Some("highlights");
         let hl_active = t.highlights.enabled && !t.highlights.compiled.is_empty();
         let hl_tip = if hl_active {
             "高亮规则（已开启）· 左键管理规则，右键快速关闭"

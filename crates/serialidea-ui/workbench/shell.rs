@@ -82,9 +82,11 @@ pub(crate) enum Popup {
     Notice,
     Ending,
     Checksum,
+    Interval,
     Timeout,
     PortPicker,
     PortParam(&'static str),
+    PlotProtocol,
     PlotWindow,
     FormGroup,
     FormWireMode,
@@ -203,8 +205,8 @@ pub(super) struct Panel {
     pub icon: &'static rune::Icon,
 }
 
-use crate::components::icons::{CMD, COMPOSE, FILE, FRAME, PORT, REPLY, STEPS, WAVE};
-pub(super) const PANELS: [Panel; 8] = [
+use crate::components::icons::{CMD, COMPOSE, FILE, FRAME, PEN, PORT, REPLY, STEPS, WAVE};
+pub(super) const PANELS: [Panel; 9] = [
     Panel {
         key: "ports",
         name: "串口与参数",
@@ -253,14 +255,20 @@ pub(super) const PANELS: [Panel; 8] = [
         pane: Pane::Left,
         icon: &STEPS,
     },
+    Panel {
+        key: "highlights",
+        name: "终端高亮",
+        pane: Pane::Right,
+        icon: &PEN,
+    },
 ];
 
 impl Panel {
     pub fn active(self, m: &Model) -> bool {
-        if self.pane == Pane::Left {
-            m.layout.left_panel.as_deref() == Some(self.key)
-        } else {
-            self.pane.open(m)
+        match self.pane {
+            Pane::Left => m.layout.left_panel.as_deref() == Some(self.key),
+            Pane::Right => m.layout.right_panel.as_deref() == Some(self.key),
+            _ => self.pane.open(m),
         }
     }
 
@@ -274,10 +282,7 @@ impl Panel {
             return;
         }
         match self.pane {
-            Pane::Left => m.toggle_panel(self.key),
-            Pane::Right => {
-                m.layout.right_panel = m.layout.right_panel.is_none().then(|| self.key.into())
-            }
+            Pane::Left | Pane::Right => m.toggle_panel(self.key),
             Pane::Plot => s.dispatch(Action::SetPlot(!s.model.layout.plotter_open)),
             Pane::Composer => m.layout.composer_open = !m.layout.composer_open,
             Pane::Terminal => unreachable!("the terminal has no toggle"),
@@ -318,7 +323,7 @@ pub(super) fn panel_key(e: &KeyEvent) -> Option<Panel> {
         return None;
     }
     let Key::Text(text) = &e.key else { return None };
-    let [digit @ b'1'..=b'8'] = text.as_bytes() else {
+    let [digit @ b'1'..=b'9'] = text.as_bytes() else {
         return None;
     };
     Some(PANELS[usize::from(*digit - b'1')])

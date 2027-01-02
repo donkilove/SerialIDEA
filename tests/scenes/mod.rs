@@ -42,7 +42,12 @@ pub const SCENES: &[Scene] = &[
     ("alert", alert),
     ("monitor", monitor),
     ("commands", |s| panel(s, "commands")),
-    ("highlights", |s| panel(s, "highlights")),
+    ("highlights", |s| {
+        dashboard(s);
+        s.model.layout.right_panel = Some("highlights".into());
+        s.model.layout.right_width = 320;
+        s.model.layout.plotter_open = false;
+    }),
     ("sequence", |s| panel(s, "sequence")),
     ("transfer", |s| panel(s, "transfer")),
     ("send-hex", |s| compose(s, 'H', "01 03 00 00 00 0A")),

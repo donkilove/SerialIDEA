@@ -29,7 +29,6 @@ pub fn left(m: &Model, width: f32, height: f32) -> El {
         "commands" => ("指令库", library::commands(m)),
         "autoreply" => ("自动应答", library::replies(m)),
         "sequence" => ("指令序列", library::sequences(m)),
-        "highlights" => ("终端高亮", library::highlights(m)),
         "transfer" => ("文件与抓包", files::panel(m)),
         _ => ("串口与参数", ports::view(m, height)),
     };
@@ -46,12 +45,23 @@ pub fn left(m: &Model, width: f32, height: f32) -> El {
     header = header.child(tool("collapse-left", "收起侧栏", &MINUS, false).on_press(
         |s: &mut Workbench| {
             s.model.layout.left_panel = None;
-            s.model.editor = None;
+            s.model.group_rename = None;
+            if s.model
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.owner != "highlights")
+            {
+                s.model.editor = None;
+            }
         },
     ));
     let content = content.key(format!(
         "panel-{p}-{}",
-        if m.editor.is_some() { "edit" } else { "view" }
+        if library::editing(m, p) {
+            "edit"
+        } else {
+            "view"
+        }
     ));
     let mut panel = col()
         .key("left-panel")
@@ -102,6 +112,41 @@ pub fn left(m: &Model, width: f32, height: f32) -> El {
         panel = panel.child(file_row);
     }
     panel.child(content)
+}
+
+pub fn right(m: &Model, width: f32) -> El {
+    if m.layout.right_panel.as_deref() == Some("highlights") {
+        let header = heading("终端高亮").child(spacer()).child(
+            tool("collapse-right", "收起侧栏", &CLOSE, false).on_press(|s: &mut Workbench| {
+                s.model.layout.right_panel = None;
+                s.model.highlight_filter = None;
+                if s.model
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.owner == "highlights")
+                {
+                    s.model.editor = None;
+                }
+            }),
+        );
+        let content = library::highlights(m).key(format!(
+            "panel-highlights-{}",
+            if library::editing(m, "highlights") {
+                "edit"
+            } else {
+                "view"
+            }
+        ));
+        return col()
+            .key("right-panel")
+            .w(width)
+            .h_full()
+            .fill(c(SURFACE))
+            .clip_rounded(8.)
+            .child(header)
+            .child(content);
+    }
+    inspector(m, width)
 }
 
 pub fn inspector(m: &Model, width: f32) -> El {

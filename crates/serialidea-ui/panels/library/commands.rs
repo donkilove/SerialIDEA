@@ -23,6 +23,7 @@ fn command_editor(m: &mut Model, i: Option<usize>) {
         )
     };
     let mut e = Editor::new(i, &[name, group, payload]);
+    e.owner = "commands";
     e.wire = Some(wire);
     e.shortcut_slot = shortcut_slot;
     m.open_library_form(e);
@@ -57,7 +58,7 @@ fn groups<'a>(commands: &'a [CommandPreset], query: &str) -> Vec<(&'a str, Vec<u
 }
 
 pub fn commands(m: &Model) -> El {
-    if let Some(e) = active_form(m) {
+    if let Some(e) = active_form_for(m, "commands") {
         return form(
             m,
             e,
@@ -122,21 +123,54 @@ pub fn commands(m: &Model) -> El {
                 s.model.close_library_form();
             });
         }
-        let mut group_row = line().key(format!("group-row-{group_key}")).child(header);
-        let group_el = if first_idx.is_some() {
-            let pos = sortable_pos;
-            sortable_pos += 1;
-            group_row = group_row.child(drag_handle(
-                m,
-                "group",
-                &sortable_first,
-                pos,
-                34.,
-                Action::MoveGroup,
-            ));
-            with_drop_bar(m, "group", pos, group_row)
+        let renaming = m
+            .group_rename
+            .as_ref()
+            .filter(|(is_reply, old, _)| !*is_reply && old == group);
+        let group_el = if let Some((_, _, edit)) = renaming {
+            if first_idx.is_some() {
+                sortable_pos += 1;
+            }
+            line()
+                .key(format!("group-row-{group_key}"))
+                .child(group_rename_bar(false, group, edit))
         } else {
-            group_row
+            let mut group_row = line().key(format!("group-row-{group_key}")).child(header);
+            if let Some(first) = first_idx {
+                if group != DEFAULT_COMMAND_GROUP {
+                    let rename_target = group.to_owned();
+                    group_row = group_row.child(
+                        tool(
+                            &format!("rename-group-{first}"),
+                            "重命名指令集",
+                            &PEN,
+                            false,
+                        )
+                        .size(22., 24.)
+                        .on_press(move |s: &mut Workbench, tx: &mut Tx| {
+                            s.model.group_rename = Some((
+                                false,
+                                rename_target.clone(),
+                                rune::TextEdit::new(&rename_target),
+                            ));
+                            tx.focus("group-rename-input", true);
+                        }),
+                    );
+                }
+                let pos = sortable_pos;
+                sortable_pos += 1;
+                group_row = group_row.child(drag_handle(
+                    m,
+                    "group",
+                    &sortable_first,
+                    pos,
+                    34.,
+                    Action::MoveGroup,
+                ));
+                with_drop_bar(m, "group", pos, group_row)
+            } else {
+                group_row
+            }
         };
         body = body
             .child(hline().key(format!("group-divider-{group_key}")))

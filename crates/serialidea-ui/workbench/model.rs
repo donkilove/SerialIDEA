@@ -62,11 +62,13 @@ pub enum Action {
     DeleteCommand(usize),
     MoveCommand(usize, usize),
     MoveGroup(usize, usize),
+    RenameCommandGroup(String, String),
     SaveRule,
     DeleteRule(usize),
     MoveRule(usize, usize),
     ToggleRuleGroup(String),
     MoveRuleGroup(usize, usize),
+    RenameRuleGroup(String, String),
     SaveHighlight,
     ToggleHighlight(usize),
     DeleteHighlight(usize),
@@ -153,6 +155,7 @@ pub struct Counters {
 }
 #[derive(Default)]
 pub struct Editor {
+    pub owner: &'static str,
     pub index: Option<usize>,
     pub fields: Vec<TextEdit>,
     pub mode: usize,
@@ -234,6 +237,8 @@ pub struct Model {
     pub palette: Option<TextEdit>,
     pub picker: Option<&'static str>,
     pub editor: Option<Editor>,
+    pub highlight_filter: Option<TextEdit>,
+    pub group_rename: Option<(bool, String, TextEdit)>,
     pub reply_group: Option<String>,
     pub current_sequence: usize,
     pub sequence_detail: bool,
@@ -265,8 +270,33 @@ impl Model {
         self.tab_mut().sync_filter(false)
     }
     pub fn toggle_panel(&mut self, panel: &str) {
-        self.editor = None;
         self.picker = None;
+        if matches!(panel, "inspector" | "highlights") {
+            if self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.owner == "highlights")
+            {
+                self.editor = None;
+            }
+            if panel != "highlights" || self.layout.right_panel.as_deref() == Some("highlights") {
+                self.highlight_filter = None;
+            }
+            self.layout.right_panel = if self.layout.right_panel.as_deref() == Some(panel) {
+                None
+            } else {
+                Some(panel.into())
+            };
+            return;
+        }
+        self.group_rename = None;
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.owner != "highlights")
+        {
+            self.editor = None;
+        }
         if panel != "autoreply" || self.layout.left_panel.as_deref() == Some("autoreply") {
             self.reply_group = None;
         }

@@ -21,9 +21,13 @@ pub fn handle(manager: &SessionManager, m: &mut Model, action: Action) -> Result
             m.use_command(i);
             Ok(())
         }
-        SaveCommand | DeleteCommand(_) | MoveCommand(..) | MoveGroup(..) => commands(m, action),
+        SaveCommand
+        | DeleteCommand(_)
+        | MoveCommand(..)
+        | MoveGroup(..)
+        | RenameCommandGroup(..) => commands(m, action),
         Rule(_) | SaveRule | DeleteRule(_) | MoveRule(..) | ToggleRuleGroup(_)
-        | MoveRuleGroup(..) => replies(manager, m, action),
+        | MoveRuleGroup(..) | RenameRuleGroup(..) => replies(manager, m, action),
         ToggleHighlight(_) | SaveHighlight | DeleteHighlight(_) | MoveHighlight(..)
         | ResetHighlights => highlights(m, action),
         SelectSequence(_) | SaveSequence | DeleteSequence(_) | MoveSequence(..) | AddStep
@@ -46,6 +50,7 @@ pub fn handle(manager: &SessionManager, m: &mut Model, action: Action) -> Result
 fn commands(m: &mut Model, action: Action) -> Result<(), String> {
     let mut commands = m.commands.clone();
     let mut expand_group: Option<String> = None;
+    let mut renamed_group: Option<(String, String)> = None;
     match action {
         Action::DeleteCommand(i) => remove(&mut commands, i)?,
         Action::MoveCommand(i, j) => {
@@ -72,6 +77,27 @@ fn commands(m: &mut Model, action: Action) -> Result<(), String> {
                 groups.insert(to, moved);
                 commands.sort_by_cached_key(|c| groups.iter().position(|g| g == &c.group));
             }
+        }
+        Action::RenameCommandGroup(old, new) => {
+            if old == settings::DEFAULT_COMMAND_GROUP {
+                return Err("默认指令集不可重命名".into());
+            }
+            let target = name(&new, "")?;
+            if target == old {
+                m.group_rename = None;
+                return Ok(());
+            }
+            let mut found = false;
+            for command in &mut commands {
+                if command.group == old {
+                    command.group = target.clone();
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(STALE.into());
+            }
+            renamed_group = Some((old, target));
         }
         Action::SaveCommand => {
             let e = editor(m, 3)?;
@@ -106,6 +132,14 @@ fn commands(m: &mut Model, action: Action) -> Result<(), String> {
         settings::save_commands(&commands).map_err(|e| format!("保存指令库失败：{e}"))?;
     }
     m.commands = commands;
+    if let Some((old, target)) = renamed_group {
+        m.group_rename = None;
+        if let Some(editor) = &mut m.editor
+            && editor.expanded_groups.remove(&old)
+        {
+            editor.expanded_groups.insert(target);
+        }
+    }
     if let Some(editor) = &mut m.editor {
         editor.expanded_groups.retain(|g| {
             g == settings::DEFAULT_COMMAND_GROUP || m.commands.iter().any(|c| &c.group == g)
@@ -120,6 +154,7 @@ fn commands(m: &mut Model, action: Action) -> Result<(), String> {
 fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<(), String> {
     let mut rules = m.rules.clone();
     let mut open_group: Option<String> = None;
+    let mut renamed_group: Option<(String, String)> = None;
     match action {
         Action::Rule(i) => {
             let r = rules.get_mut(i).ok_or(STALE)?;
@@ -172,6 +207,34 @@ fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<()
                 rules.sort_by_cached_key(|r| groups.iter().position(|g| g == &r.group));
             }
         }
+        Action::RenameRuleGroup(old, new) => {
+            if old == settings::DEFAULT_RULE_GROUP {
+                return Err("默认规则集不可重命名".into());
+            }
+            let target = name(&new, "")?;
+            if target == old {
+                m.group_rename = None;
+                return Ok(());
+            }
+            let target_enabled = rules
+                .iter()
+                .find(|r| r.group == target)
+                .map(|r| r.group_enabled);
+            let mut found = false;
+            for rule in &mut rules {
+                if rule.group == old {
+                    rule.group = target.clone();
+                    if let Some(enabled) = target_enabled {
+                        rule.group_enabled = enabled;
+                    }
+                    found = true;
+                }
+            }
+            if !found {
+                return Err(STALE.into());
+            }
+            renamed_group = Some((old, target));
+        }
         Action::SaveRule => {
             let e = editor(m, 5)?;
             let id = id_for(&rules, e.index, "ar", |r| &r.id)?;
@@ -222,6 +285,12 @@ fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<()
         tab.hits.retain(|id, _| rules.iter().any(|r| &r.id == id));
     }
     m.rules = rules;
+    if let Some((old, target)) = renamed_group {
+        m.group_rename = None;
+        if m.reply_group.as_deref() == Some(old.as_str()) {
+            m.reply_group = Some(target);
+        }
+    }
     if let Some(group) = open_group {
         m.reply_group = Some(group);
     } else if let Some(current) = &m.reply_group

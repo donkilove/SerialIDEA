@@ -491,3 +491,120 @@ fn running_sequence_keeps_stop_reachable_and_rejects_mutations_across_tabs() {
     let (_, summary) = rt.find("sequence-stats").unwrap();
     assert!(second_status + 20. < summary);
 }
+
+#[test]
+fn inline_group_rename_works_and_merges_for_command_sets_and_rule_sets() {
+    // 1. Command sets: rename AT 调试 -> 调试集, preserving expanded state, then merge into Modbus RTU.
+    let mut rt = panel("commands", (1280., 800.));
+    click(&mut rt, "group-0");
+    assert!(
+        rt.state
+            .model
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.expanded_groups.contains("AT 调试"))
+    );
+    let set_rename = |rt: &mut Runtime<Workbench>, value: &str| {
+        rt.update(|s, _| {
+            s.model.group_rename.as_mut().unwrap().2.replace_text(value);
+        });
+        rt.frame(1. / 60.);
+    };
+    click(&mut rt, "rename-group-0");
+    assert!(rt.find("group-rename-input").is_some());
+    set_rename(&mut rt, "调试集");
+    click(&mut rt, "group-rename-ok");
+    assert!(rt.state.model.group_rename.is_none());
+    assert_eq!(rt.state.model.commands[0].group, "调试集");
+    assert_eq!(rt.state.model.commands[1].group, "调试集");
+    assert!(
+        rt.state
+            .model
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.expanded_groups.contains("调试集"))
+    );
+    // Merge into existing Modbus RTU group.
+    click(&mut rt, "rename-group-0");
+    set_rename(&mut rt, "Modbus RTU");
+    click(&mut rt, "group-rename-ok");
+    assert!(
+        rt.state
+            .model
+            .commands
+            .iter()
+            .all(|c| c.group == "Modbus RTU")
+    );
+    // Built-in default command set cannot be renamed.
+    rt.update(|s, _| {
+        s.dispatch(Action::RenameCommandGroup(
+            "默认指令集".into(),
+            "新默认".into(),
+        ));
+        assert!(s.model.note.contains("默认指令集不可重命名"));
+    });
+
+    // 2. Reply rule sets: rename from Level 1, then rename from Level 2 and merge into Modbus RTU.
+    let mut rt = panel("autoreply", (1280., 800.));
+    click(&mut rt, "rename-reply-group-0");
+    set_rename(&mut rt, "串口应答");
+    click(&mut rt, "group-rename-ok");
+    assert_eq!(rt.state.model.rules[0].group, "串口应答");
+    // Drill into 串口应答 and rename from Level 2 header into Modbus RTU (which is disabled).
+    rt.update(|s, _| s.model.rules[1].group_enabled = false);
+    rt.frame(1. / 60.);
+    click(&mut rt, "reply-group-0");
+    assert_eq!(rt.state.model.reply_group.as_deref(), Some("串口应答"));
+    click(&mut rt, "rename-reply-group-current");
+    set_rename(&mut rt, "Modbus RTU");
+    click(&mut rt, "group-rename-ok");
+    assert_eq!(rt.state.model.reply_group.as_deref(), Some("Modbus RTU"));
+    assert!(
+        rt.state
+            .model
+            .rules
+            .iter()
+            .all(|r| r.group == "Modbus RTU" && !r.group_enabled)
+    );
+    // Built-in default rule set cannot be renamed.
+    rt.update(|s, _| {
+        s.dispatch(Action::RenameRuleGroup(
+            "默认规则集".into(),
+            "新默认".into(),
+        ));
+        assert!(s.model.note.contains("默认规则集不可重命名"));
+    });
+}
+
+#[test]
+fn right_sidebar_highlights_coexists_with_left_panel_and_color_dropdown() {
+    let mut rt = panel("commands", (1280., 800.));
+    click(&mut rt, "highlights");
+    assert_eq!(
+        rt.state.model.layout.left_panel.as_deref(),
+        Some("commands")
+    );
+    assert_eq!(
+        rt.state.model.layout.right_panel.as_deref(),
+        Some("highlights")
+    );
+    assert!(rt.find("left-panel").is_some());
+    assert!(rt.find("right-panel").is_some());
+
+    // Filtering highlights does not affect left-panel commands.
+    click(&mut rt, "hl-filter");
+    text(&mut rt, "hl-query", "WARN");
+    assert!(rt.find("hl-1").is_some());
+    assert!(rt.find("hl-0").is_none());
+    assert!(rt.find("group-0").is_some());
+    click(&mut rt, "hl-filter");
+
+    // Editing a highlight rule on the right opens color dropdown without turning left panel into a form.
+    click(&mut rt, "edit-hl-0");
+    assert!(rt.find("group-0").is_some());
+    click(&mut rt, "edit-mode");
+    assert!(rt.find("form-choice-menu").is_some());
+    click(&mut rt, "edit-mode-2");
+    click(&mut rt, "submit-edit");
+    assert_eq!(rt.state.model.tab().highlights.rules[0].color, "green");
+}

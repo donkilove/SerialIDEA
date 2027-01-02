@@ -112,9 +112,9 @@ fn matches(m: &Model) -> Vec<Entry> {
     );
     add("1", "新建会话", "操作", "Ctrl+T", &PLUS, New);
     for (i, panel) in PANELS.iter().enumerate() {
-        let name = match panel.pane {
-            Pane::Plot => "实时波形示波器",
-            Pane::Right => "帧检查器 · 字节检查",
+        let name = match panel.key {
+            "scope" => "实时波形示波器",
+            "inspector" => "帧检查器 · 字节检查",
             _ => panel.name,
         };
         add(

@@ -277,7 +277,7 @@ pub(super) fn form(
 
 pub(crate) fn form_menu(m: &Model, popup: &Popup) -> El {
     let dismiss = |s: &mut Workbench| s.model.shell.dismiss_popup();
-    let Some(ed) = active_form(m) else {
+    let Some(ed) = m.editor.as_ref().filter(|e| e.is_form()) else {
         return rune::el();
     };
     match popup {
@@ -509,7 +509,7 @@ pub(crate) fn form_menu(m: &Model, popup: &Popup) -> El {
                 .child(list)
         }
         Popup::FormChoice => {
-            let is_hl = m.layout.left_panel.as_deref() == Some("highlights");
+            let is_hl = ed.owner == "highlights" || (ed.owner.is_empty() && ed.fields.len() == 1);
             let (title, choices): (&str, &[&str]) = if is_hl {
                 ("高亮颜色", &rules::COLORS)
             } else {
@@ -525,7 +525,14 @@ pub(crate) fn form_menu(m: &Model, popup: &Popup) -> El {
                 let active = ed.mode == idx;
                 let mut item = button(format!("edit-mode-{idx}"), name, active)
                     .w_full()
-                    .h(28.)
+                    .h(28.);
+                if is_hl
+                    && let Some(color_key) = Editor::COLORS.get(idx)
+                    && let Some(hc) = serialidea_core::highlight::HighlightColor::parse(color_key)
+                {
+                    item = item.child(dot(highlight(hc)));
+                }
+                item = item
                     .child(small(name, if active { TEXT } else { SOFT }))
                     .child(spacer());
                 if active {

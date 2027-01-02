@@ -270,10 +270,15 @@ fn layout_menu(m: &Model) -> El {
         .w(218.)
         .modal(true, dismiss)
         .child(line().h(28.).px(8.).child(bold("面板布局")));
+    let right_title = if m.layout.right_panel.as_deref() == Some("highlights") {
+        "终端高亮"
+    } else {
+        "帧检查器"
+    };
     for (id, name, pane) in [
         ("terminal", "终端", Pane::Terminal),
         ("left", "左侧工具面板", Pane::Left),
-        ("right", "帧检查器", Pane::Right),
+        ("right", right_title, Pane::Right),
         ("plot", "实时波形", Pane::Plot),
         ("composer", "发送器", Pane::Composer),
     ] {
@@ -541,7 +546,7 @@ fn rail(m: &Model, left: bool) -> El {
             .child(control(5))
             .child(control(3))
     } else {
-        rail.child(control(4))
+        rail.child(control(4)).child(control(8))
     }
 }
 
@@ -788,7 +793,7 @@ fn workspace(m: &Model, g: &Geometry) -> El {
         return center
             .gap(5.)
             .child(tabs(m, g.width).clip_rounded(8.))
-            .child(panels::inspector(m, g.right).h(0.).min_h(0.).grow(1.));
+            .child(panels::right(m, g.right).h(0.).min_h(0.).grow(1.));
     }
     if g.terminal > 0. {
         center = center.child(
@@ -831,6 +836,11 @@ fn visible_popup(m: &Model) -> Option<&Popup> {
         Popup::Ending | Popup::Checksum => {
             m.layout.composer_open && shell::maximized(m).is_none_or(|p| p == Pane::Composer)
         }
+        Popup::Interval => {
+            m.layout.composer_open
+                && !m.tab().auto_send
+                && shell::maximized(m).is_none_or(|p| p == Pane::Composer)
+        }
         Popup::Timeout => {
             m.layout.left_panel.as_deref() == Some("ports")
                 && m.tab().cfg.frame_mode == 'I'
@@ -851,18 +861,28 @@ fn visible_popup(m: &Model) -> Option<&Popup> {
                 && m.tab().status == Status::Closed
                 && shell::maximized(m).is_none_or(|p| p == Pane::Left)
         }
-        Popup::PlotWindow => {
+        Popup::PlotProtocol | Popup::PlotWindow => {
             m.layout.plotter_open && shell::maximized(m).is_none_or(|p| p == Pane::Plot)
         }
         Popup::FormGroup
         | Popup::FormWireMode
         | Popup::FormWireEnding
         | Popup::FormWireCheck
-        | Popup::FormShortcut
-        | Popup::FormChoice => {
+        | Popup::FormShortcut => {
             m.editor.as_ref().is_some_and(crate::Editor::is_form)
                 && m.layout.left_panel.is_some()
                 && shell::maximized(m).is_none_or(|p| p == Pane::Left)
+        }
+        Popup::FormChoice => {
+            let is_hl = m.editor.as_ref().is_some_and(|e| e.owner == "highlights");
+            m.editor.as_ref().is_some_and(crate::Editor::is_form)
+                && if is_hl {
+                    m.layout.right_panel.as_deref() == Some("highlights")
+                        && shell::maximized(m).is_none_or(|p| p == Pane::Right)
+                } else {
+                    m.layout.left_panel.is_some()
+                        && shell::maximized(m).is_none_or(|p| p == Pane::Left)
+                }
         }
         _ => true,
     })
@@ -875,7 +895,12 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
         let g = Geometry::fit(m, w, h);
         let full = shell::maximized(m);
         let mut body = row().w_full().min_h(0.).grow(1.).child(rail(m, true));
-        if full.is_some() || m.tab().search_open || m.editor.is_some() || m.picker.is_some() {
+        if full.is_some()
+            || m.tab().search_open
+            || m.editor.is_some()
+            || m.group_rename.is_some()
+            || m.picker.is_some()
+        {
             // Rune handles IME and drag cancellation first. Otherwise a focused
             // text field would consume Escape to blur before our app shortcut.
             body = body
@@ -890,7 +915,7 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
         if full.is_none() && g.right > 0. {
             body = body
                 .child(splitter("right-split", Pane::Right, g.right))
-                .child(panels::inspector(m, g.right));
+                .child(panels::right(m, g.right));
         }
         let mut page = col()
             .w_full()
@@ -926,18 +951,28 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
             Some(Popup::Notice) => page.child(notice_popup(m)),
             Some(Popup::Ending) if g.composer > 0. => page.child(composer::ending_menu(m)),
             Some(Popup::Checksum) if g.composer > 0. => page.child(composer::checksum_menu(m)),
+            Some(Popup::Interval) if g.composer > 0. => page.child(composer::interval_menu(m)),
             Some(Popup::Timeout) if g.left > 0. => page.child(panels::timeout_menu(m)),
             Some(Popup::PortPicker) if g.left > 0. => page.child(panels::port_picker_menu(m)),
             Some(Popup::PortParam(key)) if g.left > 0. => page.child(panels::param_menu(m, key)),
+            Some(Popup::PlotProtocol) if g.plot > 0. => page.child(plotter::protocol_menu(m)),
             Some(Popup::PlotWindow) if g.plot > 0. => page.child(plotter::window_menu(m)),
             Some(
                 popup @ (Popup::FormGroup
                 | Popup::FormWireMode
                 | Popup::FormWireEnding
                 | Popup::FormWireCheck
-                | Popup::FormShortcut
-                | Popup::FormChoice),
+                | Popup::FormShortcut),
             ) if g.left > 0. => page.child(panels::form_menu(m, popup)),
+            Some(popup @ Popup::FormChoice)
+                if if m.editor.as_ref().is_some_and(|e| e.owner == "highlights") {
+                    g.right > 0.
+                } else {
+                    g.left > 0.
+                } =>
+            {
+                page.child(panels::form_menu(m, popup))
+            }
             Some(Popup::Exports(_)) if g.terminal > 0. && g.width >= terminal::FILE_TOOLS_WIDTH => {
                 page.child(export_menu(m))
             }
@@ -945,9 +980,11 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                 Popup::Exports(_)
                 | Popup::Ending
                 | Popup::Checksum
+                | Popup::Interval
                 | Popup::Timeout
                 | Popup::PortPicker
                 | Popup::PortParam(_)
+                | Popup::PlotProtocol
                 | Popup::PlotWindow
                 | Popup::FormGroup
                 | Popup::FormWireMode
@@ -985,6 +1022,8 @@ pub fn key(s: &mut Workbench, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Escape {
         if s.model.shell.popup.take().is_some() {
             return true;
+        } else if s.model.group_rename.is_some() {
+            s.model.group_rename = None;
         } else if s.model.editor.is_some() {
             s.model.editor = None;
         } else if s.model.picker.is_some() {
