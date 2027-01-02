@@ -322,10 +322,10 @@ fn tabs(m: &Model, width: f32) -> El {
         .scroll_x()
         .center_y();
     // Equal strides make the insertion point independent of port name, DPI
-    // and scroll offset. Reserve room for New, Maximize and Connect.
-    let tab_width = ((width - 104.) / m.tabs.len() as f32 - GAP)
+    // and scroll offset. Reserve room for New, Maximize, Connect and card padding.
+    let tab_width = ((width - 116.) / m.tabs.len() as f32 - GAP)
         .floor()
-        .clamp(126., 178.);
+        .clamp(122., 178.);
     let stride = tab_width + GAP;
     for (i, t) in m.tabs.iter().enumerate() {
         let active = i == m.active;
@@ -335,12 +335,12 @@ fn tabs(m: &Model, width: f32) -> El {
             .key(format!("tab-{i}"))
             .role("tab")
             .label(&name)
-            .size(tab_width, 32.)
+            .size(tab_width, 30.)
             .px(8.)
             .center_y()
             .gap(6.)
             .radius(6.)
-            .fill(c(if active { SURFACE } else { BG }))
+            .fill(c(if active { HEADER } else { SURFACE }))
             .hover(c(HOVER))
             .cursor(if dragging {
                 Cursor::Grabbing
@@ -361,7 +361,7 @@ fn tabs(m: &Model, width: f32) -> El {
         }
         if active {
             tab = tab.child(
-                el().absolute(7., 30.)
+                el().absolute(7., 28.)
                     .size(tab_width - 14., 2.)
                     .radius(1.)
                     .fill(c(BLUE)),
@@ -408,8 +408,13 @@ fn tabs(m: &Model, width: f32) -> El {
         all = all.child(tab);
     }
     let new = tool_action("new", "新建会话  Ctrl+T", &PLUS, false, Action::New);
-    let bar = line().key("tabs").h(TABS_HEIGHT).gap(5.);
-    let bar = if width < 104. + m.tabs.len() as f32 * stride {
+    let bar = line()
+        .key("tabs")
+        .h(TABS_HEIGHT)
+        .px(6.)
+        .gap(5.)
+        .fill(c(SURFACE));
+    let bar = if width < 116. + m.tabs.len() as f32 * stride {
         bar.child(all).child(new)
     } else {
         bar.child(all.child(new))
@@ -767,25 +772,39 @@ fn footer(m: &Model, width: f32) -> El {
 
 fn workspace(m: &Model, g: &Geometry) -> El {
     let full = shell::maximized(m);
-    let mut center = col()
-        .key("workspace")
-        .min_w(0.)
-        .grow(1.)
-        .h_full()
-        .child(tabs(m, g.width));
+    let mut center = col().key("workspace").min_w(0.).grow(1.).h_full();
     if full == Some(Pane::Left) {
-        return center.child(
-            panels::left(m, g.left, g.panel_height)
-                .h(0.)
-                .min_h(0.)
-                .grow(1.),
-        );
+        return center
+            .gap(5.)
+            .child(tabs(m, g.width).clip_rounded(8.))
+            .child(
+                panels::left(m, g.left, g.panel_height)
+                    .h(0.)
+                    .min_h(0.)
+                    .grow(1.),
+            );
     }
     if full == Some(Pane::Right) {
-        return center.child(panels::inspector(m, g.right).h(0.).min_h(0.).grow(1.));
+        return center
+            .gap(5.)
+            .child(tabs(m, g.width).clip_rounded(8.))
+            .child(panels::inspector(m, g.right).h(0.).min_h(0.).grow(1.));
     }
     if g.terminal > 0. {
-        center = center.child(terminal::view(m, g.width, g.terminal));
+        center = center.child(
+            col()
+                .key("session-card")
+                .w_full()
+                .min_h(0.)
+                .grow(1.)
+                .clip_rounded(8.)
+                .fill(c(INPUT))
+                .child(tabs(m, g.width))
+                .child(hline())
+                .child(terminal::view(m, g.width, g.terminal)),
+        );
+    } else {
+        center = center.gap(5.).child(tabs(m, g.width).clip_rounded(8.));
     }
     if g.plot > 0. {
         if full.is_none() {

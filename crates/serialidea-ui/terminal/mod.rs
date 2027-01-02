@@ -396,7 +396,6 @@ pub fn view(m: &Model, width: f32, height: f32) -> El {
         .min_h(0.)
         .grow(1.)
         .fill(c(INPUT))
-        .clip_rounded(8.)
         .child(toolbar(m, width))
         .child(hline());
     if t.search_open {
