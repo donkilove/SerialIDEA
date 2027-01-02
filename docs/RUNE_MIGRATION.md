@@ -1,6 +1,6 @@
 # SerialIDEA 原生工作台与模拟串口
 
-自 `V0.0.5` 起，`main` 使用 Rune 原生工作台。迁移以 [V0.0.4](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.4) 为对照基线。原生版、模拟设备和原 Tauri 版共用 `serialidea-core`。旧版的 `src/` 与 `src-tauri/` 暂时保留，方便对照同一份输入数据和配置。
+自 `V0.0.5` 起，`main` 使用 Rune 原生工作台。迁移以 [V0.0.4](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.4) 为对照基线。原生版与模拟设备均基于 `serialidea-core`；旧版 Tauri 前端（`src/` 与 `src-tauri/`）已从 `main` 退役清理，历史源码与二进制归档在标签 `V0.0.4`。
 
 ## 五分钟体验
 
@@ -79,7 +79,7 @@ cargo run --locked -p serialidea-app -- --simulate=all
 | `crates/serialidea-ui/panels/`、`components/`、`theme/` | 功能面板、公共控件、图标、字体与颜色 |
 | `tests/scenes/`、`tests/scripts/`、`tests/fixtures/` | 场景入口和验收清单、输入脚本及端到端测试、固定串口样本 |
 
-默认工作区成员为三个原生 crate。`cargo test --locked` 使用默认成员。`.\scripts\check.ps1` 额外验证旧前端和整个工作区，需预先安装旧版的 npm 依赖。
+工作区包含三个纯 Rust 原生 crate（`serialidea-core`、`serialidea-ui`、`serialidea-app`）。`cargo test --locked` 与 `.\scripts\check-rune.ps1` 无需任何 Node.js / npm 依赖。
 
 ### 数据保真与容量
 

@@ -11,7 +11,6 @@
 | 只验证 Rust | `cargo test --locked -- --test-threads=2` | 默认成员为 core、ui、app。手动硬件测试和千轮拔插默认忽略 |
 | 原生完整检查 | `.\scripts\check-rune.ps1 -KeepGoing` | 运行依赖树、格式、严格 Clippy、Rust、全部场景断言。场景失败后继续收集其余结果，最终仍以错误结束 |
 | 重放一组场景 | `.\scripts\check-rune.ps1 -ScenesOnly -Filter 'live-*','reconnect','try-wave'` | 构建 devtools 并按输出名筛选，使用通配符时保留引号 |
-| 回归旧版 | `.\scripts\check.ps1` | 需先准备旧版 npm 依赖，执行 Vitest、TypeScript、Vite 和整个 Rust 工作区检查 |
 | 检查提交消息 | `.\scripts\check-commits.ps1` | 只读核对约定生效后的中文提交，具体格式见 [AGENTS.md](../AGENTS.md) |
 | 测试并构建便携版 | `.\scripts\release-rune.ps1` | 见[发布核对表](RELEASE_CHECKLIST.md)，打包并检查依赖、启动、窗口和哈希 |
 

@@ -4,11 +4,10 @@ members = [
     "crates/serialidea-core",
     "crates/serialidea-ui",
     "crates/serialidea-app",
-    "src-tauri",
 ]
 default-members = ["crates/serialidea-app", "crates/serialidea-ui", "crates/serialidea-core"]
 
-# Native desktop release. The shared core and legacy Tauri client version independently.
+# Native desktop release. The shared core versions independently.
 [workspace.package]
 version = "0.0.5"
 
@@ -31,7 +30,7 @@ lto = true
 opt-level = "s"
 strip = true
 
-# Only scripts/build-rune.ps1 selects this profile. Keep Tauri on release.
+# Only scripts/build-rune.ps1 selects this profile.
 [profile.rune-portable]
 inherits = "release"
 # Required by Rune's per-window recovery hook.

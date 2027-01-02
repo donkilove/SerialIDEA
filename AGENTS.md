@@ -2,7 +2,7 @@
 
 ## 工作范围
 
-- `main` 默认开发和发布 Rust + Rune 原生工作台。新任务从当前主线建立短期分支，按模块开发和验证。旧版对照基线为 `V0.0.4`（`2a150f7b45f8d06c2350e344195280e2a07dba64`），保留 `src/`、`src-tauri/` 供回归对照。
+- `main` 默认开发和发布 Rust + Rune 原生工作台。新任务从当前主线建立短期分支，按模块开发和验证。旧版 Tauri 基线归档于标签 `V0.0.4`（`2a150f7b45f8d06c2350e344195280e2a07dba64`），`main` 已退役移除旧前端（`src/`）与 `src-tauri/`。
 - `serialidea-core` 负责串口和协议业务，`serialidea-ui` 负责 Rune 组件和视图状态，`serialidea-app` 负责生命周期、调度、持久化与平台集成。复用现有核心和历史配置格式。
 - 多代理协作时各自使用独立 worktree 与短期分支。仅修改分配的模块。共享接口有变化时先协调，交付时列出提交、文件、实测结果和剩余风险。由集成者统一合入、构建和验收。
 - 不在测试中连接用户的真实端口或覆盖用户的配置。优先使用 `--simulate`、独立的临时目录和确定性夹具。关闭测试自己创建的进程，避免影响用户实例。
@@ -31,8 +31,8 @@ type(scope): 中文动宾式摘要
 
 ## 校验
 
-按改动范围运行格式检查、受影响的 Rust 测试和严格 Clippy。原生全量检查使用 `scripts/check-rune.ps1`，便携构建使用 `scripts/build-rune.ps1`。会影响旧版共享核心的修改还应验证旧版构建与测试。对串口吞吐分别报告核心丢失、界面队列丢弃和有界历史淘汰。
+按改动范围运行格式检查、受影响的 Rust 测试和严格 Clippy。原生全量检查使用 `scripts/check-rune.ps1`，便携构建使用 `scripts/build-rune.ps1`。对串口吞吐分别报告核心丢失、界面队列丢弃和有界历史淘汰。
 
 ## 版本与发布
 
-原生应用、界面诊断和 Windows 版本资源使用根 `Cargo.toml` 的 `workspace.package.version`，更新时同步 `Cargo.lock`、README 与变更日志。旧版 Tauri 和共享核心独立编号。按 [发布核对表](docs/RELEASE_CHECKLIST.md) 从干净的主线提交构建。发布标签使用大写 `V` 前缀，附件沿用 `SerialIDEA-V<版本>-win-x64.exe` 和 `SHA256SUMS.txt`。
+原生应用、界面诊断和 Windows 版本资源使用根 `Cargo.toml` 的 `workspace.package.version`，更新时同步 `Cargo.lock`、README 与变更日志。共享核心独立编号。按 [发布核对表](docs/RELEASE_CHECKLIST.md) 从干净的主线提交构建。发布标签使用大写 `V` 前缀，附件沿用 `SerialIDEA-V<版本>-win-x64.exe` 和 `SHA256SUMS.txt`。

@@ -4,8 +4,8 @@
 
 ## 一　源码和构建
 
-1. 使用已经合入 `main` 且包含旧版基线 `V0.0.4` 的干净提交。核对根 `Cargo.toml` 中的原生版本号、变更日志和下载链接。构建期间不要修改源码。保留 `src/` 和 `src-tauri/` 供旧版回归。
-2. 在 64 位 PowerShell 下运行下列命令。若仅安装 Windows PowerShell 5.1，将示例中的 `pwsh` 改为 `powershell.exe`。需要 Windows SDK、MSVC x64 和仓库锁定的 Rust 工具链。涉及旧前端或共享核心时，另行安装 npm 依赖并运行 `scripts/check.ps1` 验证旧版。
+1. 使用已经合入 `main` 且包含历史基线 `V0.0.4` 的干净提交。核对根 `Cargo.toml` 中的原生版本号、变更日志和下载链接。构建期间不要修改源码。旧版 Tauri 源码归档于标签 `V0.0.4`。
+2. 在 64 位 PowerShell 下运行下列命令。若仅安装 Windows PowerShell 5.1，将示例中的 `pwsh` 改为 `powershell.exe`。需要 Windows SDK、MSVC x64 和仓库锁定的 Rust 工具链，无需 Node.js 依赖。
 3. 使用 `scripts/release-rune.ps1` 完整构建。脚本检查原生依赖、格式、严格 Clippy、Rust 测试、Rune 脚本、QA 自检、PE 导入、启动与私有桌面。若任一检查失败，先保留报告，再修复并完整重跑。
 
 ```powershell

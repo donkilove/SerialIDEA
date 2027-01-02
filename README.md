@@ -130,33 +130,15 @@ cargo test --locked
 # 在 Windows 桌面启动便携版，检查真实窗口、进程模块和正常退出
 .\scripts\smoke-rune.ps1 -Mode all -Seconds 30
 
-# 同时检查旧前端和整个 Rust 工作区，安装 npm 依赖后使用
-.\scripts\check.ps1
-
 # 可选：连接 TX/RX 短接的真实硬件串口执行 10 帧回环测试
 $env:SERIALIDEA_HW_PORT="COM10"
 $env:SERIALIDEA_HW_BAUD="9600"
 cargo test --locked -p serialidea-core hardware_loopback_round_trip -- --ignored --nocapture
 ```
 
-## 旧版 Tauri 对照运行
+## 旧版 Tauri 归档
 
-需要 Rust stable（MSVC）、Node.js 20+、Windows 10/11（内置 WebView2 Runtime）。
-
-```powershell
-npm install
-npm run tauri dev
-```
-
-也可构建旧版程序或 NSIS 安装包。
-
-```powershell
-# 仅构建 Tauri Release 可执行文件
-npx tauri build --no-bundle
-
-# 构建完整安装包（NSIS）
-npm run tauri build
-```
+旧版 Tauri + React 前端源码已从 `main` 退役移除，完整代码与历史构建永久归档于标签 [`V0.0.4`](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.4)。需要回退或对照时可直接下载该版本附件或检出 `V0.0.4` 标签。
 
 ## 文档与路线图
 
