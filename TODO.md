@@ -1,8 +1,6 @@
 # SerialIDEA TODO & 演进路线
 
-> 自 `V0.0.5` 起，`main` 默认提供 Rune 原生版。与旧版的功能对照见[功能矩阵](docs/FEATURE_MATRIX.md)。优先在授权设备上验证线路、物理拔插和持续收发，在目标系统检查 DPI、输入法与离线启动。版本交付以[发布核对表](docs/RELEASE_CHECKLIST.md)为准，包体大小作为后续优化指标。
->
-> 下方路线图保留 Tauri 版本的规划。部分条目已在原生版中实现。
+> 自 `V0.0.5` 起，`main` 为纯 Rust + Rune 原生桌面工作台（旧版 Tauri 归档于标签 `V0.0.4`）。完整能力与验收追踪见[功能矩阵](docs/FEATURE_MATRIX.md)。优先在授权设备上验证线路、物理拔插和持续收发，在目标系统检查 DPI、输入法与离线启动。版本交付以[发布核对表](docs/RELEASE_CHECKLIST.md)为准，包体大小作为后续优化指标。
 
 ---
 
@@ -15,7 +13,7 @@
   - 在现有「空闲超时合包（0–500 ms）」基础上增加分帧模式切换：`空闲超时` / `按换行符 \n` / `原始直出`。
   - 解决 MCU / Linux 串口日志在低波特率下多行粘包或长行被空闲超时切半的问题。
 - [x] **GBK / GB18030 中文编码显示**
-  - 终端文本视图支持 `UTF-8` 与 `GBK / GB18030` 切换（复用 WebView2 原生 `TextDecoder("gb18030")`，零额外包体积开销），解决工控板与国产 MCU 输出 GBK 中文乱码问题。
+  - 终端文本视图支持 `UTF-8` 与 `GBK / GB18030` 切换（由 Rust 核心 `encoding_rs` 流式解码并支持跨分包续接），解决工控板与国产 MCU 输出 GBK 中文乱码问题。
 - [x] **HEX + ASCII 双栏对照视图（Hexdump）**
   - 在 `UTF-8 / HEX / DEC` 基础上增加 `HEX+ASCII` 视图：左栏按字节显示十六进制，右栏同步显示可打印 ASCII（不可打印字节以 `.` 占位），便于分析混合协议帧。
 - [x] **发送历史记录与快捷键触发指令**
@@ -29,9 +27,9 @@
 ## P1 · 串口 IDE 核心进阶能力
 
 - [x] **实时波形绘图 / 串口示波器（Plotter）**
-  - 基于原生 HTML5 Canvas 实现轻量高帧率绘图（不引入重型图表库，保持 60fps 且体积可控）。
+  - 基于 Rust + Rune 原生矢量绘制实现轻量高频绘图（CPU 软渲染零 WebView2 / GPU 依赖）。
   - 支持解析常见串口数值格式：CSV（`12.3,45.6\n`）、键值对（`temp:25.4,vol:3.3\n`），以及兼容 VOFA+ 的 `FireWater` / `JustFloat` 协议。
-  - 支持工作区分屏/独立面板展示、多通道显隐、暂停与缩放、游标读数及导出 CSV。
+  - 支持工作区分屏展示、多通道显隐、暂停与滚轮缩放、双游标测距与导出 CSV/PNG。
 - [x] **自动应答规则引擎（Auto-Reply / Expect-Respond）**
   - 支持按文本/HEX/正则匹配接收帧，并按配置的延迟自动回复指定负载，方便上下位机联调与设备仿真。
 - [x] **指令序列与简易产测流（Command Sequence / Macro）**
@@ -46,10 +44,10 @@
 
 ## P2 · 按需扩展（保持克制）
 
+- [x] **暗色 / 浅色双主题切换**
+  - 在保留默认 OpenIDEA Dark 高对比度主题的基础上，补齐一套同等克制的 OpenIDEA Light 主题，适配实验室/车间强光场景（已于 `V0.0.5` 原生工作台落地并持久化至 `rune.json`）。
 - [ ] **TCP / UDP 网络调试会话标签**
-  - 将 `src-tauri/src/core/link.rs` 抽象为统一 `Transport` 接口，支持在多标签工作台内无缝创建 TCP Client / TCP Server / UDP 会话，复用终端、指令库与帧检查器。
-- [ ] **暗色 / 浅色双主题切换**
-  - 在保留默认 OpenIDEA Dark 高对比度主题的基础上，补齐一套同等克制的 OpenIDEA Light 主题，适配实验室/车间强光场景。
+  - 将 `crates/serialidea-core/src/link.rs` 抽象为统一 `Transport` 接口，支持在多标签工作台内无缝创建 TCP Client / TCP Server / UDP 会话，复用终端、指令库与帧检查器。
 - [ ] **XMODEM / YMODEM 文件传输协议**
   - 在现有原始二进制流式文件发送之外，按需支持嵌入式 Bootloader 常用的 XMODEM / YMODEM 分包校验传输。
 - [ ] **1.5 停止位与多硬件兼容性矩阵**

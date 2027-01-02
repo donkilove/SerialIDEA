@@ -11,8 +11,9 @@
 | 补查 3 | `b6b075ac319bc125951e7e7dc59e26601cfef47d`。异步发现后的选口、新建页和设备双击，见 1.4、2.1、2.2 |
 | 集成复测 | `8a6c0ba`。在上述基础上补齐换口保留、逐页高亮、异常恢复、重连通知、检查器和筛选恢复，加入 Windows 实窗与配置重启检查 |
 | 终端快捷操作 | `0bcfb31`。补齐终端工具栏抓包和导出菜单，见 6.3–6.4 |
+| 交互打磨与筛选恢复 | `44b42f4`、`d6a6691`。恢复宽窗三段式 `[全部 \| RX \| TX]` 方向筛选、统一左键弹出菜单、补齐右键高亮快捷开关与紧凑导出阈值（`680`） |
 
-旧版的 `src/`、`src-tauri/` 及验收清单保留原样。共享核心有变更。旧版行为按基线核对，分阶段的补查记录用于追溯。
+旧版 `src/` 与 `src-tauri/` 已于 `93e0b23` 从 `main` 退役移除，历史源码与二进制归档于标签 `V0.0.4`。共享核心与原生工作台持续在 `main` 演进，下方分阶段记录用于对照追溯。
 
 **已接** 表示已从界面或快捷键追到实现，**有差异** 表示行为、范围或入口有变化，**待实测** 表示仍需目标环境，**实窗通过** 仅适用于相应的 Windows 窗口操作。表中数字和字节是复测判据。每轮实际运行范围、环境及结果另见[测量记录](PERFORMANCE.md)。
 
@@ -25,7 +26,7 @@
 | 配置和交付 | 10.1–10.2 | 独立进程读写合成的旧配置并重启。便携版检查 PE、受限 PATH 启动、F5 与正常退出。窗口实际跨屏、目标机字体和离线环境见[发布核对表](RELEASE_CHECKLIST.md) |
 | 现场验收 | 1.1–1.2、2.1–2.5、3.4、7.2、9.1–9.2 | 仍需目视冷启、实体键盘与输入法、多屏 DPI、物理串口发现和占用、线路与流控、重开与拔插、真实协议设备连续运行 |
 
-旧版组件名对应 [src/features](../src/features/) 或 [src/layout](../src/layout/) 的同名 `.tsx` 文件。`App` 指 [App.tsx](../src/App.tsx)，`S` 指 [useWorkbenchStore.ts](../src/store/useWorkbenchStore.ts)。原生 `U/`、`A/`、`C/` 分别从 [serialidea-ui](../crates/serialidea-ui/)、[serialidea-app/src](../crates/serialidea-app/src/)、[serialidea-core/src](../crates/serialidea-core/src/) 起算，省略 `.rs`。`::` 后标出函数、类型或动作名。
+旧版组件名（归档于标签 `V0.0.4`）对应当时 `src/features/` 或 `src/layout/` 的同名 `.tsx` 文件，`App` 指 `src/App.tsx`，`S` 指 `src/store/useWorkbenchStore.ts`。原生 `U/`、`A/`、`C/` 分别从 [serialidea-ui](../crates/serialidea-ui/)、[serialidea-app/src](../crates/serialidea-app/src/)、[serialidea-core/src](../crates/serialidea-core/src/) 起算，省略 `.rs`。`::` 后标出函数、类型或动作名。
 
 ## 0　候选包、隔离环境与 12 个模拟口
 
@@ -164,12 +165,12 @@
 
 | 清单与旧版入口 | 状态 | 原生实现与差异 | 复测路径与判据 |
 | --- | --- | --- | --- |
-| 4.1 视图 `TerminalView` | 已接 | `U/terminal/mod::toolbar` 提供文本、HEX、HEX+ASCII、DEC、时间戳、全部/RX/TX。中央宽度不足 490 时单键轮换视图。方向需 310，编码、时间和高亮需 375，标准布局给中央区至少留 380 | `fast` 积累数百帧，最小窗同时开左右栏，反复换视图及方向。用 LOOP 混发控制字节和 ASCII，核双列与复制 |
+| 4.1 视图 `TerminalView` | 已接 | `U/terminal/mod::toolbar` 提供文本、HEX、HEX+ASCII、DEC、时间戳，宽窗下提供三段式 `[全部 \| RX \| TX]` 方向筛选（窄窗自动折叠为轮换键）。中央宽度不足 490 时单键轮换视图；方向需 310，编码、时间和高亮需 375，标准布局给中央区至少留 380 | `fast` 积累数百帧，最小窗同时开左右栏，反复换视图及方向。用 LOOP 混发控制字节和 ASCII，核双列与复制 |
 | 4.2 在线分帧 `S.setFraming` | 有差异 | 分帧从终端移到 Alt+1。`U/panels/ports::view`、`C/session::set_framing`、`C/link::RxAssembler`。旧预设改为手输 0–5000 ms 后回车或应用，等待重连时也可更新 | LOOP 发 `61 0A 62 0A`，换行应拆成两帧，原始按读块，空闲 20 ms 合并间隔内数据，0 按原始输出。5001 应拒绝，纠正后重连查保留 |
 | 4.3 搜索 `src/lib/format.ts`、`App` | 已接 | `U/workbench/mod::show_search`、`U/terminal/filter::accepts`、`U/terminal/state::push`。重复 Ctrl+F 保留词，按方向过滤，可搜时间、RX/TX、正文和双列。支持正则、增量更新及上一条/下一条 | 搜时间戳片段，再用 `fast` 搜 `ERROR`。核命中帧数/来源帧数、滚过 4096 帧后的更新、Enter 和 Shift+Enter 定位。非法正则应有错误提示 |
 | 4.3 恢复全部 `TerminalView` | 已接 | `U/terminal/mod::restore_all` 在无匹配时提供“恢复显示全部”，清空关键字、正则与方向，保持当前冻结状态和搜索栏 | 选 RX 后搜不存在的词，点击恢复，核对 TX 和 RX 同时可见。冻结时仍为原有快照。完全空的日志与筛选零结果应有不同的引导 |
 | 3.5、4.3 跨包中文 | 已接 | `U/terminal/raw::RawText` 按 TX/RX 分开解码。原始分帧的文本视图将字符归到收齐字节的帧。普通词能跨包，终端正则逐帧匹配。旧终端按包解码 | `idle` 选 GBK，改原始再连接。前三次读到 `CE`、`C2 B6`、`C8 …`，应能搜“温度”定位到第三帧。切 HEX 或逐帧检查时保留原字节 |
-| 4.4 视口高亮 `TerminalView`、`S.resetHighlightRules` | 已接 | 终端笔形按钮打开左栏。`U/panels/library/rules::highlights`、`A/library::highlights` 校验、排序、重编译、恢复默认并开启。`U/terminal/packet::marked` 以彩色粗体标记匹配段 | 发 `ERROR WARN OK AA 55 TEMP=42`，核红、琥珀、绿。新增蓝色字面 `AA 55`、紫色正则 `TEMP=\d+`。拒绝 `(` 和 `(?<=a)b`。切单条和总开关、删除、恢复三组默认，快速滚动并换主题 |
+| 4.4 视口高亮 `TerminalView`、`S.resetHighlightRules` | 已接 | 终端笔形按钮左键打开左栏编辑、右键一键开关本页高亮。`U/panels/library/rules::highlights`、`A/library::highlights` 校验、排序、重编译、恢复默认并开启。`U/terminal/packet::marked` 以胶囊徽标与左侧色条标记匹配行 | 发 `ERROR WARN OK AA 55 TEMP=42`，核红、琥珀、绿。新增蓝色字面 `AA 55`、紫色正则 `TEMP=\d+`。拒绝 `(` 和 `(?<=a)b`。切单条和总开关、删除、恢复三组默认，快速滚动并换主题 |
 | 4.5 跟随与冻结 `S.toggleFreeze` | 已接 | `U/terminal/interaction::scrolled`、`toggle_follow`、`U/terminal/state::freeze`。上滚暂停跟随，回到底部恢复。冻结保留快照，后台继续收数 | `fast` 冻结并等待历史换一轮，画面应稳定，RX 仍增。拖选历史后恢复，开启跟随应回到最新帧。波形暂停另测 |
 | 4.5 复制与阅读 `S.copyLog` | 有差异 | 工具栏复制当前全部匹配帧，`U/terminal/state::format_rows` 给时间加方括号、末行也换行。`U/terminal/clipboard::context` 支持选区、HEX、转义 ASCII、原始字节 | 拖选或 Shift 扩选，列表获焦时 Ctrl+C 复制选区、Ctrl+A 全选。右键复制原始字节，纯文本粘贴为 HEX。Ctrl+B 加书签，F2/Shift+F2 导航。双击长帧展开，核尾部，Esc 返回 |
 | 4.5 清空 `S.clearLog` | 已接 | `C/session::clear_log`、`U/terminal/state::clear` 清除日志、冻结、选帧、书签、计数及速率。`A/events::apply` 过滤旧会话和清空前的迟到批次 | LOOP 收 A、冻结、连续清两次，再发 B 只见 B。另在高速流下重复，核旧帧不回流，波形有独立清空动作 |
@@ -220,8 +221,8 @@
 | --- | --- | --- | --- |
 | 6.1 载入文本 `S.loadTextIntoComposer` | 已接 | 发送器和 Alt+3 均可载入。`U/composer/files::FileTask::choose`、`A/files::Jobs::run`、`Loaded::apply` 异步读取 UTF-8 全文，保留模式及结束符，核对原会话、请求和草稿 | 从 HEX 模式载入中文多行，核完整内容和模式。取消、无效 UTF-8、载入中改稿或换设备均不得覆盖新输入。超过 64 KiB 的文本可载入，作为单个文本帧发送会超限 |
 | 6.2 流式发送 `ComposerPanel`、`TransferPanel` | 已接 | `U/composer/files::shortcuts`、`progress` 和 `U/panels/files::panel` 显示进度、停止。`C/link::file_chunk_size_for_baud`、`step_file_transfer` 分 256–4096 B 块直发原文件，跳过所有发送器附加项 | LOOP 发 50–200 KB 文件，观察进度、RX 回显和响应性。中途停止，再重发并比较抓包字节。若模拟已发完，专用低速回环口另验取消及状态释放 |
-| 6.3 持续抓包 `S.toggleCapture` | 已接 | 终端宽度达到 730 个逻辑像素时，可用工具栏按钮开始或停止抓包。Alt+3 始终提供抓包入口和目标路径，底栏显示状态。`C/link::record_received` 在分帧前持续写原始 RX | 选新文件，等“记录中”再发已知字节。收齐后停写，文件仅含 RX。另用 BURST 验超过 4096 帧仍连续写入，检查写入失败提示 |
-| 6.4 三种历史导出 `S.exportSessionLog` | 已接 | 旧 [commands.rs](../src-tauri/src/commands.rs) 的 `export_log` 和原生 `A/files::write_log` 均读取核心历史。终端导出菜单与 Alt+3 共用四个导出操作。三种历史格式为完整 TXT、仅 RX 文本、仅 RX BIN。Ctrl+K 提供完整 TXT 和 RX BIN | 三种均取确认路径时核心最近 **4096 帧**，先按收发合计截取，再筛 RX。终端冻结、方向、搜索和界面跳批不限定此范围。需要长时完整 RX 时用 6.3 |
+| 6.3 持续抓包 `S.toggleCapture` | 已接 | 终端宽度达到 680 个逻辑像素时，可用工具栏按钮开始或停止抓包。Alt+3 始终提供抓包入口和目标路径，底栏显示状态。`C/link::record_received` 在分帧前持续写原始 RX | 选新文件，等“记录中”再发已知字节。收齐后停写，文件仅含 RX。另用 BURST 验超过 4096 帧仍连续写入，检查写入失败提示 |
+| 6.4 三种历史导出 `S.exportSessionLog` | 已接 | 旧版 `src-tauri/src/commands.rs`（`V0.0.4` 归档）的 `export_log` 和原生 `A/files::write_log` 均读取核心历史。终端导出菜单与 Alt+3 共用四个导出操作。三种历史格式为完整 TXT、仅 RX 文本、仅 RX BIN。Ctrl+K 提供完整 TXT 和 RX BIN | 三种均取确认路径时核心最近 **4096 帧**，先按收发合计截取，再筛 RX。终端冻结、方向、搜索和界面跳批不限定此范围。需要长时完整 RX 时用 6.3 |
 | 6.4 当前视图与编码 `S.copyLog` | 已接 | 新增“当前视图 · TXT”，用 `U/terminal/state::view_snapshot` 固定确认时的筛选与冻结范围，在后台逐行写出。历史 TXT 使用 `C/codec::text_lines`，按当前视图、时间和解码设置写 UTF-8。原始文本对两个方向分别续接多字节字符 | 用 3.5 的“温度”复核两种 TXT 与界面，再按 `CE`、`C2 B6`、`C8` 分三次收发，核字符出现在补齐的帧。BIN 应逐字节保留 `CE C2 B6 C8` |
 | 补充　对话框与退出 | 已接 | `U/composer/files::FileTask::choose` 生成带时间戳的默认名，校验设备变化与重连次数。`A/files::Jobs::run` 复核页和连接代次，`export` 先写临时文件再替换，`Jobs::drop` 等待后台任务 | 实窗验取消、中文路径、同名覆盖和不可写目录。确认前切换到另一页或重连，旧回调应拒绝。导出确认后立即清空、关页或退出，文件应保留确认时快照 |
 

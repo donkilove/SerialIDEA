@@ -2,6 +2,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格记录主要变更。
 
+## [Unreleased]
+
+### Changed
+- **终端与工作台交互全面优化**：宽窗恢复三段式 `[全部 | RX | TX]` 方向筛选（窄窗自动折叠为轮换键）；统一 `ending`、`checksum`、`timeout-presets` 为左键弹出式主题菜单并修复波特率下拉切换；终端高亮升级为胶囊徽标与左侧色条，支持右键快捷开关本页高亮；优化标题栏连接/断开对比度、窄窗定时发送激活图标与检查器排版，并将终端工具栏抓包/导出按钮显示阈值由 `730` 下调至 `680`。
+- **仓库收敛为纯 Rust 工作区**：退役并移除旧版 Tauri + React 前端（`src/`、`src-tauri/`、`package.json`、`vite.config.ts` 等），精简 `Cargo.lock` 并同步全部文档与验收清单；旧版基线永久归档于标签 [`V0.0.4`](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.4)。
+
 ## [V0.0.5](https://github.com/donkilove/SerialIDEA/releases/tag/V0.0.5) - 2027-01-01
 
 ### Windows 原生工作台

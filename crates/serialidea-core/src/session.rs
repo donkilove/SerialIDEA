@@ -18,9 +18,9 @@ use std::time::{Duration, Instant};
 
 /// UI-agnostic output sink for batched session events.
 ///
-/// Frontends (Tauri `Channel`, `iced` subscription channel, `mpsc::Sender`,
-/// CLI/test closures) implement this trait to receive `SessionBatch` updates
-/// without coupling `serialidea-core` to any UI framework.
+/// Frontends (Rune desktop event loop, `mpsc::Sender`, CLI/test closures)
+/// implement this trait to receive `SessionBatch` updates without coupling
+/// `serialidea-core` to any UI framework.
 pub trait BatchSink: Send + 'static {
     fn send(&self, batch: SessionBatch) -> Result<(), String>;
 }

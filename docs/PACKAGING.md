@@ -12,13 +12,13 @@ Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256
 
 可独立运行的文件是 `target\portable\serialidea-rune.exe`。构建脚本为 `x86_64-pc-windows-msvc` 启用静态 CRT，使用锁定依赖构建 `serialidea-app`。发布流程应直接读取上述路径。Cargo 中间产物位于 `target\x86_64-pc-windows-msvc\rune-portable`。
 
-便携配置 `rune-portable` 继承 `release` 的单代码生成单元、完整 LTO 和去符号，显式选择 `panic = "unwind"` 以启用 Rune 窗口内的异常恢复。默认用 `opt-level = "z"` 缩减代码段。CPU 渲染会持续使用软件光栅器，因此对 `rune-cpu-boot` 单独设 `opt-level = 3`。Tauri 的 `release` 仍使用 `"s"` 和 `panic = "abort"`。如需制作原生便携包，请使用发布脚本，普通 `cargo build --release` 沿用旧版配置。
+便携配置 `rune-portable` 继承 `release` 的单代码生成单元、完整 LTO 和去符号，显式选择 `panic = "unwind"` 以启用 Rune 窗口内的异常恢复。默认用 `opt-level = "z"` 缩减代码段。CPU 渲染会持续使用软件光栅器，因此对 `rune-cpu-boot` 单独设 `opt-level = 3`。默认 `[profile.release]` 使用 `"s"` 和 `panic = "abort"`，因此制作可交付的原生便携包时应始终使用发布/构建脚本（选择 `rune-portable`）。
 
 `build.json` 和 `release.json` 中的 `Bytes` 记录实际文件大小。当前优先保留窗口异常恢复、字体和原生系统对话框，不设包体发布门槛。完整发布与来源检查见[发布核对表](RELEASE_CHECKLIST.md)，各版本的实测结果见[测量记录](PERFORMANCE.md)。
 
 ## 版本与文件名
 
-从 `V0.0.5` 开始，原生应用和界面包继承根 [Cargo.toml](../Cargo.toml) 的 `workspace.package.version`。构建脚本将其中的版本号写入 Windows 文件与产品版本资源。共享核心和旧版 Tauri 保留独立的包版本。
+从 `V0.0.5` 开始，原生应用和界面包继承根 [Cargo.toml](../Cargo.toml) 的 `workspace.package.version`。构建脚本将其中的版本号写入 Windows 文件与产品版本资源。共享核心 `serialidea-core` 保留独立的包版本。
 
 本地文件名保持为 `serialidea-rune.exe`，便于脚本复用。对外发布时将已验证的文件复制为 `SerialIDEA-V<版本>-win-x64.exe`，校验文件中的名称也要一同更新。具体命令见[发布核对表](RELEASE_CHECKLIST.md)。
 
