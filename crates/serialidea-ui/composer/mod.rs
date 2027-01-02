@@ -119,10 +119,11 @@ fn toolbar(m: &Model, width: f32) -> El {
                 .on_press(move |s: &mut Workbench| s.model.tab_mut().select_send_mode(mode)),
         );
     }
-    let ending = match ENDINGS.get(t.cfg.ending) {
-        Some(_) if narrow && t.cfg.ending == 0 => "无",
-        Some(name) => name,
-        None => "无效",
+    let ending_full = ENDINGS.get(t.cfg.ending).copied().unwrap_or("无效");
+    let ending = if narrow && t.cfg.ending == 0 {
+        "无"
+    } else {
+        ending_full
     };
     let index = CHECKSUMS.iter().position(|x| x.0 == t.cfg.checksum);
     let checksum = index.map_or("无效", |i| CHECKSUMS[i].1);
@@ -162,32 +163,37 @@ fn toolbar(m: &Model, width: f32) -> El {
         .gap(if narrow { 3. } else { 4. })
         .child(modes)
         .child(
-            dropdown("ending", format!("行结束符 {ending}"), ending, ending_open)
-                .px(padding)
-                .help("点击选择行结束符（CRLF / LF / CR / 无）")
-                .on_press(|s: &mut Workbench| {
-                    s.model.shell.popup = if matches!(s.model.shell.popup, Some(Popup::Ending)) {
-                        None
-                    } else {
-                        Some(Popup::Ending)
-                    };
-                })
-                .on_secondary_press(|s: &mut Workbench, at, tx| {
-                    let cfg = &s.model.tab().cfg;
-                    let items = ENDINGS
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &name)| (i.to_string(), name));
-                    let menu = PopupMenu::picker(items, &cfg.ending.to_string());
-                    tx.popup_menu(menu, at, |s: &mut Workbench, pick, _| {
-                        if let Some(i) = pick
-                            .and_then(|v| v.parse::<usize>().ok())
-                            .filter(|&i| i < ENDINGS.len())
-                        {
-                            s.model.tab_mut().cfg.ending = i;
-                        }
-                    });
-                }),
+            dropdown(
+                "ending",
+                format!("行结束符 {ending_full}"),
+                ending,
+                ending_open,
+            )
+            .px(padding)
+            .help("点击选择行结束符（CRLF / LF / CR / 无）")
+            .on_press(|s: &mut Workbench| {
+                s.model.shell.popup = if matches!(s.model.shell.popup, Some(Popup::Ending)) {
+                    None
+                } else {
+                    Some(Popup::Ending)
+                };
+            })
+            .on_secondary_press(|s: &mut Workbench, at, tx| {
+                let cfg = &s.model.tab().cfg;
+                let items = ENDINGS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &name)| (i.to_string(), name));
+                let menu = PopupMenu::picker(items, &cfg.ending.to_string());
+                tx.popup_menu(menu, at, |s: &mut Workbench, pick, _| {
+                    if let Some(i) = pick
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .filter(|&i| i < ENDINGS.len())
+                    {
+                        s.model.tab_mut().cfg.ending = i;
+                    }
+                });
+            }),
         )
         .child(
             dropdown(
@@ -237,13 +243,22 @@ fn timer(t: &Tab, narrow: bool) -> El {
     } else {
         "定时发送"
     };
-    let mut timer = if narrow {
-        tool(
-            "auto-send",
-            label,
-            if t.auto_send { &STOP } else { &CLOCK },
-            t.auto_send,
-        )
+    let timer = if narrow {
+        let mut b = tip(button("auto-send", label, t.auto_send), label)
+            .size(28., 28.)
+            .px(0.)
+            .child(glyph(
+                if t.auto_send { &STOP } else { &CLOCK },
+                16.,
+                if t.auto_send { GREEN } else { SOFT },
+            ));
+        if t.auto_send {
+            b = b
+                .fill(c(GREEN).alpha(0.18))
+                .hover(c(GREEN).alpha(0.26))
+                .border(1., c(GREEN).alpha(0.55));
+        }
+        b
     } else {
         let mut b = button("auto-send", label, t.auto_send)
             .h(26.)
@@ -271,11 +286,6 @@ fn timer(t: &Tab, narrow: bool) -> El {
         }
         b
     };
-    if narrow && t.auto_send {
-        timer = timer
-            .fill(c(GREEN).alpha(0.18))
-            .border(1., c(GREEN).alpha(0.55));
-    }
     let timer = if t.auto_send || (t.connected() && t.file.is_none() && !t.running) {
         timer.on_press(|s: &mut Workbench| s.dispatch(Action::AutoSend))
     } else {

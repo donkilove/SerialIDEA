@@ -509,3 +509,34 @@ fn immediate_clear_close_and_exit_preserve_the_confirmed_export_snapshot() {
     fs::remove_file(path).unwrap();
     fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn baud_picker_timeout_presets_and_highlight_quick_toggle_work() {
+    let mut rt = app();
+    // Opening baud-options while another inline picker is open switches directly.
+    click(&mut rt, "bits");
+    assert_eq!(rt.state.model.picker, Some("bits"));
+    click(&mut rt, "baud-options");
+    assert_eq!(rt.state.model.picker, Some("baud-options"));
+    click(&mut rt, "baud-options-921600");
+    assert_eq!(rt.state.model.tab().baud.text, "921600");
+
+    // Idle timeout preset dropdown applies immediately without changing layout height.
+    click(&mut rt, "frame-I");
+    click(&mut rt, "timeout-presets");
+    assert!(rt.find("timeout-menu").is_some());
+    click(&mut rt, "timeout-100");
+    assert!(rt.find("timeout-menu").is_none());
+    assert_eq!(rt.state.model.tab().timeout.text, "100");
+    assert_eq!(rt.state.model.tab().cfg.frame_timeout_ms, 100);
+
+    // Right-clicking the terminal highlight icon toggles highlighting without replacing the sidebar.
+    let was_enabled = rt.state.model.tab().highlights.enabled;
+    assert_eq!(rt.state.model.layout.left_panel.as_deref(), Some("ports"));
+    let (x, y) = rt.find("highlight").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    tick(&mut rt);
+    assert_eq!(rt.state.model.tab().highlights.enabled, !was_enabled);
+    assert_eq!(rt.state.model.layout.left_panel.as_deref(), Some("ports"));
+}
