@@ -835,6 +835,16 @@ fn visible_popup(m: &Model) -> Option<&Popup> {
         Popup::PlotWindow => {
             m.layout.plotter_open && shell::maximized(m).is_none_or(|p| p == Pane::Plot)
         }
+        Popup::FormGroup
+        | Popup::FormWireMode
+        | Popup::FormWireEnding
+        | Popup::FormWireCheck
+        | Popup::FormShortcut
+        | Popup::FormChoice => {
+            m.editor.as_ref().is_some_and(crate::Editor::is_form)
+                && m.layout.left_panel.is_some()
+                && shell::maximized(m).is_none_or(|p| p == Pane::Left)
+        }
         _ => true,
     })
 }
@@ -901,6 +911,14 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
             Some(Popup::PortPicker) if g.left > 0. => page.child(panels::port_picker_menu(m)),
             Some(Popup::PortParam(key)) if g.left > 0. => page.child(panels::param_menu(m, key)),
             Some(Popup::PlotWindow) if g.plot > 0. => page.child(plotter::window_menu(m)),
+            Some(
+                popup @ (Popup::FormGroup
+                | Popup::FormWireMode
+                | Popup::FormWireEnding
+                | Popup::FormWireCheck
+                | Popup::FormShortcut
+                | Popup::FormChoice),
+            ) if g.left > 0. => page.child(panels::form_menu(m, popup)),
             Some(Popup::Exports(_)) if g.terminal > 0. && g.width >= terminal::FILE_TOOLS_WIDTH => {
                 page.child(export_menu(m))
             }
@@ -911,7 +929,13 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
                 | Popup::Timeout
                 | Popup::PortPicker
                 | Popup::PortParam(_)
-                | Popup::PlotWindow,
+                | Popup::PlotWindow
+                | Popup::FormGroup
+                | Popup::FormWireMode
+                | Popup::FormWireEnding
+                | Popup::FormWireCheck
+                | Popup::FormShortcut
+                | Popup::FormChoice,
             )
             | None => page,
         }

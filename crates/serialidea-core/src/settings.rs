@@ -124,6 +124,8 @@ impl Default for Settings {
     }
 }
 
+pub const DEFAULT_COMMAND_GROUP: &str = "默认指令集";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommandPreset {
     pub id: String,
@@ -133,6 +135,8 @@ pub struct CommandPreset {
     pub mode: char,
     pub checksum: char,
     pub ending: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut_slot: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -486,6 +490,7 @@ fn sanitize_commands(commands: Vec<CommandPreset>) -> Sanitized<CommandPreset> {
     let input_len = commands.len();
     let mut lossy = input_len > MAX_CONFIG_ITEMS;
     let mut ids = HashSet::new();
+    let mut used_slots = HashSet::new();
     let items = commands
         .into_iter()
         .take(MAX_CONFIG_ITEMS)
@@ -500,7 +505,7 @@ fn sanitize_commands(commands: Vec<CommandPreset>) -> Sanitized<CommandPreset> {
             lossy |= group_truncated;
             command.group = group;
             if command.group.is_empty() {
-                command.group = "未分组".into();
+                command.group = DEFAULT_COMMAND_GROUP.into();
             }
             let (name, name_truncated) =
                 limit_string(single_line(command.name.trim()), MAX_NAME_CHARS);
@@ -517,6 +522,12 @@ fn sanitize_commands(commands: Vec<CommandPreset>) -> Sanitized<CommandPreset> {
                 )
             {
                 return None;
+            }
+            if let Some(slot) = command.shortcut_slot
+                && (!(1..=8).contains(&slot) || !used_slots.insert(slot))
+            {
+                command.shortcut_slot = None;
+                lossy = true;
             }
             ids.insert(command.id.clone());
             Some(command)
@@ -980,6 +991,7 @@ pub fn default_commands() -> Vec<CommandPreset> {
             mode: 'T',
             checksum: 'N',
             ending: 1,
+            shortcut_slot: None,
         },
         CommandPreset {
             id: "cmd-at-ver".into(),
@@ -989,6 +1001,7 @@ pub fn default_commands() -> Vec<CommandPreset> {
             mode: 'T',
             checksum: 'N',
             ending: 1,
+            shortcut_slot: None,
         },
         CommandPreset {
             id: "cmd-modbus-read".into(),
@@ -998,6 +1011,7 @@ pub fn default_commands() -> Vec<CommandPreset> {
             mode: 'H',
             checksum: 'C',
             ending: 0,
+            shortcut_slot: None,
         },
     ]
 }
@@ -1637,6 +1651,7 @@ mod tests {
             mode: 'T',
             checksum: 'N',
             ending: 0,
+            shortcut_slot: None,
         }];
         let error = save_json_config(Some(path.clone()), &changed, sanitize_commands).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -1651,6 +1666,7 @@ mod tests {
                 mode: 'T',
                 checksum: 'N',
                 ending: 0,
+                shortcut_slot: None,
             })
             .collect::<Vec<_>>();
         let error =
@@ -1852,6 +1868,7 @@ mod tests {
             mode,
             checksum: 'N',
             ending: 0,
+            shortcut_slot: None,
         };
         let commands = sanitize_commands(vec![
             command("one", "AT", '?'),

@@ -44,43 +44,58 @@ pub fn handle(manager: &SessionManager, m: &mut Model, action: Action) -> Result
 
 fn commands(m: &mut Model, action: Action) -> Result<(), String> {
     let mut commands = m.commands.clone();
+    let mut expand_group: Option<String> = None;
     match action {
         Action::DeleteCommand(i) => remove(&mut commands, i)?,
         Action::MoveCommand(i, j) => {
             if item(&commands, i)?.group != item(&commands, j)?.group {
-                return Err("请在编辑指令时修改分组".into());
+                return Err("请在编辑指令时修改指令集".into());
             }
-            commands.swap(i, j);
+            move_item(&mut commands, i, j)?;
         }
         Action::MoveGroup(i, j) => {
-            let a = &item(&commands, i)?.group;
-            let b = &item(&commands, j)?.group;
+            let a = item(&commands, i)?.group.clone();
+            let b = item(&commands, j)?.group.clone();
             // Legacy libraries may interleave groups. Preserve the original
-            // order inside each group while exchanging the two group ranks.
+            // order inside each group while moving the dragged command set rank.
             let mut groups = Vec::new();
             for command in &commands {
                 if !groups.contains(&command.group) {
                     groups.push(command.group.clone());
                 }
             }
-            let from = groups.iter().position(|g| g == a).ok_or(STALE)?;
-            let to = groups.iter().position(|g| g == b).ok_or(STALE)?;
-            groups.swap(from, to);
-            commands.sort_by_cached_key(|c| groups.iter().position(|g| g == &c.group));
+            let from = groups.iter().position(|g| g == &a).ok_or(STALE)?;
+            let to = groups.iter().position(|g| g == &b).ok_or(STALE)?;
+            if from != to {
+                let moved = groups.remove(from);
+                groups.insert(to, moved);
+                commands.sort_by_cached_key(|c| groups.iter().position(|g| g == &c.group));
+            }
         }
         Action::SaveCommand => {
             let e = editor(m, 3)?;
             let id = id_for(&commands, e.index, "cmd", |c| &c.id)?;
             let payload = e.value(2);
             let (mode, checksum, ending) = wire(e, &payload)?;
+            let group = name(&e.value(1), settings::DEFAULT_COMMAND_GROUP)?;
+            let shortcut_slot = e.shortcut_slot.filter(|s| (1..=8).contains(s));
+            if let Some(slot) = shortcut_slot {
+                for existing in &mut commands {
+                    if existing.id != id && existing.shortcut_slot == Some(slot) {
+                        existing.shortcut_slot = None;
+                    }
+                }
+            }
+            expand_group = Some(group.clone());
             let command = CommandPreset {
                 id,
                 name: name(&e.value(0), "")?,
-                group: name(&e.value(1), "常用指令")?,
+                group,
                 payload,
                 mode,
                 checksum,
                 ending,
+                shortcut_slot,
             };
             upsert(&mut commands, e.index, command);
         }
@@ -91,9 +106,12 @@ fn commands(m: &mut Model, action: Action) -> Result<(), String> {
     }
     m.commands = commands;
     if let Some(editor) = &mut m.editor {
-        editor
-            .collapsed_groups
-            .retain(|g| m.commands.iter().any(|c| &c.group == g));
+        editor.expanded_groups.retain(|g| {
+            g == settings::DEFAULT_COMMAND_GROUP || m.commands.iter().any(|c| &c.group == g)
+        });
+        if let Some(group) = expand_group {
+            editor.expanded_groups.insert(group);
+        }
     }
     Ok(())
 }
@@ -113,7 +131,7 @@ fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<()
             r.enabled = !r.enabled;
         }
         Action::DeleteRule(i) => remove(&mut rules, i)?,
-        Action::MoveRule(i, j) => swap(&mut rules, i, j)?,
+        Action::MoveRule(i, j) => move_item(&mut rules, i, j)?,
         Action::SaveRule => {
             let e = editor(m, 4)?;
             let id = id_for(&rules, e.index, "ar", |r| &r.id)?;
@@ -170,7 +188,7 @@ fn highlights(m: &mut Model, action: Action) -> Result<(), String> {
             r.enabled = !r.enabled;
         }
         Action::DeleteHighlight(i) => remove(&mut rules, i)?,
-        Action::MoveHighlight(i, j) => swap(&mut rules, i, j)?,
+        Action::MoveHighlight(i, j) => move_item(&mut rules, i, j)?,
         Action::ResetHighlights => rules = settings::default_highlights(),
         Action::SaveHighlight => {
             let e = editor(m, 1)?;

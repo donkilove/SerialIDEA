@@ -451,7 +451,7 @@ pub fn view(m: &Model, height: f32, width: f32) -> El {
         .px(if width < 490. { 7. } else { 11. })
         .py(6.)
         .gap(5.)
-        .radius(8.)
+        .clip_rounded(8.)
         .fill(c(SURFACE))
         .child(toolbar(m, width));
     if m.advanced {

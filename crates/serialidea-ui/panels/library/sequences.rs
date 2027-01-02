@@ -68,6 +68,7 @@ pub fn sequences(m: &Model) -> El {
     {
         return if e.step {
             form(
+                m,
                 e,
                 &[
                     "步骤名称（可空）",
@@ -82,6 +83,7 @@ pub fn sequences(m: &Model) -> El {
             )
         } else {
             form(
+                m,
                 e,
                 &[
                     "序列名称（留空自动命名）",
@@ -148,9 +150,16 @@ pub fn sequences(m: &Model) -> El {
                         .on_press(move |s: &mut Workbench| s.dispatch(Action::SelectSequence(i))),
                 );
             if indices.len() > 1 && !m.sequence_locked(i) {
-                row = row.child(order("sequence", &indices, pos, Action::MoveSequence));
+                row = row.child(drag_handle(
+                    m,
+                    "sequence",
+                    &indices,
+                    pos,
+                    34.,
+                    Action::MoveSequence,
+                ));
             }
-            body = body.child(row);
+            body = body.child(with_drop_bar(m, "sequence", pos, row));
         }
     }
     let sequence = m.sequences.get(idx).filter(|_| selection_visible);
@@ -204,7 +213,7 @@ pub fn sequences(m: &Model) -> El {
                     .on_press(|s: &mut Workbench| edit_step(&mut s.model, None)),
             );
         }
-        body = steps(body, seq, state, locked, t.running);
+        body = steps(m, body, seq, state, locked, t.running);
         if let Some(result) = state {
             footer = footer.child(summary(result, t.running).key("sequence-summary"));
         }
@@ -254,6 +263,7 @@ pub fn sequences(m: &Model) -> El {
 }
 
 fn steps(
+    m: &Model,
     mut body: El,
     seq: &CommandSequence,
     state: Option<&SequenceRunState>,
@@ -323,7 +333,7 @@ fn steps(
             );
         if !locked {
             controls = controls
-                .child(order("step", &indices, i, Action::MoveStep))
+                .child(drag_handle(m, "step", &indices, i, 96., Action::MoveStep))
                 .child(
                     tool(&format!("edit-step-{i}"), "编辑步骤", &PEN, false)
                         .on_press(move |s: &mut Workbench| edit_step(&mut s.model, Some(i))),
@@ -339,7 +349,7 @@ fn steps(
         card = card.child(controls);
         body = body
             .child(hline().key(format!("divider-{}", step.id)))
-            .child(card);
+            .child(with_drop_bar(m, "step", i, card));
     }
     body
 }

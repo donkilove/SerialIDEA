@@ -1,5 +1,7 @@
 [
-  {"t":0.05,"hold":0.025,"key":"edit-command-0","wait_s":1.5},
-  {"t":0.21,"hold":0.025,"key":"wire-mode","wait_s":1.5},
-  {"t":0.35,"hold":0.025,"key":"submit-edit","wait_s":1.5}
+  {"t":0.04,"hold":0.025,"key":"group-0","wait_s":1.5},
+  {"t":0.14,"hold":0.025,"key":"edit-command-0","wait_s":1.5},
+  {"t":0.26,"hold":0.025,"key":"wire-mode","wait_s":1.5},
+  {"t":0.36,"hold":0.025,"key":"wire-mode-H","wait_s":1.5},
+  {"t":0.48,"hold":0.025,"key":"submit-edit","wait_s":1.5}
 ]

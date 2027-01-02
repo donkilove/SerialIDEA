@@ -57,3 +57,7 @@ symbol!(RIGHT_ARROW, "M4 12h16m-7-7 7 7-7 7");
 symbol!(LAYOUT, "M3 4h18v16H3zM9 4v16M9 14h12");
 symbol!(EXPORT, "M14 3H5v18h14V8zM14 3v5h5M12 10v7m-3-3 3 3 3-3");
 symbol!(DOWNLOAD, "M4 16v4h16v-4M12 15V3m-5 7 5 5 5-5");
+symbol!(
+    GRIP,
+    "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"
+);

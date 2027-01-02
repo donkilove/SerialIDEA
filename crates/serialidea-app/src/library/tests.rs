@@ -9,7 +9,7 @@ fn submit(w: &mut Workbench, mut form: Editor, action: Action) {
     w.model.open_library_form(form);
     w.dispatch(action);
     assert!(w.model.note.is_empty(), "{}", w.model.note);
-    assert!(w.model.editor.is_none());
+    assert!(w.model.editor.as_ref().is_none_or(|e| !e.is_form()));
 }
 
 fn step(name: &str, payload: &str, expected: &str) -> Editor {
@@ -100,11 +100,20 @@ fn command_group_and_rule_edits_preserve_identity_counts_and_disabled_state() {
     let id = w.model.commands[1].id.clone();
     let mut cmd = Editor::new(Some(1), &["  调试  ", "", " 空 格 "]);
     cmd.wire = Some(('T', 'N', 0));
+    cmd.shortcut_slot = Some(2);
     submit(&mut w, cmd, Action::SaveCommand);
     let c = &w.model.commands[1];
-    assert_eq!(c.group, "常用指令");
+    assert_eq!(c.group, "默认指令集");
     assert_eq!(c.payload, " 空 格 ");
     assert_eq!(c.id, id);
+    assert_eq!(c.shortcut_slot, Some(2));
+    // Binding another command to the same slot automatically clears the previous holder.
+    let mut other = Editor::new(Some(0), &["重绑", "Modbus RTU", "01 03"]);
+    other.wire = Some(('H', 'C', 0));
+    other.shortcut_slot = Some(2);
+    submit(&mut w, other, Action::SaveCommand);
+    assert_eq!(w.model.commands[0].shortcut_slot, Some(2));
+    assert_eq!(w.model.commands[1].shortcut_slot, None);
     w.dispatch(Action::DeleteCommand(1));
     assert_eq!(w.model.commands.len(), 2);
 

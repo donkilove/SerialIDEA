@@ -29,6 +29,20 @@ fn click(rt: &mut Runtime<Workbench>, key: &str) {
     rt.frame(1. / 60.);
 }
 
+fn drag_key(rt: &mut Runtime<Workbench>, from: &str, to: &str) {
+    let (x0, y0) = rt.find(from).unwrap_or_else(|| panic!("missing {from}"));
+    let (x1, y1) = rt.find(to).unwrap_or_else(|| panic!("missing {to}"));
+    rt.pointer_move(x0, y0);
+    rt.pointer_down(x0, y0);
+    rt.frame(1. / 60.);
+    rt.pointer_move(x0, (y0 + y1) * 0.5);
+    rt.frame(1. / 60.);
+    rt.pointer_move(x1, y1);
+    rt.frame(1. / 60.);
+    rt.pointer_up(x1, y1);
+    rt.frame(1. / 60.);
+}
+
 fn text(rt: &mut Runtime<Workbench>, key: &str, value: &str) {
     click(rt, key);
     rt.key(KeyEvent {
@@ -74,6 +88,9 @@ fn load_and_direct_send_dispatch_distinct_actions_for_the_original_index() {
     }
     let mut rt = panel("commands", (1280., 800.));
     rt.update(|s, _| s.driver = Box::new(Observe));
+    // Command sets start collapsed by default; expand Modbus RTU before clicking.
+    assert!(rt.find("command-2").is_none());
+    click(&mut rt, "group-2");
     click(&mut rt, "command-2");
     assert_eq!(rt.state.model.note, "2 false");
     click(&mut rt, "send-command-2");
@@ -87,7 +104,8 @@ fn load_and_direct_send_dispatch_distinct_actions_for_the_original_index() {
 #[test]
 fn search_reveals_collapsed_commands_and_right_click_saves_without_loading() {
     let mut rt = panel("commands", (1280., 800.));
-    click(&mut rt, "group-0");
+    // Built-in default command set is permanently visible; all sets start collapsed.
+    assert!(rt.find("group-default").is_some());
     assert!(rt.find("command-0").is_none());
     click(&mut rt, "library-filter");
     text(&mut rt, "library-query", " gmr ");
@@ -105,13 +123,39 @@ fn search_reveals_collapsed_commands_and_right_click_saves_without_loading() {
     click(&mut rt, "store-0");
     assert!(!rt.state.model.note.is_empty());
     assert_eq!(rt.state.model.tab().cfg.presets[0], "AT+GMR");
+    // Right-double-clicking an occupied slot clears it.
+    let (x, y) = rt.find("slot-0").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1. / 60.);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.model.tab().cfg.presets[0].is_empty());
     click(&mut rt, "library-filter");
     assert!(rt.find("command-1").is_none());
     click(&mut rt, "group-0");
-    click(&mut rt, "down-command-0");
+    drag_key(&mut rt, "drag-command-0", "drag-command-1");
     assert_eq!(rt.state.model.commands[0].payload, "AT+GMR");
+    // Test floating dropdowns in command edit form (mode, group, shortcut).
     click(&mut rt, "edit-command-0");
+    click(&mut rt, "field-group-options");
+    assert!(rt.find("form-group-menu").is_some());
+    click(&mut rt, "form-group-0");
+    assert_eq!(
+        rt.state.model.editor.as_ref().unwrap().value(1),
+        "默认指令集"
+    );
+    click(&mut rt, "wire-shortcut");
+    assert!(rt.find("form-shortcut-menu").is_some());
+    click(&mut rt, "wire-shortcut-2");
+    assert_eq!(
+        rt.state.model.editor.as_ref().unwrap().shortcut_slot,
+        Some(2)
+    );
     click(&mut rt, "wire-mode");
+    assert!(rt.find("form-wire-mode-menu").is_some());
+    click(&mut rt, "wire-mode-H");
     assert_eq!(
         rt.state.model.editor.as_ref().unwrap().wire,
         Some(('H', 'N', 0))
@@ -120,6 +164,26 @@ fn search_reveals_collapsed_commands_and_right_click_saves_without_loading() {
     assert!(rt.find("edit-error").is_some());
     click(&mut rt, "cancel-edit");
     assert_eq!(rt.state.model.commands[0].mode, 'T');
+
+    // Bind Modbus command to slot #2 (Ctrl+2) and verify slot triggers with its wire format + right-double-click clears.
+    click(&mut rt, "group-2");
+    click(&mut rt, "edit-command-2");
+    click(&mut rt, "wire-shortcut");
+    click(&mut rt, "wire-shortcut-2");
+    click(&mut rt, "submit-edit");
+    assert_eq!(rt.state.model.commands[2].shortcut_slot, Some(2));
+    click(&mut rt, "slot-1");
+    assert_eq!(rt.state.model.tab().input.text, "01 03 00 00 00 0A");
+    assert_eq!(rt.state.model.tab().cfg.send_mode, 'H');
+    assert_eq!(rt.state.model.tab().cfg.checksum, 'C');
+    let (x, y) = rt.find("slot-1").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1. / 60.);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.model.commands[2].shortcut_slot, None);
 }
 
 #[test]
@@ -131,8 +195,13 @@ fn small_panel_rule_defaults_modes_and_highlight_reset() {
     assert_eq!(e.value(3), "10");
     text(&mut rt, "field-1", "PING");
     text(&mut rt, "field-2", "PONG");
-    for wire in [('H', 'N', 0), ('D', 'N', 0), ('T', 'N', 1)] {
+    for (key, wire) in [
+        ("wire-mode-H", ('H', 'N', 0)),
+        ("wire-mode-D", ('D', 'N', 0)),
+        ("wire-mode-T", ('T', 'N', 1)),
+    ] {
         click(&mut rt, "wire-mode");
+        click(&mut rt, key);
         assert_eq!(rt.state.model.editor.as_ref().unwrap().wire, Some(wire));
     }
     click(&mut rt, "submit-edit");
@@ -164,6 +233,7 @@ fn editing_a_migrated_unknown_mode_requires_an_explicit_choice() {
     assert!(rt.find("edit-error").is_some());
     assert_eq!(rt.state.model.rules[0].match_mode, "unsupported");
     click(&mut rt, "edit-mode");
+    click(&mut rt, "edit-mode-0");
     click(&mut rt, "submit-edit");
     assert_eq!(rt.state.model.rules[0].match_mode, "text");
     assert!(!rt.state.model.rules[0].enabled);
@@ -193,7 +263,7 @@ fn narrow_library_keeps_all_slots_visible_with_a_long_list() {
 #[test]
 fn step_order_enablement_and_summary_are_bound_to_the_selected_sequence() {
     let mut rt = panel("sequence", (1280., 800.));
-    click(&mut rt, "down-step-0");
+    drag_key(&mut rt, "drag-step-0", "drag-step-1");
     assert_eq!(rt.state.model.sequences[0].steps[0].id, "step-2");
     click(&mut rt, "toggle-step-0");
     assert!(!rt.state.model.sequences[0].steps[0].enabled);
@@ -333,7 +403,7 @@ fn running_sequence_keeps_stop_reachable_and_rejects_mutations_across_tabs() {
         "edit-step-0",
         "delete-step-0",
         "new-step",
-        "down-step-0",
+        "drag-step-0",
     ] {
         assert!(rt.find(key).is_none(), "unexpected {key}");
     }

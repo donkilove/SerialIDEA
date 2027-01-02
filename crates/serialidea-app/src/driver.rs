@@ -737,11 +737,29 @@ impl Controller for Driver {
                 }
                 let mut next = self.remember.clone();
                 *next.presets.get_mut(index).ok_or("快捷槽编号无效")? = payload;
+                // Unbind any command previously attached to this slot so the
+                // saved draft takes effect immediately.
+                let slot_num = index.checked_add(1).and_then(|n| u8::try_from(n).ok());
+                let mut commands_changed = false;
+                let mut next_commands = m.commands.clone();
+                for cmd in &mut next_commands {
+                    if slot_num.is_some() && cmd.shortcut_slot == slot_num {
+                        cmd.shortcut_slot = None;
+                        commands_changed = true;
+                    }
+                }
                 if !m.isolated {
                     // Drain pending device changes before writing the shared
                     // INI. A delayed worker must never restore an old slot.
                     self.store(m)?.flush(m)?;
                     next.save().map_err(|e| format!("保存快捷槽失败 {e}"))?;
+                    if commands_changed {
+                        settings::save_commands(&next_commands)
+                            .map_err(|e| format!("更新指令快捷键失败：{e}"))?;
+                    }
+                }
+                if commands_changed {
+                    m.commands = next_commands;
                 }
                 self.remember = next;
                 for tab in &mut m.tabs {
@@ -750,7 +768,58 @@ impl Controller for Driver {
                 self.draft = preferences::DeviceDraft::read(m.tab());
                 m.note = format!("已保存到快捷槽 {}", index + 1);
             }
+            ClearSlot(index) => {
+                let slot_num = index.checked_add(1).and_then(|n| u8::try_from(n).ok());
+                let mut next = self.remember.clone();
+                let preset = next.presets.get_mut(index).ok_or("快捷槽编号无效")?;
+                let preset_had = !preset.is_empty();
+                preset.clear();
+                let mut next_commands = m.commands.clone();
+                let mut unbound = false;
+                for cmd in &mut next_commands {
+                    if slot_num.is_some() && cmd.shortcut_slot == slot_num {
+                        cmd.shortcut_slot = None;
+                        unbound = true;
+                    }
+                }
+                if !preset_had && !unbound {
+                    m.note = format!("快捷槽 {} 已为空", index + 1);
+                    return Ok(());
+                }
+                if !m.isolated {
+                    if preset_had {
+                        self.store(m)?.flush(m)?;
+                        next.save().map_err(|e| format!("清除快捷槽失败 {e}"))?;
+                    }
+                    if unbound {
+                        settings::save_commands(&next_commands)
+                            .map_err(|e| format!("解除指令快捷键失败：{e}"))?;
+                    }
+                }
+                if unbound {
+                    m.commands = next_commands;
+                }
+                if preset_had {
+                    self.remember = next;
+                    for tab in &mut m.tabs {
+                        tab.cfg.presets.clone_from(&self.remember.presets);
+                    }
+                    self.draft = preferences::DeviceDraft::read(m.tab());
+                }
+                m.note = format!("已清除快捷槽 {}", index + 1);
+            }
             Slot(index, direct) => {
+                if let Some((cmd_idx, cmd)) = m.bound_command_for_slot(index) {
+                    let cmd_name = cmd.name.clone();
+                    m.use_command(cmd_idx);
+                    m.tab_mut().error.clear();
+                    if direct {
+                        self.send(m.tab_mut(), Transmission::Preset)?;
+                    } else {
+                        m.note = format!("已载入快捷指令 #{} · {cmd_name}", index + 1);
+                    }
+                    return Ok(());
+                }
                 let payload = m
                     .tab()
                     .cfg
@@ -759,7 +828,7 @@ impl Controller for Driver {
                     .ok_or("快捷槽编号无效")?
                     .clone();
                 if payload.is_empty() {
-                    return Err("该槽位为空，可从指令库保存发送内容".into());
+                    return Err("该槽位为空，可右键保存或从指令库绑定快捷键".into());
                 }
                 m.tab_mut().replace_payload(payload);
                 m.layout.composer_open = true;

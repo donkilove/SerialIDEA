@@ -545,6 +545,7 @@ fn library_edit_validation_and_sequence_use_real_loopback() {
     click(&mut rt, "connect");
     wait_for(&mut rt, Tab::connected);
     click(&mut rt, "commands");
+    click(&mut rt, "group-0");
     click(&mut rt, "command-0");
     assert_eq!(rt.state.model.tab().input.text, "AT");
     click(&mut rt, "store-0");
@@ -560,6 +561,7 @@ fn library_edit_validation_and_sequence_use_real_loopback() {
     click(&mut rt, "field-0");
     event(&mut rt, Key::Text("规则".into()), Mods::NONE);
     click(&mut rt, "edit-mode");
+    click(&mut rt, "edit-mode-1");
     click(&mut rt, "submit-edit");
     assert!(rt.state.model.editor.is_some());
     assert!(!rt.state.model.note.is_empty());

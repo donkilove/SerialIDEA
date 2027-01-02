@@ -8,6 +8,7 @@ use crate::{
     theme::*,
 };
 pub(crate) use files::log_exports;
+pub(crate) use library::form_menu;
 pub(crate) use ports::{param_menu, port_picker_menu, timeout_menu};
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, col};
 use serialidea_core::codec::Packet;
@@ -57,7 +58,7 @@ pub fn left(m: &Model, width: f32, height: f32) -> El {
         .w(width)
         .h_full()
         .fill(c(SURFACE))
-        .radius(8.)
+        .clip_rounded(8.)
         .child(header);
     if p == "ports" && m.tab().cfg.port == "SIM:REPLAY" {
         let name = m.replay_name.as_deref().unwrap_or("内置抓包");
@@ -120,7 +121,7 @@ pub fn inspector(m: &Model, width: f32) -> El {
         .w(width)
         .h_full()
         .fill(c(SURFACE))
-        .radius(8.)
+        .clip_rounded(8.)
         .child(
             header.child(
                 tool("collapse-right", "收起检查器", &CLOSE, false)

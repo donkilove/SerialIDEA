@@ -80,6 +80,7 @@ pub enum Action {
     MoveStep(usize, usize),
     Slot(usize, bool),
     StoreSlot(usize),
+    ClearSlot(usize),
     SetPlot(bool),
 }
 
@@ -155,12 +156,13 @@ pub struct Editor {
     pub mode: usize,
     pub option: bool,
     pub wire: Option<(char, char, usize)>,
+    pub shortcut_slot: Option<u8>,
     pub step: bool,
     pub error: String,
     // The list and its form share one panel lifetime. Esc, switching tabs
     // and closing the panel already drop the editor, including this state.
     pub filter: Option<TextEdit>,
-    pub collapsed_groups: std::collections::HashSet<String>,
+    pub expanded_groups: std::collections::HashSet<String>,
 }
 impl Editor {
     pub const MATCH_MODES: [&'static str; 3] = ["text", "hex", "regex"];
@@ -281,10 +283,20 @@ impl Model {
         self.layout.composer_open = true;
     }
 
+    pub fn bound_command_for_slot(&self, slot_index: usize) -> Option<(usize, &CommandPreset)> {
+        let target = slot_index
+            .checked_add(1)
+            .and_then(|n| u8::try_from(n).ok())?;
+        self.commands
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.shortcut_slot == Some(target))
+    }
+
     pub fn open_library_form(&mut self, mut form: Editor) {
         if let Some(list) = self.editor.take() {
             form.filter = list.filter;
-            form.collapsed_groups = list.collapsed_groups;
+            form.expanded_groups = list.expanded_groups;
         }
         self.editor = Some(form);
         self.note.clear();
@@ -292,11 +304,11 @@ impl Model {
 
     pub fn close_library_form(&mut self) {
         if let Some(editor) = self.editor.take()
-            && (editor.filter.is_some() || !editor.collapsed_groups.is_empty())
+            && (editor.filter.is_some() || !editor.expanded_groups.is_empty())
         {
             self.editor = Some(Editor {
                 filter: editor.filter,
-                collapsed_groups: editor.collapsed_groups,
+                expanded_groups: editor.expanded_groups,
                 ..Editor::default()
             });
         }

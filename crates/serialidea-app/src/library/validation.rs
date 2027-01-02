@@ -34,9 +34,12 @@ pub(super) fn remove<T>(list: &mut Vec<T>, i: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn swap<T>(list: &mut [T], i: usize, j: usize) -> Result<(), String> {
-    item(list, i.max(j))?;
-    list.swap(i, j);
+pub(super) fn move_item<T>(list: &mut Vec<T>, from: usize, to: usize) -> Result<(), String> {
+    item(list, from.max(to))?;
+    if from != to {
+        let value = list.remove(from);
+        list.insert(to, value);
+    }
     Ok(())
 }
 

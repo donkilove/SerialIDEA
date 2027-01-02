@@ -42,11 +42,13 @@ pub(super) fn change(m: &mut Model, action: Action) -> Result<(), String> {
             if m.sequence_locked(j) {
                 return Err(LOCKED.into());
             }
-            swap(&mut sequences, i, j)?;
+            move_item(&mut sequences, i, j)?;
             if selected == i {
                 selected = j;
-            } else if selected == j {
-                selected = i;
+            } else if i < selected && selected <= j {
+                selected -= 1;
+            } else if j <= selected && selected < i {
+                selected += 1;
             }
             invalidate = None;
         }
@@ -74,7 +76,7 @@ pub(super) fn change(m: &mut Model, action: Action) -> Result<(), String> {
                 .steps;
             match action {
                 DeleteStep(i) => remove(steps, i)?,
-                MoveStep(i, j) => swap(steps, i, j)?,
+                MoveStep(i, j) => move_item(steps, i, j)?,
                 ToggleStep(i) => {
                     let step = steps.get_mut(i).ok_or(STALE)?;
                     if !step.enabled {

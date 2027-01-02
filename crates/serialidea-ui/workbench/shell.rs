@@ -11,7 +11,16 @@ pub struct Shell {
     pub(super) cursor: usize,
     pub(super) results: Vec<super::palette::Entry>,
     pub(super) drag: Option<TabDrag>,
+    pub(crate) list_drag: Option<ListDrag>,
+    pub(crate) last_slot_rclick: Option<(usize, std::time::Instant)>,
     pub(super) maximized: Option<Pane>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ListDrag {
+    pub kind: &'static str,
+    pub from: usize,
+    pub to: usize,
 }
 
 struct ReconnectNotice {
@@ -64,6 +73,7 @@ impl Shell {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Popup {
     Ports,
     Layout,
@@ -76,6 +86,12 @@ pub(crate) enum Popup {
     PortPicker,
     PortParam(&'static str),
     PlotWindow,
+    FormGroup,
+    FormWireMode,
+    FormWireEnding,
+    FormWireCheck,
+    FormShortcut,
+    FormChoice,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

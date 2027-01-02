@@ -187,7 +187,7 @@ pub fn view(m: &Model, height: f32, width: f32) -> El {
         .key("plotter")
         .h(height)
         .w_full()
-        .clip_rounded(7.)
+        .clip_rounded(8.)
         .fill(c(p.surface))
         .child(controls::toolbar(
             t,

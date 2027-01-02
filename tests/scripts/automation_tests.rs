@@ -16,6 +16,7 @@ fn library_direct_send_uses_the_saved_wire_without_manual_wrapping_or_escapes() 
     });
     tick(&mut rt);
     click(&mut rt, "commands");
+    click(&mut rt, "group-2");
     click(&mut rt, "command-2");
     let t = rt.state.model.tab();
     assert_eq!(
@@ -28,6 +29,7 @@ fn library_direct_send_uses_the_saved_wire_without_manual_wrapping_or_escapes() 
     wait_for(&mut rt, |t| t.counter.rx >= 8);
     let modbus = [1, 3, 0, 0, 0, 10, 0xC5, 0xCD];
     assert_eq!(rt.state.model.tab().counter.tx, 8);
+    click(&mut rt, "group-0");
     click(&mut rt, "send-command-0");
     wait_for(&mut rt, |t| t.counter.rx >= 15);
     let t = rt.state.model.tab();

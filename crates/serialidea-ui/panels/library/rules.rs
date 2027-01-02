@@ -29,6 +29,7 @@ fn rule_editor(m: &mut Model, index: Option<usize>) {
 pub fn replies(m: &Model) -> El {
     if let Some(e) = active_form(m) {
         return form(
+            m,
             e,
             &[
                 "规则名称（可空）",
@@ -108,62 +109,60 @@ pub fn replies(m: &Model) -> El {
         let hits = t.hits.get(&r.id).copied().unwrap_or(0);
         let mode = match_label(&r.match_mode);
         let wire = wire_label(r.reply_mode, r.reply_checksum, r.reply_ending);
+        let row_el = col()
+            .key(format!("rule-row-{}", r.id))
+            .gap(3.)
+            .w_full()
+            .child(
+                line()
+                    .child(
+                        check(&format!("rule-{i}"), &r.name, r.enabled)
+                            .grow(1.)
+                            .min_w(0.)
+                            .help(&r.name)
+                            .on_press(move |s: &mut Workbench| s.dispatch(Action::Rule(i))),
+                    )
+                    .child(code(
+                        format!("×{hits}"),
+                        if hits == 0 { MUTED } else { GREEN },
+                    )),
+            )
+            .child(
+                line()
+                    .child(small(format!("RX · {mode}"), ACCENT))
+                    .child(preview(&r.match_pattern, SOFT).grow(1.)),
+            )
+            .child(
+                line()
+                    .child(code("TX", YELLOW))
+                    .child(preview(&r.reply_payload, TEXT).grow(1.)),
+            )
+            .child(small(&wire, MUTED).w_full().help(wire))
+            .child(
+                line()
+                    .gap(1.)
+                    .child(code(format!("{} ms", r.delay_ms), SOFT).min_w(0.).grow(1.))
+                    .child(drag_handle(m, "rule", &indices, pos, 98., Action::MoveRule))
+                    .child(
+                        tool(&format!("edit-rule-{i}"), "编辑规则", &PEN, false)
+                            .on_press(move |s: &mut Workbench| rule_editor(&mut s.model, Some(i))),
+                    )
+                    .child(tool_action(
+                        &format!("del-rule-{i}"),
+                        "删除规则",
+                        &CLEAR,
+                        false,
+                        Action::DeleteRule(i),
+                    )),
+            );
         body = body
             .child(hline().key(format!("rule-divider-{}", r.id)))
-            .child(
-                col()
-                    .key(format!("rule-row-{}", r.id))
-                    .gap(3.)
-                    .w_full()
-                    .child(
-                        line()
-                            .child(
-                                check(&format!("rule-{i}"), &r.name, r.enabled)
-                                    .grow(1.)
-                                    .min_w(0.)
-                                    .help(&r.name)
-                                    .on_press(move |s: &mut Workbench| s.dispatch(Action::Rule(i))),
-                            )
-                            .child(code(
-                                format!("×{hits}"),
-                                if hits == 0 { MUTED } else { GREEN },
-                            )),
-                    )
-                    .child(
-                        line()
-                            .child(small(format!("RX · {mode}"), ACCENT))
-                            .child(preview(&r.match_pattern, SOFT).grow(1.)),
-                    )
-                    .child(
-                        line()
-                            .child(code("TX", YELLOW))
-                            .child(preview(&r.reply_payload, TEXT).grow(1.)),
-                    )
-                    .child(small(&wire, MUTED).w_full().help(wire))
-                    .child(
-                        line()
-                            .gap(1.)
-                            .child(code(format!("{} ms", r.delay_ms), SOFT).min_w(0.).grow(1.))
-                            .child(order("rule", &indices, pos, Action::MoveRule))
-                            .child(
-                                tool(&format!("edit-rule-{i}"), "编辑规则", &PEN, false).on_press(
-                                    move |s: &mut Workbench| rule_editor(&mut s.model, Some(i)),
-                                ),
-                            )
-                            .child(tool_action(
-                                &format!("del-rule-{i}"),
-                                "删除规则",
-                                &CLEAR,
-                                false,
-                                Action::DeleteRule(i),
-                            )),
-                    ),
-            );
+            .child(with_drop_bar(m, "rule", pos, row_el));
     }
     body
 }
 
-const COLORS: [&str; 5] = ["红色", "橙色", "绿色", "蓝色", "紫色"];
+pub(super) const COLORS: [&str; 5] = ["红色", "橙色", "绿色", "蓝色", "紫色"];
 
 fn highlight_editor(m: &mut Model, index: Option<usize>) {
     let e = if let Some(i) = index {
@@ -188,6 +187,7 @@ fn highlight_editor(m: &mut Model, index: Option<usize>) {
 pub fn highlights(m: &Model) -> El {
     if let Some(e) = active_form(m) {
         return form(
+            m,
             e,
             &["高亮表达式"],
             &COLORS,
@@ -262,8 +262,10 @@ pub fn highlights(m: &Model) -> El {
         let color = HighlightColor::parse(&r.color)
             .map(highlight)
             .unwrap_or(MUTED);
-        body = body
-            .child(hline().key(format!("hl-divider-{}", r.id)))
+        let row_el = col()
+            .key(format!("hl-item-{}", r.id))
+            .w_full()
+            .gap(3.)
             .child(
                 line()
                     .key(format!("hl-row-{}", r.id))
@@ -279,7 +281,14 @@ pub fn highlights(m: &Model) -> El {
                         .min_w(0.)
                         .on_press(move |s: &mut Workbench| s.dispatch(Action::ToggleHighlight(i))),
                     )
-                    .child(order("hl", &indices, pos, Action::MoveHighlight))
+                    .child(drag_handle(
+                        m,
+                        "hl",
+                        &indices,
+                        pos,
+                        56.,
+                        Action::MoveHighlight,
+                    ))
                     .child(
                         tool(&format!("edit-hl-{i}"), "编辑高亮", &PEN, false).on_press(
                             move |s: &mut Workbench| highlight_editor(&mut s.model, Some(i)),
@@ -298,6 +307,9 @@ pub fn highlights(m: &Model) -> El {
                     .key(format!("hl-preview-{}", r.id))
                     .w_full(),
             );
+        body = body
+            .child(hline().key(format!("hl-divider-{}", r.id)))
+            .child(with_drop_bar(m, "hl", pos, row_el));
     }
     body
 }

@@ -4,6 +4,7 @@ mod rules;
 mod sequences;
 
 pub use commands::commands;
+pub(crate) use forms::form_menu;
 pub use rules::{highlights, replies};
 pub use sequences::sequences;
 
@@ -12,9 +13,10 @@ use crate::{
     components::{icons::*, *},
     composer::{CHECKSUMS, ENDINGS},
     theme::*,
+    workbench::shell::ListDrag,
 };
 use forms::form;
-use rune::{El, Tx, col};
+use rune::{Cursor, El, Phase, Tx, col};
 
 const MATCH: [&str; 3] = ["文本", "HEX", "正则"];
 
@@ -97,26 +99,80 @@ fn toolbar(m: &Model, add: El, hint: &'static str) -> El {
 }
 
 // Indices always refer to the full persisted list, even while filtering.
-fn order(kind: &str, indices: &[usize], pos: usize, action: fn(usize, usize) -> Action) -> El {
+fn drag_handle(
+    m: &Model,
+    kind: &'static str,
+    indices: &[usize],
+    pos: usize,
+    stride: f32,
+    action: fn(usize, usize) -> Action,
+) -> El {
     let i = indices[pos];
-    let mut controls = rune::row().gap(1.);
-    for (key, arrow, label, target) in [
-        ("up", "↑", "上移", pos.checked_sub(1)),
-        ("down", "↓", "下移", Some(pos + 1)),
-    ] {
-        let control = if let Some(&j) = target.and_then(|p| indices.get(p)) {
-            act(&format!("{key}-{kind}-{i}"), arrow, false, action(i, j))
-                .label(label)
-                .help(label)
-                .px(0.)
-                .size(24., 26.)
-        } else {
-            rune::el()
-                .size(24., 26.)
-                .center()
-                .child(small(arrow, BORDER))
-        };
-        controls = controls.child(control);
+    let key = format!("drag-{kind}-{i}");
+    if indices.len() <= 1 {
+        return rune::el()
+            .key(key)
+            .size(22., 26.)
+            .center()
+            .child(glyph(&GRIP, 14., BORDER));
     }
-    controls
+    let dragging = m
+        .shell
+        .list_drag
+        .is_some_and(|d| d.kind == kind && d.from == pos);
+    let list = indices.to_vec();
+    rune::el()
+        .key(key)
+        .role("button")
+        .label("拖动排序")
+        .help("按住上下拖动排序")
+        .size(22., 26.)
+        .radius(4.)
+        .center()
+        .cursor(if dragging {
+            Cursor::Grabbing
+        } else {
+            Cursor::Grab
+        })
+        .hover(c(HOVER))
+        .child(glyph(&GRIP, 14., if dragging { ACCENT } else { MUTED }))
+        .on_drag(move |s: &mut Workbench, d, tx| {
+            let len = list.len();
+            let target = (pos as isize + (d.dy / stride).round() as isize)
+                .clamp(0, len.saturating_sub(1) as isize) as usize;
+            match d.phase {
+                Phase::Down => s.model.shell.list_drag = None,
+                Phase::Move => {
+                    if d.dy.abs() >= 6. {
+                        s.model.shell.list_drag = Some(ListDrag {
+                            kind,
+                            from: pos,
+                            to: target,
+                        });
+                    }
+                }
+                Phase::Up => {
+                    s.model.shell.list_drag = None;
+                    if !d.cancelled() && target != pos {
+                        s.dispatch(action(list[pos], list[target]));
+                        tx.instant();
+                    }
+                }
+            }
+        })
+}
+
+fn with_drop_bar(m: &Model, kind: &'static str, pos: usize, item: El) -> El {
+    let Some(drag) = m.shell.list_drag else {
+        return item;
+    };
+    if drag.kind != kind || drag.to != pos || drag.from == pos {
+        return item;
+    }
+    let bar = rune::el().w_full().h(2.).radius(1.).fill(c(BLUE));
+    if drag.from > pos {
+        col().w_full().gap(2.).child(bar).child(item)
+    } else {
+        col().w_full().gap(2.).child(item).child(bar)
+    }
 }
