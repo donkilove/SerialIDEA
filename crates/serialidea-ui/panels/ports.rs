@@ -2,10 +2,45 @@ use crate::{
     Action, Model, Status, Workbench,
     components::{icons::*, *},
     theme::*,
+    workbench::shell::Popup,
 };
-use rune::{El, ScrollSpec, TextEdit, col};
+use rune::{Align, El, ScrollSpec, Side, TextEdit, col};
 use rune_kit::{ScrollBar, ScrollBarStyle};
 use serialidea_core::{link::PortInfo, simulator::Simulator};
+
+pub(crate) fn timeout_menu(m: &Model) -> El {
+    let current = m.tab().timeout.text.trim();
+    let mut menu = popover("timeout-menu", "常用空闲超时")
+        .anchored("timeout-presets", Side::Top, Align::End, 5.)
+        .w(152.)
+        .modal(true, |s: &mut Workbench| s.model.shell.popup = None)
+        .child(line().h(26.).px(8.).child(bold("常用合包超时")))
+        .child(hline());
+    for (ms, desc) in [
+        ("10", "10 ms"),
+        ("20", "20 ms（默认）"),
+        ("50", "50 ms"),
+        ("100", "100 ms"),
+        ("200", "200 ms"),
+        ("500", "500 ms"),
+    ] {
+        let active = current == ms;
+        let mut item = button(format!("timeout-{ms}"), desc, active)
+            .w_full()
+            .h(28.)
+            .child(small(desc, if active { TEXT } else { SOFT }))
+            .child(spacer());
+        if active {
+            item = item.child(glyph(&CHECK, 14., ACCENT));
+        }
+        menu = menu.child(item.on_press(move |s: &mut Workbench| {
+            s.model.tab_mut().timeout = TextEdit::new(ms);
+            s.model.shell.popup = None;
+            s.dispatch(Action::Frame('I'));
+        }));
+    }
+    menu
+}
 
 fn selector(key: &'static str, name: &str, val: &str, enabled: bool) -> El {
     let btn = if enabled {
@@ -334,15 +369,19 @@ pub fn view(m: &Model, height: f32) -> El {
             .child(small("波特率", SOFT).w(63.))
             .child(baud)
             .child(if unlocked {
-                tool("baud-options", "常用波特率", &CHEVRON_DOWN, false).on_press(
-                    |s: &mut Workbench| {
-                        s.model.picker = if s.model.picker.is_some() {
-                            None
-                        } else {
-                            Some("baud-options")
-                        };
-                    },
+                tool(
+                    "baud-options",
+                    "常用波特率",
+                    &CHEVRON_DOWN,
+                    m.picker == Some("baud-options"),
                 )
+                .on_press(|s: &mut Workbench| {
+                    s.model.picker = if s.model.picker == Some("baud-options") {
+                        None
+                    } else {
+                        Some("baud-options")
+                    };
+                })
             } else {
                 glyph(&CHEVRON_DOWN, 13., MUTED)
             }),
@@ -417,20 +456,22 @@ pub fn view(m: &Model, height: f32) -> El {
         )
         .w_full()
     } else {
-        act(
-            "connect",
-            match t.status {
-                Status::Waiting => "取消重连    F5",
-                Status::Opening => "取消连接    F5",
-                _ => "断开串口    F5",
-            },
-            false,
-            Action::Connect,
-        )
-        .h(33.)
-        .w_full()
-        .fill(c(0x573138))
-        .border(1., c(0x85434c))
+        let disconnect_text = match t.status {
+            Status::Waiting => "取消重连    F5",
+            Status::Opening => "取消连接    F5",
+            _ => "断开串口    F5",
+        };
+        button("connect", disconnect_text, false)
+            .h(33.)
+            .w_full()
+            .radius(6.)
+            .gap(6.)
+            .fill(c(DANGER_BG))
+            .hover(c(RED).alpha(0.22))
+            .border(1., c(0x85434c))
+            .child(glyph(&STOP, 14., RED))
+            .child(label(disconnect_text, RED).font(TITLE))
+            .on_press(|s: &mut Workbench| s.dispatch(Action::Connect))
     };
     body = body.child(connect);
     if !t.error.is_empty() {
@@ -467,6 +508,7 @@ pub fn view(m: &Model, height: f32) -> El {
         body = body.child(
             line()
                 .key("timeout-options")
+                .gap(4.)
                 .child(small("空闲超时", SOFT))
                 .child(
                     field("frame-timeout", &t.timeout, "20")
@@ -476,6 +518,23 @@ pub fn view(m: &Model, height: f32) -> El {
                         .on_submit(|s: &mut Workbench, _| s.dispatch(Action::Frame('I'))),
                 )
                 .child(small("ms", MUTED))
+                .child(
+                    tool(
+                        "timeout-presets",
+                        "常用合包超时档位",
+                        &CHEVRON_DOWN,
+                        matches!(m.shell.popup, Some(Popup::Timeout)),
+                    )
+                    .size(26., 28.)
+                    .on_press(|s: &mut Workbench| {
+                        s.model.shell.popup = if matches!(s.model.shell.popup, Some(Popup::Timeout))
+                        {
+                            None
+                        } else {
+                            Some(Popup::Timeout)
+                        };
+                    }),
+                )
                 .child(tool_action(
                     "apply-timeout",
                     "应用",

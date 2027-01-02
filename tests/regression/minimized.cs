@@ -193,9 +193,11 @@ public sealed partial class RuneDesktopProbe {
     void ExerciseTimer(string name, Sample start) {
         Step = "ConfigureTimer";
         using (var inspector = new Inspector(name, child.pid)) {
-            // Cycle through the four endings. Select-all is internal to Rune.
-            for (int n = 0; n < 3 && inspector.Control("ending").label != "行结束符 无结束符"; n++)
+            // Open the ending dropdown and pick "无结束符".
+            if (inspector.Control("ending").label != "行结束符 无结束符") {
                 inspector.Click("ending");
+                inspector.Click("ending-0");
+            }
             inspector.Input("{'focus_key':'payload'},{'type':'type','text':'A'}");
             inspector.Input("{'focus_key':'interval'},{'type':'key','name':'a','cmd':true}," +
                 "{'type':'type','text':'50'}");

@@ -603,8 +603,8 @@ fn drag_cancellation_restores_the_range_and_theme_invalidates_reused_rows() {
 fn terminal_buttons_fit_when_frozen_with_search_and_bookmarks() {
     let mut overflow = Vec::new();
     for width in [
-        280., 310., 360., 375., 410., 430., 440., 455., 490., 520., 610., 670., 729., 730., 820.,
-        821.,
+        280., 310., 360., 375., 410., 430., 440., 455., 490., 520., 579., 580., 610., 679., 680.,
+        729., 730., 820., 860., 861.,
     ] {
         let mut t = tab();
         t.cfg.view_mode = 'S';
@@ -632,8 +632,13 @@ fn terminal_buttons_fit_when_frozen_with_search_and_bookmarks() {
                 assert!(rt.find(key).is_some(), "{width} missing {key}");
             }
         }
+        if width >= 580. {
+            for key in ["direction-all", "direction-rx", "direction-tx"] {
+                assert!(rt.find(key).is_some(), "{width} missing {key}");
+            }
+        }
         for key in ["terminal-capture", "terminal-export"] {
-            assert_eq!(rt.find(key).is_some(), width >= 730., "{width} {key}");
+            assert_eq!(rt.find(key).is_some(), width >= 680., "{width} {key}");
         }
         for e in rt.elements() {
             if e.role == "button" || e.key.as_deref() == Some("filter") {
@@ -744,6 +749,24 @@ fn narrow_mode_cycle_and_direction_filter_change_display_and_copy_together() {
         rt.state.model.tab().copy_log(),
         "[14:20:05.001] RX  AB\n[14:20:05.002] TX  OK\n"
     );
+}
+
+#[test]
+fn wide_direction_segment_switches_directly_between_all_rx_and_tx() {
+    let mut t = tab();
+    t.cfg.show_time = false;
+    t.push(packet(1, b"AB"));
+    t.push(packet(2, b"OK"));
+    let mut rt = runtime(t, (760., 220.));
+    assert!(rt.find("direction-all").is_some());
+    assert!(rt.find("direction-rx").is_some());
+    assert!(rt.find("direction-tx").is_some());
+    click(&mut rt, "direction-tx");
+    assert_eq!(rt.state.model.tab().copy_log(), "TX  OK\n");
+    click(&mut rt, "direction-rx");
+    assert_eq!(rt.state.model.tab().copy_log(), "RX  AB\n");
+    click(&mut rt, "direction-all");
+    assert_eq!(rt.state.model.tab().copy_log(), "RX  AB\nTX  OK\n");
 }
 
 #[test]

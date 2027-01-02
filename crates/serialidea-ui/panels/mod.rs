@@ -8,6 +8,7 @@ use crate::{
     theme::*,
 };
 pub(crate) use files::log_exports;
+pub(crate) use ports::timeout_menu;
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, col};
 use serialidea_core::codec::Packet;
 use std::sync::Arc;
@@ -250,19 +251,38 @@ fn inspect_frame(p: &Packet, inspected: &Arc<InspectedFrame>, pages: [usize; 4])
             s.model.note = "已复制".into();
         });
         body = body.child(header.child(copy)).child(
-            rune::text(text)
-                .key(format!("bytes-{name}"))
-                .font(CODE)
-                .color(c(TEXT))
+            col()
                 .w_full()
-                .wrap()
-                .wrap_anywhere()
-                .selectable(true),
+                .padding(8.)
+                .radius(6.)
+                .fill(c(INPUT))
+                .border(1., c(BORDER))
+                .child(
+                    rune::text(text)
+                        .key(format!("bytes-{name}"))
+                        .font(CODE)
+                        .color(c(TEXT))
+                        .w_full()
+                        .wrap()
+                        .wrap_anywhere()
+                        .selectable(true),
+                ),
         );
     }
     body = body.child(hline()).child(bold("校验值与首字节解码"));
     fn show<T: std::fmt::Display>(v: Option<T>) -> String {
         v.map(|n| n.to_string()).unwrap_or_else(|| "—".into())
+    }
+    fn show_f32(v: Option<f32>) -> String {
+        match v {
+            Some(0.0) => "0".into(),
+            Some(n) if n.abs() >= 1e6 || n.abs() < 1e-4 => format!("{n:.5e}"),
+            Some(n) => {
+                let s = format!("{n:.6}");
+                s.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }
+            None => "—".into(),
+        }
     }
     for (name, value) in [
         ("XOR-8", info.xor8.clone()),
@@ -277,8 +297,8 @@ fn inspect_frame(p: &Packet, inspected: &Arc<InspectedFrame>, pages: [usize; 4])
         ("i16 LE", show(info.i16_le)),
         ("u32 LE", show(info.u32_le)),
         ("u32 BE", show(info.u32_be)),
-        ("f32 LE", show(info.f32_le)),
-        ("f32 BE", show(info.f32_be)),
+        ("f32 LE", show_f32(info.f32_le)),
+        ("f32 BE", show_f32(info.f32_be)),
     ] {
         let mut row = line().child(small(name, MUTED)).child(spacer()).child(
             rune::text(value.clone())

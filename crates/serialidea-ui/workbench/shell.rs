@@ -7,7 +7,7 @@ pub struct Shell {
     pub light: bool,
     pub(super) recovery: Option<super::recovery::Suspension>,
     reconnect: Option<ReconnectNotice>,
-    pub(super) popup: Option<Popup>,
+    pub(crate) popup: Option<Popup>,
     pub(super) cursor: usize,
     pub(super) results: Vec<super::palette::Entry>,
     pub(super) drag: Option<TabDrag>,
@@ -60,12 +60,15 @@ impl Shell {
     }
 }
 
-pub(super) enum Popup {
+pub(crate) enum Popup {
     Ports,
     Layout,
     Tab { id: String, at: PointerPress },
     Exports(crate::composer::files::FileSession),
     Notice,
+    Ending,
+    Checksum,
+    Timeout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

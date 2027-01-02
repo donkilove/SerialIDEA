@@ -58,6 +58,36 @@ pub fn pill(key: impl Into<String>, name: impl Into<String>, active: bool) -> El
     let name = name.into();
     button(key, name.clone(), active).child(small(name, if active { TEXT } else { SOFT }))
 }
+pub fn segmented(key: impl Into<String>) -> El {
+    row()
+        .key(key.into())
+        .center_y()
+        .h(28.)
+        .px(2.)
+        .gap(1.)
+        .radius(6.)
+        .fill(c(INPUT))
+        .border(1., c(BORDER))
+}
+pub fn dropdown(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    text: impl Into<String>,
+    active: bool,
+) -> El {
+    button(key, label, active)
+        .h(26.)
+        .px(7.)
+        .gap(4.)
+        .fill(c(if active { ACTIVE } else { INPUT }))
+        .border(1., c(if active { BLUE } else { BORDER }))
+        .child(small(text, if active { TEXT } else { SOFT }))
+        .child(glyph(
+            &icons::CHEVRON_DOWN,
+            12.,
+            if active { ACCENT } else { MUTED },
+        ))
+}
 pub fn act(key: &str, name: &str, active: bool, a: Action) -> El {
     pill(key, name, active).on_press(move |s: &mut Workbench| s.dispatch(a.clone()))
 }

@@ -109,23 +109,49 @@ fn title(m: &Model, w: f32, chrome: ChromeInsets) -> El {
             Action::New,
         ));
     }
-    let connect = button("title-connect", shell::connect_title(m), false)
+    let closed = t.status == Status::Closed;
+    let can_connect = shell::connectable(m);
+    let mut connect = button("title-connect", shell::connect_title(m), false)
+        .h(28.)
+        .px(9.)
+        .gap(6.)
+        .radius(6.)
         .child(dot(status(t.status)))
-        .child(small(t.status.label(), SOFT))
-        .child(glyph(
-            if t.status == Status::Closed {
-                &PLAY
+        .child(small(
+            t.status.label(),
+            if !can_connect {
+                MUTED
+            } else if closed {
+                GREEN
             } else {
-                &STOP
+                RED
             },
-            14.,
-            if t.status == Status::Closed {
+        ))
+        .child(glyph(
+            if closed { &PLAY } else { &STOP },
+            13.,
+            if !can_connect {
+                MUTED
+            } else if closed {
                 GREEN
             } else {
                 RED
             },
         ));
-    let connect = if shell::connectable(m) {
+    connect = if !can_connect {
+        connect.fill(c(SURFACE)).border(1., c(BORDER))
+    } else if closed {
+        connect
+            .fill(c(GREEN).alpha(0.12))
+            .hover(c(GREEN).alpha(0.20))
+            .border(1., c(GREEN).alpha(0.45))
+    } else {
+        connect
+            .fill(c(DANGER_BG))
+            .hover(c(RED).alpha(0.22))
+            .border(1., c(0x85434c))
+    };
+    let connect = if can_connect {
         connect
             .help(shell::connect_title(m))
             .help_keys(["F5"])
@@ -783,6 +809,14 @@ fn visible_popup(m: &Model) -> Option<&Popup> {
         Popup::Exports(session) => *session == m.tab().file_session(),
         Popup::Notice => !notice(m).0.is_empty(),
         Popup::Tab { id, .. } => m.tabs.iter().any(|tab| tab.id == *id),
+        Popup::Ending | Popup::Checksum => {
+            m.layout.composer_open && shell::maximized(m).is_none_or(|p| p == Pane::Composer)
+        }
+        Popup::Timeout => {
+            m.layout.left_panel.as_deref() == Some("ports")
+                && m.tab().cfg.frame_mode == 'I'
+                && shell::maximized(m).is_none_or(|p| p == Pane::Left)
+        }
         _ => true,
     })
 }
@@ -843,10 +877,15 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
             Some(Popup::Layout) => page.child(layout_menu(m)),
             Some(Popup::Tab { id, at }) => page.child(tab_menu(m, id, *at)),
             Some(Popup::Notice) => page.child(notice_popup(m)),
+            Some(Popup::Ending) if g.composer > 0. => page.child(composer::ending_menu(m)),
+            Some(Popup::Checksum) if g.composer > 0. => page.child(composer::checksum_menu(m)),
+            Some(Popup::Timeout) if g.left > 0. => page.child(panels::timeout_menu(m)),
             Some(Popup::Exports(_)) if g.terminal > 0. && g.width >= terminal::FILE_TOOLS_WIDTH => {
                 page.child(export_menu(m))
             }
-            Some(Popup::Exports(_)) | None => page,
+            Some(Popup::Exports(_) | Popup::Ending | Popup::Checksum | Popup::Timeout) | None => {
+                page
+            }
         }
     })
 }

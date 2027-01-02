@@ -86,8 +86,14 @@ fn send_modes_preview_and_popup_options_reach_the_wire_at_minimum_size() {
         wait_for(&mut rt, |t| t.counter.rx == rx + 8);
         assert_eq!(rt.state.model.tab().packets.back().unwrap().bytes, expected);
     }
-    pick(&mut rt, "ending", "1");
-    pick(&mut rt, "checksum", "N");
+    click(&mut rt, "ending");
+    assert!(rt.find("ending-menu").is_some());
+    click(&mut rt, "ending-1");
+    assert!(rt.find("ending-menu").is_none());
+    click(&mut rt, "checksum");
+    assert!(rt.find("checksum-menu").is_some());
+    click(&mut rt, "checksum-N");
+    assert!(rt.find("checksum-menu").is_none());
     assert!(rt.state.model.tab().encode().unwrap().ends_with(&[13, 10]));
     click(&mut rt, "send-D");
     replace(&mut rt, "payload", "256");

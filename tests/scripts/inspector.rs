@@ -89,7 +89,7 @@ fn empty_snapshot_and_direction_only_miss_have_distinct_recovery_actions() {
     assert!(rt.find("copy-HEX").is_none());
     click(&mut rt, "resume");
     assert_copy(&mut rt, "copy-HEX", "41");
-    click(&mut rt, "direction");
+    click(&mut rt, "direction-rx");
     assert!(rt.find("inspector-empty").is_some());
     assert!(has_text(&rt, "已隐藏 1 帧，仅看 RX"));
     click(&mut rt, "restore-all");
@@ -109,7 +109,7 @@ fn inspector_tracks_visible_tail_until_selection_and_falls_back_on_filter_or_evi
     click(&mut rt, "packet-1");
     push(&mut rt, packet(3, true, b"C"));
     assert_copy(&mut rt, "copy-HEX", "41");
-    click(&mut rt, "direction");
+    click(&mut rt, "direction-rx");
     assert!(rt.state.model.tab().selected.is_none());
     assert_copy(&mut rt, "copy-HEX", "42");
     push(&mut rt, packet(4, false, b"D"));

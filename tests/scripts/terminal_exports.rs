@@ -69,8 +69,7 @@ fn capture_and_four_exports_preserve_rx_bytes_and_frozen_view() {
         click(&mut rt, "send");
         wait_for(&mut rt, |t| t.counter.rx == count);
         if count == 4 {
-            click(&mut rt, "direction");
-            click(&mut rt, "direction");
+            click(&mut rt, "direction-tx");
             click(&mut rt, "freeze");
         }
     }

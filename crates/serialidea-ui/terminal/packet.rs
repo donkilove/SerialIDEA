@@ -11,7 +11,7 @@ use rune::{Cursor, El, Icon, ScrollSpec, Span, Tx, col, el, row, text};
 use rune_kit::{Kit, ScrollBar};
 use serialidea_core::{
     codec::Packet,
-    highlight::{self, format_ascii_preview, format_bytes_text},
+    highlight::{self, HighlightColor, format_ascii_preview, format_bytes_text},
 };
 
 pub(super) static BOOKMARK: Icon = Icon {
@@ -20,8 +20,15 @@ pub(super) static BOOKMARK: Icon = Icon {
     body: r#"<path d="M6 4h12v17l-6-4-6 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>"#,
 };
 
-fn marked(m: &Model, mut body: String, color: u32, packet: Option<u64>, full: bool) -> El {
+fn marked_with_primary(
+    m: &Model,
+    mut body: String,
+    color: u32,
+    packet: Option<u64>,
+    full: bool,
+) -> (El, Option<HighlightColor>) {
     let mut spans = Vec::new();
+    let mut primary = None;
     let data = packet.is_some();
     // Match against the original column. Truncating first creates spurious
     // matches for end anchors and may split a UTF-8 character.
@@ -32,16 +39,20 @@ fn marked(m: &Model, mut body: String, color: u32, packet: Option<u64>, full: bo
     };
     let highlights = &m.tab().highlights;
     if data && highlights.enabled && !highlights.compiled.is_empty() {
+        let split = highlight::split_highlighted_text(&body, &highlights.compiled);
+        primary = split.primary_color;
         let mut offset = 0;
-        for part in highlight::split_highlighted_text(&body, &highlights.compiled).segments {
+        for part in split.segments {
             if offset >= limit {
                 break;
             }
             let end = offset + part.text.len();
             if let Some(color) = part.color {
+                let ink = highlight(color);
                 spans.push(
                     Span::new(offset, end.min(limit))
-                        .color(c(highlight(color)))
+                        .color(c(ink))
+                        .bg(c(ink).alpha(0.20), 3.)
                         .bold(),
                 );
             }
@@ -81,17 +92,22 @@ fn marked(m: &Model, mut body: String, color: u32, packet: Option<u64>, full: bo
         .color(c(color))
         .spans(spans)
         .min_w(0.);
-    if full {
+    let el = if full {
         item.w_full()
             .wrap_anywhere()
             .wrap_trailing_spaces()
             .selectable(true)
     } else {
         item.truncate()
-    }
+    };
+    (el, primary)
 }
 
-fn main_column(m: &Model, pkt: &Packet, color: u32, full: bool) -> El {
+fn marked(m: &Model, body: String, color: u32, packet: Option<u64>, full: bool) -> El {
+    marked_with_primary(m, body, color, packet, full).0
+}
+
+fn main_column(m: &Model, pkt: &Packet, color: u32, full: bool) -> (El, Option<HighlightColor>) {
     let t = m.tab();
     let body = if t.cfg.view_mode == 'S' {
         format_bytes_text(&pkt.bytes, 'H', t.encoding())
@@ -100,19 +116,25 @@ fn main_column(m: &Model, pkt: &Packet, color: u32, full: bool) -> El {
     };
     if body.is_empty() && !pkt.bytes.is_empty() && t.raw.is_some() {
         if full {
-            return text(format_bytes_text(&pkt.bytes, 'H', t.encoding()))
-                .font(MONO)
-                .color(c(color))
-                .w_full()
-                .wrap_anywhere()
-                .selectable(true);
+            return (
+                text(format_bytes_text(&pkt.bytes, 'H', t.encoding()))
+                    .font(MONO)
+                    .color(c(color))
+                    .w_full()
+                    .wrap_anywhere()
+                    .selectable(true),
+                None,
+            );
         }
-        return small("〔多字节字符片段〕", MUTED)
-            .min_w(0.)
-            .truncate()
-            .help("字符显示在收齐字节的帧。切换到 HEX 可查看本帧的原始字节。");
+        return (
+            small("〔多字节字符片段〕", MUTED)
+                .min_w(0.)
+                .truncate()
+                .help("字符显示在收齐字节的帧。切换到 HEX 可查看本帧的原始字节。"),
+            None,
+        );
     }
-    marked(m, body, color, Some(pkt.id), full)
+    marked_with_primary(m, body, color, Some(pkt.id), full)
 }
 
 pub(super) fn packet_row(s: &Workbench, index: usize, narrow: bool) -> El {
@@ -143,6 +165,34 @@ pub(super) fn packet_row(s: &Workbench, index: usize, narrow: bool) -> El {
 fn render_packet(m: &Model, pkt: &Packet, selected: bool, bookmarked: bool, narrow: bool) -> El {
     let t = m.tab();
     let id = pkt.id;
+    let split = t.cfg.view_mode == 'S';
+    let ink = if pkt.tx { YELLOW } else { TEXT };
+    let (main_el, body_hl) = main_column(m, pkt, ink, false);
+    let (ascii_el, ascii_hl) = if split {
+        let (el, hl) =
+            marked_with_primary(m, format_ascii_preview(&pkt.bytes), SOFT, Some(id), false);
+        (Some(el), hl)
+    } else {
+        (None, None)
+    };
+    let row_hl = body_hl.or(ascii_hl);
+
+    let mut bm = tool(
+        &format!("bookmark-{id}"),
+        if bookmarked {
+            "移除书签"
+        } else {
+            "添加书签"
+        },
+        &BOOKMARK,
+        bookmarked,
+    )
+    .size(19., 21.)
+    .on_press(move |s: &mut Workbench| s.model.tab_mut().toggle_bookmark(id));
+    if !bookmarked {
+        bm = bm.opacity(0.28);
+    }
+
     let mut line = row()
         .h(ROW_HEIGHT)
         .w_full()
@@ -158,21 +208,17 @@ fn render_packet(m: &Model, pkt: &Packet, selected: bool, bookmarked: bool, narr
         }))
         .hover(c(if selected { ACTIVE } else { HOVER }))
         .cursor(Cursor::Pointer)
-        .on_secondary_press(move |s: &mut Workbench, pos, tx| clipboard::context(s, id, pos, tx))
-        .child(
-            tool(
-                &format!("bookmark-{id}"),
-                if bookmarked {
-                    "移除书签"
-                } else {
-                    "添加书签"
-                },
-                &BOOKMARK,
-                bookmarked,
-            )
-            .size(19., 21.)
-            .on_press(move |s: &mut Workbench| s.model.tab_mut().toggle_bookmark(id)),
+        .on_secondary_press(move |s: &mut Workbench, pos, tx| clipboard::context(s, id, pos, tx));
+    if let Some(hl) = row_hl {
+        line = line.child(
+            el().absolute(0., 2.)
+                .size(2.5, ROW_HEIGHT - 4.)
+                .radius(1.)
+                .fill(c(highlight(hl)))
+                .inert(),
         );
+    }
+    line = line.child(bm);
     if t.cfg.show_time {
         line = line.child(marked(m, pkt.time.clone(), MUTED, None, false).w(90.));
     }
@@ -186,15 +232,9 @@ fn render_packet(m: &Model, pkt: &Packet, selected: bool, bookmarked: bool, narr
         )
         .w(20.),
     );
-    let split = t.cfg.view_mode == 'S';
-    let ink = if pkt.tx { YELLOW } else { TEXT };
-    line = line.child(main_column(m, pkt, ink, false).w(0.).grow(1.));
-    if split {
-        line = line.child(vline()).child(
-            marked(m, format_ascii_preview(&pkt.bytes), SOFT, Some(id), false)
-                .w(0.)
-                .grow(0.5),
-        );
+    line = line.child(main_el.w(0.).grow(1.));
+    if let Some(ascii) = ascii_el {
+        line = line.child(vline()).child(ascii.w(0.).grow(0.5));
     }
     line.child(
         button(format!("expand-{id}"), "展开整帧", false)
@@ -271,7 +311,7 @@ pub(super) fn reader(m: &Model, pkt: &Packet, width: f32) -> El {
                 .padding(10.)
                 .gap(7.)
                 .selection_group(true)
-                .child(main_column(m, pkt, TEXT, true).key("frame-body"));
+                .child(main_column(m, pkt, TEXT, true).0.key("frame-body"));
             if split {
                 body = body.child(hline()).child(
                     marked(m, format_ascii_preview(&pkt.bytes), SOFT, Some(id), true)

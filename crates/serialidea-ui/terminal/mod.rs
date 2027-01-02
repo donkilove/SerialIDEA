@@ -48,8 +48,9 @@ fn restore_all() -> El {
         })
 }
 
-// Reserve room for GB18030 and both bookmark buttons before adding shortcuts.
-pub(crate) const FILE_TOOLS_WIDTH: f32 = 730.;
+// Reserve room for GB18030, 3-segment direction filter and bookmarks before adding shortcuts.
+pub(crate) const FILE_TOOLS_WIDTH: f32 = 680.;
+const DIRECTION_SEGMENT_WIDTH: f32 = 580.;
 
 fn capture_button(t: &state::Tab) -> El {
     if t.capture {
@@ -73,56 +74,142 @@ fn capture_button(t: &state::Tab) -> El {
     }
 }
 
+fn direction_control(t: &state::Tab, width: f32, compact: bool) -> El {
+    if width >= DIRECTION_SEGMENT_WIDTH {
+        let mut group = segmented("direction");
+        for (value, key, label, tint) in [
+            (None, "direction-all", "全部", None),
+            (Some(false), "direction-rx", "RX", Some(GREEN)),
+            (Some(true), "direction-tx", "TX", Some(YELLOW)),
+        ] {
+            let active = t.direction == value;
+            let mut item = button(key, format!("方向筛选 {label}"), active)
+                .h(22.)
+                .px(if compact { 5. } else { 7. })
+                .radius(4.);
+            if active && let Some(clr) = tint {
+                item = item
+                    .fill(c(clr).alpha(0.18))
+                    .hover(c(clr).alpha(0.26))
+                    .child(small(label, clr));
+            } else {
+                item = item.child(small(label, if active { TEXT } else { SOFT }));
+            }
+            let tip = match value {
+                None => "显示全部 TX 和 RX 记录",
+                Some(false) => "只看接收 (RX) 记录",
+                Some(true) => "只看发送 (TX) 记录",
+            };
+            group = group.child(item.help(tip).on_press(move |s: &mut Workbench| {
+                let t = s.model.tab_mut();
+                if t.direction != value {
+                    t.direction = value;
+                    t.sync_filter(true);
+                }
+            }));
+        }
+        return group;
+    }
+    let (label, tint) = match t.direction {
+        Some(false) => ("仅 RX", Some(GREEN)),
+        Some(true) => ("仅 TX", Some(YELLOW)),
+        None => ("全部", None),
+    };
+    let mut single = button(
+        "direction",
+        format!("方向筛选 {label}"),
+        t.direction.is_some(),
+    )
+    .h(26.)
+    .px(if compact { 5. } else { 7. })
+    .border(1., c(tint.unwrap_or(BORDER)))
+    .help("点击循环切换：全部 / 仅 RX / 仅 TX");
+    if let Some(clr) = tint {
+        single = single
+            .fill(c(clr).alpha(0.16))
+            .hover(c(clr).alpha(0.24))
+            .child(small(label, clr));
+    } else {
+        single = single.fill(c(INPUT)).child(small(label, SOFT));
+    }
+    single.on_press(|s: &mut Workbench| {
+        let t = s.model.tab_mut();
+        t.direction = match t.direction {
+            None => Some(false),
+            Some(false) => Some(true),
+            _ => None,
+        };
+        t.sync_filter(true);
+    })
+}
+
 fn toolbar(m: &Model, width: f32) -> El {
     let t = m.tab();
     // Preserve all four mode keys at the original 490 point breakpoint.
     // Below it the active mode cycles, leaving the filter and clock in reach.
     let cycle = width < 490.;
-    let compact = width < 665.;
+    let compact = width < 760.;
     let mut bar = line()
         .h(40.)
         .px(if compact { 4. } else { 9. })
-        .gap(if compact { 2. } else { 3. })
+        .gap(if compact { 2. } else { 4. })
         .fill(c(HEADER));
-    for (v, name) in [
-        ('T', "文本"),
-        ('H', "HEX"),
-        ('S', "HEX + ASCII"),
-        ('D', "DEC"),
-    ] {
-        if cycle && v != t.cfg.view_mode {
-            continue;
+    if cycle {
+        let v = t.cfg.view_mode;
+        let name = match v {
+            'H' => "HEX",
+            'S' => "H+A",
+            'D' => "DEC",
+            _ => "文本",
+        };
+        bar = bar.child(
+            pill(format!("mode-{v}"), name, true)
+                .h(26.)
+                .px(5.)
+                .border(1., c(BORDER))
+                .help("切换显示模式")
+                .on_press(move |s: &mut Workbench| {
+                    let t = s.model.tab_mut();
+                    t.cfg.view_mode = match v {
+                        'T' => 'H',
+                        'H' => 'S',
+                        'S' => 'D',
+                        _ => 'T',
+                    };
+                    t.sync_filter(false);
+                }),
+        );
+    } else {
+        let mut modes = segmented("view-modes");
+        for (v, name) in [
+            ('T', "文本"),
+            ('H', "HEX"),
+            ('S', "HEX + ASCII"),
+            ('D', "DEC"),
+        ] {
+            let name = if compact && v == 'S' { "H+A" } else { name };
+            let mut b = pill(format!("mode-{v}"), name, t.cfg.view_mode == v)
+                .h(22.)
+                .px(if compact { 4. } else { 7. })
+                .radius(4.);
+            if compact && v == 'S' {
+                b = b.help("HEX + ASCII");
+            }
+            modes = modes.child(b.on_press(move |s: &mut Workbench| {
+                let t = s.model.tab_mut();
+                t.cfg.view_mode = v;
+                t.sync_filter(false);
+            }));
         }
-        let name = if compact && v == 'S' { "H+A" } else { name };
-        let mut b =
-            pill(format!("mode-{v}"), name, t.cfg.view_mode == v).px(if compact { 4. } else { 7. });
-        if cycle {
-            b = b.help("切换显示模式");
-        } else if compact && v == 'S' {
-            b = b.help("HEX + ASCII");
-        }
-        bar = bar.child(b.on_press(move |s: &mut Workbench| {
-            let t = s.model.tab_mut();
-            t.cfg.view_mode = if cycle {
-                match v {
-                    'T' => 'H',
-                    'H' => 'S',
-                    'S' => 'D',
-                    _ => 'T',
-                }
-            } else {
-                v
-            };
-            t.sync_filter(false);
-        }));
+        bar = bar.child(modes);
     }
     if width >= 375. {
-        bar = bar.child(vline()).child(
+        bar = bar.child(
             act(
                 "encoding",
                 if t.cfg.text_encoding == "utf-8" {
                     "UTF-8"
-                } else if width < 555. {
+                } else if width < 620. {
                     "GBK"
                 } else {
                     "GB18030"
@@ -130,33 +217,18 @@ fn toolbar(m: &Model, width: f32) -> El {
                 false,
                 Action::Encoding,
             )
-            .px(if compact { 4. } else { 8. })
+            .h(26.)
+            .px(if compact { 5. } else { 7. })
+            .fill(c(INPUT))
+            .border(1., c(BORDER))
             .help("切换 UTF-8 / GB18030（兼容 GBK）"),
         );
     }
     if width >= 310. {
-        let dir = match t.direction {
-            Some(true) => "TX",
-            Some(false) => "RX",
-            _ => "全部",
-        };
-        bar = bar.child(
-            pill("direction", dir, t.direction.is_some())
-                .px(if compact { 4. } else { 8. })
-                .help("过滤接收或发送")
-                .on_press(|s: &mut Workbench| {
-                    let t = s.model.tab_mut();
-                    t.direction = match t.direction {
-                        None => Some(false),
-                        Some(false) => Some(true),
-                        _ => None,
-                    };
-                    t.sync_filter(true);
-                }),
-        );
+        bar = bar.child(direction_control(t, width, compact));
     }
     bar = bar.child(spacer());
-    if width > 820. {
+    if width > 860. {
         bar = bar
             .child(code(format!("{} 帧", t.visible().len()), MUTED))
             .child(vline());
@@ -166,12 +238,19 @@ fn toolbar(m: &Model, width: f32) -> El {
         // controls if Ctrl+Tab or a connection change replaces their target.
         let files = rune::row()
             .key(t.file_session().controls_key())
-            .gap(3.)
+            .gap(if compact { 2. } else { 3. })
             .child(capture_button(t))
             .child(crate::workbench::export_button(m));
         bar = bar.child(files).child(vline());
     }
     if width >= 375. {
+        let hl_open = m.layout.left_panel.as_deref() == Some("highlights");
+        let hl_active = t.highlights.enabled && !t.highlights.compiled.is_empty();
+        let hl_tip = if hl_active {
+            "高亮规则（已开启）· 左键管理规则，右键快速关闭"
+        } else {
+            "高亮规则（已关闭）· 左键管理规则，右键快速开启"
+        };
         bar = bar
             .child(
                 tool("time", "显示时间戳", &CLOCK, t.cfg.show_time).on_press(
@@ -182,17 +261,15 @@ fn toolbar(m: &Model, width: f32) -> El {
                 ),
             )
             .child(
-                tool(
-                    "highlight",
-                    "高亮规则",
-                    &PEN,
-                    m.layout.left_panel.as_deref() == Some("highlights"),
-                )
-                .on_press(|s: &mut Workbench| s.model.toggle_panel("highlights")),
+                tool("highlight", hl_tip, &PEN, hl_open || hl_active)
+                    .on_press(|s: &mut Workbench| s.model.toggle_panel("highlights"))
+                    .on_secondary_press(|s: &mut Workbench, _, _| {
+                        s.model.set_highlighting(!s.model.tab().highlights.enabled);
+                    }),
             );
     }
     if !t.interaction.bookmarks.is_empty() {
-        if width >= 730. {
+        if width >= FILE_TOOLS_WIDTH {
             bar = bar.child(
                 pill("prev-bookmark", "↑", false)
                     .px(4.)

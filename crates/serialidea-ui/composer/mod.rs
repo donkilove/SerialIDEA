@@ -6,8 +6,9 @@ use crate::{
     Action, Model, Tab, Workbench,
     components::{icons::*, *},
     theme::*,
+    workbench::shell::Popup,
 };
-use rune::{El, PopupMenu, TextStyle, Tx, col, row, text_input};
+use rune::{Align, El, PopupMenu, ScrollSpec, Side, TextStyle, Tx, col, row, text_input};
 use serialidea_core::settings::parse_interval;
 
 pub const CHECKSUMS: [(char, &str); 11] = [
@@ -41,18 +42,80 @@ fn checksum_label(value: char) -> &'static str {
     }
 }
 
+pub(crate) fn ending_menu(m: &Model) -> El {
+    let current = m.tab().cfg.ending;
+    let mut menu = popover("ending-menu", "行结束符")
+        .anchored("ending", Side::Top, Align::Start, 5.)
+        .w(156.)
+        .modal(true, |s: &mut Workbench| s.model.shell.popup = None)
+        .child(line().h(26.).px(8.).child(bold("行结束符")))
+        .child(hline());
+    for (i, &name) in ENDINGS.iter().enumerate() {
+        let active = current == i;
+        let mut item = button(format!("ending-{i}"), name, active)
+            .w_full()
+            .h(29.)
+            .child(small(name, if active { TEXT } else { SOFT }))
+            .child(spacer());
+        if active {
+            item = item.child(glyph(&CHECK, 14., ACCENT));
+        }
+        menu = menu.child(item.on_press(move |s: &mut Workbench| {
+            s.model.tab_mut().cfg.ending = i;
+            s.model.shell.popup = None;
+        }));
+    }
+    menu
+}
+
+pub(crate) fn checksum_menu(m: &Model) -> El {
+    let current = m.tab().cfg.checksum;
+    let mut list = col()
+        .key("checksum-list")
+        .w_full()
+        .max_h(260.)
+        .gap(2.)
+        .scroll(ScrollSpec::default());
+    for (id, _) in CHECKSUMS {
+        let active = current == id;
+        let name = checksum_label(id);
+        let mut item = button(format!("checksum-{id}"), name, active)
+            .w_full()
+            .h(29.)
+            .child(
+                small(name, if active { TEXT } else { SOFT })
+                    .min_w(0.)
+                    .grow(1.),
+            )
+            .child(spacer());
+        if active {
+            item = item.child(glyph(&CHECK, 14., ACCENT));
+        }
+        list = list.child(item.on_press(move |s: &mut Workbench| {
+            s.model.tab_mut().cfg.checksum = id;
+            s.model.shell.popup = None;
+        }));
+    }
+    popover("checksum-menu", "自动校验")
+        .anchored("checksum", Side::Top, Align::Start, 5.)
+        .w(232.)
+        .modal(true, |s: &mut Workbench| s.model.shell.popup = None)
+        .child(line().h(26.).px(8.).child(bold("自动校验")))
+        .child(hline())
+        .child(list)
+}
+
 fn toolbar(m: &Model, width: f32) -> El {
     let t = m.tab();
-    let narrow = width < 490.;
-    let padding = if narrow { 3. } else { 7. };
-    let mut bar = line()
-        .key("send-options")
-        .h(28.)
-        .gap(if narrow { 2. } else { 3. });
+    let narrow = width < 540.;
+    let padding = if narrow { 4. } else { 7. };
+    let mut modes = segmented("send-modes");
     for (mode, name) in [('T', "文本"), ('H', "HEX"), ('D', "DEC")] {
-        bar = bar.child(
+        modes = modes.child(
             pill(format!("send-{mode}"), name, t.cfg.send_mode == mode)
-                .px(padding)
+                .h(22.)
+                .px(if narrow { 4. } else { 7. })
+                .radius(4.)
                 .on_press(move |s: &mut Workbench| s.model.tab_mut().select_send_mode(mode)),
         );
     }
@@ -63,16 +126,51 @@ fn toolbar(m: &Model, width: f32) -> El {
     };
     let index = CHECKSUMS.iter().position(|x| x.0 == t.cfg.checksum);
     let checksum = index.map_or("无效", |i| CHECKSUMS[i].1);
-    bar = bar
-        .child(vline().key("send-mode-divider"))
+    let ending_open = matches!(m.shell.popup, Some(Popup::Ending));
+    let checksum_open = matches!(m.shell.popup, Some(Popup::Checksum));
+    let wrap_active = m.advanced || t.has_wrap();
+    let wrap_tip = if t.has_wrap() {
+        "已启用帧头/帧尾封装或文本转义"
+    } else {
+        "帧头、帧尾 HEX 封装与文本转义"
+    };
+    let advanced = if width >= 590. {
+        button("advanced", "帧头、帧尾和转义", wrap_active)
+            .h(26.)
+            .px(7.)
+            .gap(4.)
+            .fill(c(if wrap_active { ACTIVE } else { INPUT }))
+            .border(1., c(if wrap_active { BLUE } else { BORDER }))
+            .help(wrap_tip)
+            .child(glyph(&MORE, 14., if wrap_active { ACCENT } else { SOFT }))
+            .child(small(
+                if t.has_wrap() {
+                    "封装 · 启"
+                } else {
+                    "封装"
+                },
+                if wrap_active { TEXT } else { SOFT },
+            ))
+            .on_press(|s: &mut Workbench| s.model.advanced = !s.model.advanced)
+    } else {
+        tool("advanced", wrap_tip, &MORE, wrap_active)
+            .on_press(|s: &mut Workbench| s.model.advanced = !s.model.advanced)
+    };
+    let mut bar = line()
+        .key("send-options")
+        .h(28.)
+        .gap(if narrow { 3. } else { 4. })
+        .child(modes)
         .child(
-            pill("ending", ending, false)
+            dropdown("ending", format!("行结束符 {ending}"), ending, ending_open)
                 .px(padding)
-                .label(format!("行结束符 {ending}"))
-                .help("左键切换结束符，右键选择")
+                .help("点击选择行结束符（CRLF / LF / CR / 无）")
                 .on_press(|s: &mut Workbench| {
-                    let cfg = &mut s.model.tab_mut().cfg;
-                    cfg.ending = cfg.ending.wrapping_add(1) % ENDINGS.len();
+                    s.model.shell.popup = if matches!(s.model.shell.popup, Some(Popup::Ending)) {
+                        None
+                    } else {
+                        Some(Popup::Ending)
+                    };
                 })
                 .on_secondary_press(|s: &mut Workbench, at, tx| {
                     let cfg = &s.model.tab().cfg;
@@ -92,43 +190,39 @@ fn toolbar(m: &Model, width: f32) -> El {
                 }),
         )
         .child(
-            pill("checksum", checksum, t.cfg.checksum != 'N')
-                .px(padding)
-                .help(format!(
-                    "{} · 左键切换校验，右键选择",
-                    checksum_label(t.cfg.checksum)
-                ))
-                .on_press(move |s: &mut Workbench| {
-                    let next = index.map_or(0, |i| (i + 1) % CHECKSUMS.len());
-                    s.model.tab_mut().cfg.checksum = CHECKSUMS[next].0;
-                })
-                .on_secondary_press(|s: &mut Workbench, at, tx| {
-                    let cfg = &s.model.tab().cfg;
-                    let items = CHECKSUMS.map(|(id, _)| (id.to_string(), checksum_label(id)));
-                    let menu = PopupMenu::picker(items, &cfg.checksum.to_string());
-                    tx.popup_menu(menu, at, |s: &mut Workbench, pick, _| {
-                        if let Some(id) = pick.and_then(|v| v.parse::<char>().ok()) {
-                            s.model.tab_mut().cfg.checksum = id;
-                        }
-                    });
-                }),
-        )
-        .child(
-            tool(
-                "advanced",
-                if t.has_wrap() {
-                    "已启用封装或转义"
-                } else {
-                    "帧头、帧尾和转义"
-                },
-                &MORE,
-                m.advanced || t.has_wrap(),
+            dropdown(
+                "checksum",
+                checksum_label(t.cfg.checksum),
+                checksum,
+                checksum_open || t.cfg.checksum != 'N',
             )
-            .on_press(|s: &mut Workbench| s.model.advanced = !s.model.advanced),
+            .px(padding)
+            .help(format!(
+                "{} · 点击选择自动校验算法",
+                checksum_label(t.cfg.checksum)
+            ))
+            .on_press(|s: &mut Workbench| {
+                s.model.shell.popup = if matches!(s.model.shell.popup, Some(Popup::Checksum)) {
+                    None
+                } else {
+                    Some(Popup::Checksum)
+                };
+            })
+            .on_secondary_press(|s: &mut Workbench, at, tx| {
+                let cfg = &s.model.tab().cfg;
+                let items = CHECKSUMS.map(|(id, _)| (id.to_string(), checksum_label(id)));
+                let menu = PopupMenu::picker(items, &cfg.checksum.to_string());
+                tx.popup_menu(menu, at, |s: &mut Workbench, pick, _| {
+                    if let Some(id) = pick.and_then(|v| v.parse::<char>().ok()) {
+                        s.model.tab_mut().cfg.checksum = id;
+                    }
+                });
+            }),
         )
+        .child(advanced)
         .child(spacer().key("send-options-space"))
         .child(timer(t, narrow).key("send-timer"));
-    if width >= 680. {
+    if width >= 720. {
         bar = bar
             .child(vline().key("send-file-divider"))
             .child(files::shortcuts(t, false));
@@ -143,7 +237,7 @@ fn timer(t: &Tab, narrow: bool) -> El {
     } else {
         "定时发送"
     };
-    let timer = if narrow {
+    let mut timer = if narrow {
         tool(
             "auto-send",
             label,
@@ -151,16 +245,37 @@ fn timer(t: &Tab, narrow: bool) -> El {
             t.auto_send,
         )
     } else {
-        check(
-            "auto-send",
-            if t.auto_send {
-                "停止定时"
-            } else {
-                "定时"
-            },
-            t.auto_send,
-        )
+        let mut b = button("auto-send", label, t.auto_send)
+            .h(26.)
+            .px(8.)
+            .gap(5.)
+            .checked(t.auto_send)
+            .border(1., c(if t.auto_send { GREEN } else { BORDER }))
+            .child(glyph(
+                if t.auto_send { &STOP } else { &CLOCK },
+                14.,
+                if t.auto_send { GREEN } else { SOFT },
+            ))
+            .child(small(
+                if t.auto_send {
+                    "停止定时"
+                } else {
+                    "定时"
+                },
+                if t.auto_send { GREEN } else { SOFT },
+            ));
+        if t.auto_send {
+            b = b.fill(c(GREEN).alpha(0.16)).hover(c(GREEN).alpha(0.24));
+        } else {
+            b = b.fill(c(INPUT));
+        }
+        b
     };
+    if narrow && t.auto_send {
+        timer = timer
+            .fill(c(GREEN).alpha(0.18))
+            .border(1., c(GREEN).alpha(0.55));
+    }
     let timer = if t.auto_send || (t.connected() && t.file.is_none() && !t.running) {
         timer.on_press(|s: &mut Workbench| s.dispatch(Action::AutoSend))
     } else {
@@ -173,7 +288,7 @@ fn timer(t: &Tab, narrow: bool) -> El {
             field("interval", &t.interval, "ms")
                 .label("定时发送间隔（毫秒）")
                 .help("1–3600000 毫秒，停止定时后可修改")
-                .w(if narrow { 60. } else { 71. })
+                .w(if narrow { 58. } else { 68. })
                 .px(4.)
                 .h(26.)
                 .border(1., c(if invalid { RED } else { BORDER }))
@@ -289,7 +404,7 @@ fn preview(t: &Tab) -> El {
 fn footer(t: &Tab, width: f32) -> El {
     let mut bar = line()
         .key("send-status")
-        .h(if width < 680. { 23. } else { 18. });
+        .h(if width < 720. { 23. } else { 18. });
     if let Some((sent, total)) = t.file {
         bar = bar.child(
             files::progress(sent, total)
@@ -298,7 +413,7 @@ fn footer(t: &Tab, width: f32) -> El {
                 .shrink(),
         );
     } else {
-        let show_hint = width >= 630. || t.input.text.is_empty();
+        let show_hint = width >= 660. || t.input.text.is_empty();
         if !t.input.text.is_empty() {
             bar = bar.child(preview(t));
         }
@@ -311,7 +426,7 @@ fn footer(t: &Tab, width: f32) -> El {
             bar = bar.child(small(hint, MUTED).key("send-hint").shrink());
         }
     }
-    if width < 680. {
+    if width < 720. {
         bar = bar.child(files::shortcuts(t, true));
     }
     bar
