@@ -305,14 +305,22 @@ fn narrow_library_keeps_all_slots_visible_with_a_long_list() {
 #[test]
 fn step_order_enablement_and_summary_are_bound_to_the_selected_sequence() {
     let mut rt = panel("sequence", (1280., 800.));
+    // Starts on Level 1 sequence overview; drill into sequence 0.
+    assert!(rt.find("sequence-0").is_some());
+    assert!(rt.find("new-step").is_none());
+    click(&mut rt, "sequence-0");
+    assert!(rt.state.model.sequence_detail);
     drag_key(&mut rt, "drag-step-0", "drag-step-1");
     assert_eq!(rt.state.model.sequences[0].steps[0].id, "step-2");
     click(&mut rt, "toggle-step-0");
     assert!(!rt.state.model.sequences[0].steps[0].enabled);
+    click(&mut rt, "sequence-back");
+    assert!(!rt.state.model.sequence_detail);
     click(&mut rt, "new-sequence");
     assert!(rt.state.model.editor.as_ref().unwrap().option);
     click(&mut rt, "submit-edit");
     assert_eq!(rt.state.model.current_sequence, 1);
+    assert!(rt.state.model.sequence_detail);
     click(&mut rt, "new-step");
     let form = rt.state.model.editor.as_ref().unwrap();
     assert_eq!(
@@ -335,16 +343,20 @@ fn step_order_enablement_and_summary_are_bound_to_the_selected_sequence() {
         1
     );
     assert!(rt.find("sequence-stats").is_some());
+    click(&mut rt, "sequence-back");
     click(&mut rt, "sequence-0");
     assert!(rt.find("sequence-stats").is_none());
     assert!(rt.find("sequence-result").is_none());
+    click(&mut rt, "sequence-back");
     click(&mut rt, "sequence-1");
     assert!(rt.find("sequence-result").is_some());
+    click(&mut rt, "sequence-back");
     click(&mut rt, "library-filter");
     text(&mut rt, "library-query", "no such sequence");
-    assert!(rt.find("run").is_none());
-    assert!(rt.find("sequence-result").is_none());
+    assert!(rt.find("sequence-empty").is_some());
+    assert!(rt.find("sequence-1").is_none());
     click(&mut rt, "library-filter");
+    click(&mut rt, "sequence-1");
     assert!(rt.find("sequence-result").is_some());
     click(&mut rt, "delete-step-0");
     assert!(rt.state.model.sequences[1].steps.is_empty());
@@ -407,7 +419,7 @@ fn stopping_during_a_step_delay_keeps_its_pass_and_skips_the_next_step() {
         s.dispatch(Action::Connect);
     });
     wait(&mut rt, |m| m.tab().connected());
-    click(&mut rt, "run");
+    click(&mut rt, "quick-run-0");
     wait(&mut rt, |m| {
         m.tab().running && m.tab().sequence.as_ref().is_some_and(|s| s.pass_count == 1)
     });
@@ -435,10 +447,12 @@ fn running_sequence_keeps_stop_reachable_and_rejects_mutations_across_tabs() {
         s.dispatch(Action::Connect);
     });
     wait(&mut rt, |m| m.tab().connected());
+    click(&mut rt, "sequence-0");
     click(&mut rt, "run");
     wait(&mut rt, |m| m.tab().running && m.tab().sequence.is_some());
     for key in [
         "new-sequence",
+        "sequence-back",
         "edit-seq",
         "sequence-0",
         "toggle-step-0",

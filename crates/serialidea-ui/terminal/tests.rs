@@ -413,6 +413,7 @@ fn runtime(t: Tab, size: (f32, f32)) -> Runtime<Workbench> {
         editor: None,
         reply_group: None,
         current_sequence: 0,
+        sequence_detail: false,
         advanced: false,
     };
     let spec = AppSpec {

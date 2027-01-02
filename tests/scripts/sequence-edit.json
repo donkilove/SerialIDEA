@@ -1,3 +1,4 @@
 [
-  {"t":0.12,"hold":0.025,"key":"edit-step-0","wait_s":1.5}
+  {"t":0.06,"hold":0.025,"key":"sequence-0","wait_s":1.5},
+  {"t":0.18,"hold":0.025,"key":"edit-step-0","wait_s":1.5}
 ]

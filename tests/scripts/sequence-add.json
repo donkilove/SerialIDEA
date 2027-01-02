@@ -1,4 +1,5 @@
 [
-  {"t":0.1,"hold":0.03,"key":"new-step"},
-  {"t":0.25,"hold":0.03,"key":"step-from-input"}
+  {"t":0.06,"hold":0.025,"key":"sequence-0","wait_s":1.5},
+  {"t":0.16,"hold":0.03,"key":"new-step","wait_s":1.5},
+  {"t":0.30,"hold":0.03,"key":"step-from-input","wait_s":1.5}
 ]

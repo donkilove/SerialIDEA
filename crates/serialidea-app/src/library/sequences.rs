@@ -13,6 +13,7 @@ pub(super) fn change(m: &mut Model, action: Action) -> Result<(), String> {
             return Err("执行期间不能切换序列".into());
         }
         m.current_sequence = index;
+        m.sequence_detail = true;
         m.close_library_form();
         return Ok(());
     }
@@ -103,6 +104,11 @@ pub(super) fn change(m: &mut Model, action: Action) -> Result<(), String> {
     }
     m.sequences = sequences;
     m.current_sequence = selected;
+    match action {
+        SaveSequence => m.sequence_detail = true,
+        DeleteSequence(_) => m.sequence_detail = false,
+        _ => {}
+    }
     Ok(())
 }
 

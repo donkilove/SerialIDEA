@@ -993,6 +993,11 @@ pub fn key(s: &mut Workbench, e: &KeyEvent, tx: &mut Tx) -> bool {
             && s.model.layout.left_panel.as_deref() == Some("autoreply")
         {
             s.model.reply_group = None;
+        } else if s.model.sequence_detail
+            && !s.model.tab().running
+            && s.model.layout.left_panel.as_deref() == Some("sequence")
+        {
+            s.model.sequence_detail = false;
         } else if let Some(pane) = shell::maximized(&s.model) {
             pane.maximize(&mut s.model);
         } else if s.model.tab().search_open {

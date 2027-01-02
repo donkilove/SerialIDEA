@@ -236,6 +236,7 @@ pub struct Model {
     pub editor: Option<Editor>,
     pub reply_group: Option<String>,
     pub current_sequence: usize,
+    pub sequence_detail: bool,
     pub advanced: bool,
 }
 impl Model {
@@ -268,6 +269,9 @@ impl Model {
         self.picker = None;
         if panel != "autoreply" || self.layout.left_panel.as_deref() == Some("autoreply") {
             self.reply_group = None;
+        }
+        if panel != "sequence" || self.layout.left_panel.as_deref() == Some("sequence") {
+            self.sequence_detail = false;
         }
         self.layout.left_panel = if self.layout.left_panel.as_deref() == Some(panel) {
             None

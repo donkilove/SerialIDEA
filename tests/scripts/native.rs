@@ -551,7 +551,7 @@ fn library_edit_validation_and_sequence_use_real_loopback() {
     click(&mut rt, "store-0");
     assert_eq!(rt.state.model.tab().cfg.presets[0], "AT");
     click(&mut rt, "sequence");
-    click(&mut rt, "run");
+    click(&mut rt, "quick-run-0");
     wait_for(&mut rt, |t| !t.running && t.sequence.is_some());
     let result = rt.state.model.tab().sequence.as_ref().unwrap();
     assert_eq!(result.fail_count, 0, "{:?}", result);

@@ -108,6 +108,7 @@ pub fn workbench(isolated: bool) -> Workbench {
         editor: None,
         reply_group: None,
         current_sequence: 0,
+        sequence_detail: false,
         advanced: prefs.advanced,
     };
     model.shell.light = prefs.light;
@@ -620,6 +621,8 @@ impl Controller for Driver {
                 }
                 let sequence = m.sequences.get(i).ok_or("请选择指令序列")?.clone();
                 self.manager.start_sequence(&m.tab().id, sequence)?;
+                m.current_sequence = i;
+                m.sequence_detail = true;
                 m.tab_mut().running = true;
             }
             StopSequence => self.manager.stop_sequence(&m.tab().id)?,

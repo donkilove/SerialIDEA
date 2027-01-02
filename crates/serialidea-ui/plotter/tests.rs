@@ -277,6 +277,7 @@ fn bench(light: bool) -> Workbench {
         editor: None,
         reply_group: None,
         current_sequence: 0,
+        sequence_detail: false,
         advanced: false,
     };
     m.shell.light = light;
