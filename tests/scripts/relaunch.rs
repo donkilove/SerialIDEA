@@ -366,7 +366,8 @@ fn migrate(current: &Path) {
     t.cfg.auto_reconnect = false;
     t.cfg.escape_text = true;
     apply(&mut w, Action::New);
-    assert!(w.model.tab().virtual_port());
+    assert!(!w.model.tab().virtual_port());
+    assert!(w.model.tab().cfg.port.is_empty());
     w.model.tab_mut().baud.replace_text("921600");
     w.model.shell.light = true;
     w.model.set_highlighting(false);

@@ -513,13 +513,25 @@ fn immediate_clear_close_and_exit_preserve_the_confirmed_export_snapshot() {
 #[test]
 fn baud_picker_timeout_presets_and_highlight_quick_toggle_work() {
     let mut rt = app();
-    // Opening baud-options while another inline picker is open switches directly.
+    let connect_y = rt.find("connect").unwrap().1;
+
+    // Serial parameter dropdowns open as floating popovers without shifting form layout.
     click(&mut rt, "bits");
-    assert_eq!(rt.state.model.picker, Some("bits"));
+    assert!(rt.find("options-bits").is_some());
+    assert!((rt.find("connect").unwrap().1 - connect_y).abs() < 0.5);
+    click(&mut rt, "bits-7");
+    assert!(rt.find("options-bits").is_none());
+    assert_eq!(rt.state.model.tab().cfg.bits, "7");
+    click(&mut rt, "bits");
+    click(&mut rt, "bits-8");
+
     click(&mut rt, "baud-options");
-    assert_eq!(rt.state.model.picker, Some("baud-options"));
+    assert!(rt.find("options-baud-options").is_some());
+    assert!((rt.find("connect").unwrap().1 - connect_y).abs() < 0.5);
     click(&mut rt, "baud-options-921600");
+    assert!(rt.find("options-baud-options").is_none());
     assert_eq!(rt.state.model.tab().baud.text, "921600");
+    assert_eq!(rt.state.model.tab().cfg.baud, "921600");
 
     // Idle timeout preset dropdown applies immediately without changing layout height.
     click(&mut rt, "frame-I");
@@ -529,6 +541,34 @@ fn baud_picker_timeout_presets_and_highlight_quick_toggle_work() {
     assert!(rt.find("timeout-menu").is_none());
     assert_eq!(rt.state.model.tab().timeout.text, "100");
     assert_eq!(rt.state.model.tab().cfg.frame_timeout_ms, 100);
+
+    // Plotter sample window dropdown selects exact window count directly.
+    click(&mut rt, "plot-window");
+    assert!(rt.find("plot-window-menu").is_some());
+    click(&mut rt, "plot-window-500");
+    assert!(rt.find("plot-window-menu").is_none());
+    assert_eq!(rt.state.model.tab().trace.visible().samples.len(), 0);
+    assert!(rt.find("plot-window").is_some());
+
+    // Live baud rate switching while connected keeps the session open and usable.
+    rt.state.dispatch(Action::Choose("SIM:LOOP".into()));
+    tick(&mut rt);
+    rt.state.dispatch(Action::Connect);
+    wait_for(&mut rt, Tab::connected);
+    click(&mut rt, "baud-options");
+    assert!(rt.find("options-baud-options").is_some());
+    click(&mut rt, "baud-options-230400");
+    assert_eq!(rt.state.model.tab().status, Status::Open);
+    assert_eq!(rt.state.model.tab().cfg.baud, "230400");
+    assert_eq!(rt.state.model.tab().baud.text, "230400");
+    rt.state.model.tab_mut().baud.replace_text("460800");
+    rt.state.dispatch(Action::Baud);
+    assert_eq!(rt.state.model.tab().status, Status::Open);
+    assert_eq!(rt.state.model.tab().cfg.baud, "460800");
+    rt.state.model.tab_mut().input.replace_text("BAUD_OK");
+    rt.state.dispatch(Action::Send);
+    wait_for(&mut rt, |t| t.counter.rx >= 7);
+    assert_eq!(rt.state.model.tab().status, Status::Open);
 
     // Right-clicking the terminal highlight icon toggles highlighting without replacing the sidebar.
     let was_enabled = rt.state.model.tab().highlights.enabled;

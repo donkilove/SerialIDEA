@@ -42,7 +42,7 @@ pub(crate) fn timeout_menu(m: &Model) -> El {
     menu
 }
 
-fn selector(key: &'static str, name: &str, val: &str, enabled: bool) -> El {
+fn selector(key: &'static str, name: &str, val: &str, enabled: bool, open: bool) -> El {
     let btn = if enabled {
         button(
             key,
@@ -51,7 +51,7 @@ fn selector(key: &'static str, name: &str, val: &str, enabled: bool) -> El {
             } else {
                 name
             },
-            false,
+            open,
         )
     } else {
         rune::row()
@@ -68,14 +68,24 @@ fn selector(key: &'static str, name: &str, val: &str, enabled: bool) -> El {
         .h(30.)
         .min_w(0.)
         .fill(c(INPUT))
-        .border(1., c(BORDER))
+        .border(1., c(if open { ACCENT } else { BORDER }))
         .child(label(val, if enabled { TEXT } else { MUTED }).shrink())
         .child(spacer())
-        .child(glyph(&CHEVRON_DOWN, 13., MUTED));
+        .child(glyph(&CHEVRON_DOWN, 13., if open { ACCENT } else { MUTED }));
     let btn = if enabled {
         btn.on_press(move |s: &mut Workbench| {
-            let p = &mut s.model.picker;
-            *p = if *p == Some(key) { None } else { Some(key) };
+            let next = if key == "port-picker" {
+                Popup::PortPicker
+            } else {
+                Popup::PortParam(key)
+            };
+            let same = match (&s.model.shell.popup, &next) {
+                (Some(Popup::PortPicker), Popup::PortPicker) => true,
+                (Some(Popup::PortParam(a)), Popup::PortParam(b)) => a == b,
+                _ => false,
+            };
+            s.model.picker = None;
+            s.model.shell.popup = if same { None } else { Some(next) };
         })
     } else {
         btn
@@ -87,42 +97,129 @@ fn selector(key: &'static str, name: &str, val: &str, enabled: bool) -> El {
     }
 }
 
-fn alternatives(m: &Model, mut body: El, key: &'static str, options: &[(&str, &str)]) -> El {
-    if m.tab().status != Status::Closed || m.picker != Some(key) {
-        return body;
+pub(crate) fn port_picker_menu(m: &Model) -> El {
+    let port = &m.tab().cfg.port;
+    let mut menu = popover("port-picker-popover", "选择串口")
+        .anchored("port-picker", Side::Bottom, Align::Start, 4.)
+        .w(248.)
+        .modal(true, |s: &mut Workbench| s.model.shell.popup = None);
+    if !m.isolated && m.ports.is_empty() {
+        return menu.child(small("未检测到可用串口，请接入设备后点击刷新", MUTED).padding(8.));
     }
-    let mut list = col()
-        .key(format!("options-{key}"))
-        .w_full()
-        .gap(2.)
-        .fill(c(INPUT))
-        .padding(4.)
-        .radius(6.);
-    for &(value, label) in options {
+    if m.isolated && !m.ports.iter().any(|p| !p.name.starts_with("SIM:")) {
+        menu = menu.child(small("模拟模式 · 可选择以下虚拟设备", MUTED).px(6.).py(3.));
+    }
+    menu.child(port_options(&m.ports, port, m.isolated))
+}
+
+struct ParamMenuSpec<'a> {
+    menu_key: &'static str,
+    title: &'static str,
+    anchor: &'static str,
+    align: Align,
+    width: f32,
+    current: String,
+    options: &'a [(&'static str, &'static str)],
+}
+
+pub(crate) fn param_menu(m: &Model, key: &'static str) -> El {
+    let t = m.tab();
+    let spec = match key {
+        "baud-options" => ParamMenuSpec {
+            menu_key: "options-baud-options",
+            title: "常用波特率",
+            anchor: "baud-row",
+            align: Align::End,
+            width: 156.,
+            current: t.baud.text.trim().to_owned(),
+            options: &[
+                ("9600", "9600"),
+                ("19200", "19200"),
+                ("38400", "38400"),
+                ("57600", "57600"),
+                ("115200", "115200"),
+                ("230400", "230400"),
+                ("460800", "460800"),
+                ("921600", "921600"),
+            ],
+        },
+        "bits" => ParamMenuSpec {
+            menu_key: "options-bits",
+            title: "数据位",
+            anchor: "bits",
+            align: Align::Start,
+            width: 148.,
+            current: t.cfg.bits.clone(),
+            options: &[("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")],
+        },
+        "stop" => ParamMenuSpec {
+            menu_key: "options-stop",
+            title: "停止位",
+            anchor: "stop",
+            align: Align::Start,
+            width: 148.,
+            current: t.cfg.stop.clone(),
+            options: &[("1", "1"), ("2", "2")],
+        },
+        "parity" => ParamMenuSpec {
+            menu_key: "options-parity",
+            title: "校验位",
+            anchor: "parity",
+            align: Align::Start,
+            width: 148.,
+            current: t.cfg.parity.to_string(),
+            options: &[("N", "无"), ("O", "奇校验"), ("E", "偶校验")],
+        },
+        "flow" => ParamMenuSpec {
+            menu_key: "options-flow",
+            title: "流控",
+            anchor: "flow",
+            align: Align::Start,
+            width: 148.,
+            current: t.cfg.flow.to_string(),
+            options: &[("N", "无"), ("H", "RTS / CTS"), ("S", "XON / XOFF")],
+        },
+        _ => return popover("options-unknown", "参数").w(120.),
+    };
+    let mut menu = popover(spec.menu_key, spec.title)
+        .anchored(spec.anchor, Side::Bottom, spec.align, 4.)
+        .w(spec.width)
+        .modal(true, |s: &mut Workbench| s.model.shell.popup = None)
+        .child(line().h(26.).px(8.).child(bold(spec.title)))
+        .child(hline());
+    for &(value, text) in spec.options {
+        let active = spec.current == value;
         let value = value.to_owned();
-        list = list.child(
-            pill(format!("{key}-{value}"), label, false)
-                .w_full()
-                .on_press(move |s: &mut Workbench| {
-                    let t = s.model.tab_mut();
-                    if t.status != Status::Closed {
-                        return;
-                    }
-                    let ch = value.chars().next().unwrap();
-                    match key {
-                        "baud-options" => t.baud = TextEdit::new(&value),
-                        "bits" => t.cfg.bits = value.clone(),
-                        "stop" => t.cfg.stop = value.clone(),
-                        "parity" => t.cfg.parity = ch,
-                        "flow" => t.cfg.flow = ch,
-                        _ => {}
-                    }
-                    s.model.picker = None;
-                }),
-        );
+        let mut item = button(format!("{key}-{value}"), text, active)
+            .w_full()
+            .h(28.)
+            .child(small(text, if active { TEXT } else { SOFT }))
+            .child(spacer());
+        if active {
+            item = item.child(glyph(&CHECK, 14., ACCENT));
+        }
+        menu = menu.child(item.on_press(move |s: &mut Workbench| {
+            s.model.shell.popup = None;
+            if key == "baud-options" {
+                s.model.tab_mut().baud = TextEdit::new(&value);
+                s.dispatch(Action::Baud);
+                return;
+            }
+            let t = s.model.tab_mut();
+            if t.status != Status::Closed {
+                return;
+            }
+            let ch = value.chars().next().unwrap();
+            match key {
+                "bits" => t.cfg.bits = value.clone(),
+                "stop" => t.cfg.stop = value.clone(),
+                "parity" => t.cfg.parity = ch,
+                "flow" => t.cfg.flow = ch,
+                _ => {}
+            }
+        }));
     }
-    body = body.child(list);
-    body
+    menu
 }
 
 const ROW_HEIGHT: f32 = 31.;
@@ -189,15 +286,15 @@ fn detected_devices(ports: &[PortInfo], selected: &str) -> Option<El> {
     )
 }
 
-fn port_options(ports: &[PortInfo], selected: &str) -> El {
+fn port_options(ports: &[PortInfo], selected: &str, isolated: bool) -> El {
     // Keep discovery order within each group and always list system ports first.
     let mut rows = Vec::with_capacity(ports.len());
     let mut system_count = 0;
-    for p in ports
-        .iter()
-        .filter(|p| !p.name.starts_with("SIM:"))
-        .chain(ports.iter().filter(|p| p.name.starts_with("SIM:")))
-    {
+    for p in ports.iter().filter(|p| !p.name.starts_with("SIM:")).chain(
+        ports
+            .iter()
+            .filter(|p| isolated && p.name.starts_with("SIM:")),
+    ) {
         let name = p.name.clone();
         if !name.starts_with("SIM:") {
             system_count += 1;
@@ -211,24 +308,28 @@ fn port_options(ports: &[PortInfo], selected: &str) -> El {
                 .child(code(&name, TEXT).max_w(104.).shrink_by(0.))
                 .child(spacer())
                 .child(small(&p.description, MUTED).min_w(0.).shrink())
-                .on_press(move |s: &mut Workbench| s.dispatch(Action::Choose(name.clone()))),
+                .on_press(move |s: &mut Workbench| {
+                    s.model.shell.popup = None;
+                    s.dispatch(Action::Choose(name.clone()));
+                }),
         );
     }
-    // Keep an unplugged simulator's original slot. Closing a tab must not
-    // move its restore control to the end of a long device list.
-    for (index, name) in Simulator::names().enumerate() {
-        if !ports.iter().any(|p| p.name == name) {
-            rows.insert(
-                (system_count + index).min(rows.len()),
-                act(
-                    &format!("restore-{name}"),
-                    &format!("重新插入  {name}"),
-                    true,
-                    Action::Restore(name),
-                )
-                .w_full()
-                .h(ROW_HEIGHT),
-            );
+    // Keep an unplugged simulator's original slot in isolated/simulated runs.
+    if isolated {
+        for (index, name) in Simulator::names().enumerate() {
+            if !ports.iter().any(|p| p.name == name) {
+                rows.insert(
+                    (system_count + index).min(rows.len()),
+                    act(
+                        &format!("restore-{name}"),
+                        &format!("重新插入  {name}"),
+                        true,
+                        Action::Restore(name),
+                    )
+                    .w_full()
+                    .h(ROW_HEIGHT),
+                );
+            }
         }
     }
     let visible = rows.len().min(VISIBLE_ROWS);
@@ -280,6 +381,9 @@ pub fn view(m: &Model, height: f32) -> El {
     let port = &t.cfg.port;
     let online = m.ports.iter().find(|p| p.name == *port);
     let unlocked = t.status == Status::Closed;
+    let port_open = matches!(m.shell.popup, Some(Popup::PortPicker));
+    let param_open = |k: &str| matches!(m.shell.popup, Some(Popup::PortParam(cur)) if cur == k);
+    let baud_editable = t.status != Status::Opening;
     let mut body = scroll_panel()
         .key("port-settings")
         // Keep all modem indicators above the status bar on a fresh
@@ -290,8 +394,10 @@ pub fn view(m: &Model, height: f32) -> El {
                 .child(small(
                     if unlocked {
                         "串口设备"
+                    } else if baud_editable {
+                        "可在线改波特率"
                     } else {
-                        "参数已锁定"
+                        "正在连接"
                     },
                     SOFT,
                 ))
@@ -308,13 +414,9 @@ pub fn view(m: &Model, height: f32) -> El {
                 port
             },
             unlocked,
+            port_open,
         ));
-    if m.picker == Some("port-picker") && unlocked {
-        if !m.isolated && !m.ports.iter().any(|p| !p.name.starts_with("SIM:")) {
-            body = body.child(small("未检测到系统串口，可选择模拟设备", MUTED).w_full());
-        }
-        body = body.child(port_options(&m.ports, port));
-    } else if unlocked && let Some(devices) = detected_devices(&m.ports, port) {
+    if unlocked && let Some(devices) = detected_devices(&m.ports, port) {
         body = body.child(devices);
     }
     let description = online
@@ -331,7 +433,7 @@ pub fn view(m: &Model, height: f32) -> El {
             .on_double_press(move |s: &mut Workbench| connect_selected(s, &selected));
     }
     let mut detail = line().key("port-detail").child(about);
-    if port.is_empty() && unlocked {
+    if m.isolated && port.is_empty() && unlocked {
         detail = detail.child(act(
             "choose-wave",
             "试用模拟口",
@@ -339,7 +441,7 @@ pub fn view(m: &Model, height: f32) -> El {
             Action::Choose("SIM:WAVE".into()),
         ));
     }
-    if t.virtual_port() {
+    if m.isolated && t.virtual_port() {
         detail = detail.child(act(
             "plug",
             if online.is_some() {
@@ -352,64 +454,98 @@ pub fn view(m: &Model, height: f32) -> El {
         ));
     }
     body = body.child(detail);
-    let baud = if unlocked {
-        field("baud", &t.baud, "波特率")
+    let baud_open = param_open("baud-options");
+    let baud = if baud_editable {
+        let input = field("baud", &t.baud, "波特率")
+            .h(30.)
             .grow(1.)
             .min_w(0.)
             .on_edit(|s: &mut Workbench| &mut s.model.tab_mut().baud)
+            .on_submit(|s: &mut Workbench, _| s.dispatch(Action::Baud));
+        if unlocked {
+            input
+        } else {
+            input.help("支持在线切换波特率，回车生效或点击右侧选择常用值")
+        }
     } else {
-        code(&t.baud.text, MUTED)
+        rune::row()
+            .key("baud")
+            .center_y()
+            .h(30.)
+            .px(8.)
+            .radius(5.)
+            .fill(c(INPUT))
+            .border(1., c(BORDER))
             .grow(1.)
             .min_w(0.)
-            .help("断开后可修改波特率")
+            .child(code(&t.baud.text, MUTED))
+            .help("连接建立中，请稍候")
     };
-    body = body.child(
-        line()
-            .h(30.)
-            .child(small("波特率", SOFT).w(63.))
-            .child(baud)
-            .child(if unlocked {
-                tool(
-                    "baud-options",
-                    "常用波特率",
-                    &CHEVRON_DOWN,
-                    m.picker == Some("baud-options"),
-                )
-                .on_press(|s: &mut Workbench| {
-                    s.model.picker = if s.model.picker == Some("baud-options") {
+    let baud_trigger = if baud_editable {
+        button("baud-options", "常用波特率", baud_open)
+            .size(30., 30.)
+            .px(0.)
+            .center()
+            .fill(c(INPUT))
+            .border(1., c(if baud_open { ACCENT } else { BORDER }))
+            .help(if unlocked {
+                "选择常用波特率"
+            } else {
+                "在线切换常用波特率"
+            })
+            .child(glyph(
+                &CHEVRON_DOWN,
+                13.,
+                if baud_open { ACCENT } else { MUTED },
+            ))
+            .on_press(|s: &mut Workbench| {
+                s.model.picker = None;
+                s.model.shell.popup =
+                    if matches!(s.model.shell.popup, Some(Popup::PortParam("baud-options"))) {
                         None
                     } else {
-                        Some("baud-options")
+                        Some(Popup::PortParam("baud-options"))
                     };
-                })
-            } else {
-                glyph(&CHEVRON_DOWN, 13., MUTED)
-            }),
+            })
+    } else {
+        rune::row()
+            .key("baud-options")
+            .role("button")
+            .label("常用波特率")
+            .disabled(true)
+            .size(30., 30.)
+            .center()
+            .radius(5.)
+            .fill(c(INPUT))
+            .border(1., c(BORDER))
+            .child(glyph(&CHEVRON_DOWN, 13., MUTED))
+    };
+    body = body.child(
+        line().h(30.).child(small("波特率", SOFT).w(63.)).child(
+            rune::row()
+                .key("baud-row")
+                .center_y()
+                .gap(4.)
+                .grow(1.)
+                .min_w(0.)
+                .child(baud)
+                .child(baud_trigger),
+        ),
     );
-    body = alternatives(
-        m,
-        body,
-        "baud-options",
-        &[
-            ("9600", "9600"),
-            ("19200", "19200"),
-            ("38400", "38400"),
-            ("57600", "57600"),
-            ("115200", "115200"),
-            ("230400", "230400"),
-            ("460800", "460800"),
-            ("921600", "921600"),
-        ],
-    );
-    body = body.child(selector("bits", "数据位", &t.cfg.bits, unlocked));
-    body = alternatives(
-        m,
-        body,
+    body = body.child(selector(
         "bits",
-        &[("5", "5"), ("6", "6"), ("7", "7"), ("8", "8")],
-    );
-    body = body.child(selector("stop", "停止位", &t.cfg.stop, unlocked));
-    body = alternatives(m, body, "stop", &[("1", "1"), ("2", "2")]);
+        "数据位",
+        &t.cfg.bits,
+        unlocked,
+        param_open("bits"),
+    ));
+    body = body.child(selector(
+        "stop",
+        "停止位",
+        &t.cfg.stop,
+        unlocked,
+        param_open("stop"),
+    ));
     body = body.child(selector(
         "parity",
         "校验位",
@@ -419,13 +555,8 @@ pub fn view(m: &Model, height: f32) -> El {
             _ => "无",
         },
         unlocked,
+        param_open("parity"),
     ));
-    body = alternatives(
-        m,
-        body,
-        "parity",
-        &[("N", "无"), ("O", "奇校验"), ("E", "偶校验")],
-    );
     body = body.child(selector(
         "flow",
         "流控",
@@ -435,13 +566,8 @@ pub fn view(m: &Model, height: f32) -> El {
             _ => "无",
         },
         unlocked,
+        param_open("flow"),
     ));
-    body = alternatives(
-        m,
-        body,
-        "flow",
-        &[("N", "无"), ("H", "RTS / CTS"), ("S", "XON / XOFF")],
-    );
     body = body.child(
         check("reconnect", "掉线自动重连", t.cfg.auto_reconnect)
             .on_press(|s: &mut Workbench| s.dispatch(Action::Reconnect)),
@@ -605,7 +731,7 @@ mod tests {
             "ports",
             (260., 300.),
             |ports: &Vec<PortInfo>, _: &mut Cx<Vec<PortInfo>>| {
-                col().w_full().h_full().child(port_options(ports, ""))
+                col().w_full().h_full().child(port_options(ports, "", true))
             },
         )
         .with_state(ports)

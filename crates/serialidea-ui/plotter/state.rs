@@ -161,15 +161,24 @@ impl Trace {
     }
 
     pub(super) fn zoom_at(&mut self, inward: bool, fraction: f32) {
-        let anchor = fraction.clamp(0., 1.);
-        let old = self.window().len().saturating_sub(1) as f32;
-        let position = self.first_index(self.nav().first) as f32 + old * anchor;
-        self.zoom = if inward {
+        let next = if inward {
             self.zoom.saturating_sub(1)
         } else {
             self.zoom.saturating_add(1)
         }
         .min(WINDOWS.len() - 1);
+        self.set_window_at(next, fraction);
+    }
+
+    pub(super) fn set_window(&mut self, index: usize) {
+        self.set_window_at(index.min(WINDOWS.len() - 1), 1.);
+    }
+
+    fn set_window_at(&mut self, index: usize, fraction: f32) {
+        let anchor = fraction.clamp(0., 1.);
+        let old = self.window().len().saturating_sub(1) as f32;
+        let position = self.first_index(self.nav().first) as f32 + old * anchor;
+        self.zoom = index.min(WINDOWS.len() - 1);
         let new = self
             .visible()
             .samples

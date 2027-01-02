@@ -8,7 +8,7 @@ use crate::{
     theme::*,
 };
 pub(crate) use files::log_exports;
-pub(crate) use ports::timeout_menu;
+pub(crate) use ports::{param_menu, port_picker_menu, timeout_menu};
 use rune::{El, FileDialogOptions, FileDialogResult, Tx, col};
 use serialidea_core::codec::Packet;
 use std::sync::Arc;

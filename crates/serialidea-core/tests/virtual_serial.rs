@@ -207,3 +207,34 @@ fn reconnect_keeps_the_latest_live_framing_including_changes_while_offline() {
     }
     manager.remove_session("line").unwrap();
 }
+
+#[test]
+fn live_baud_rate_change_keeps_session_open_and_survives_reconnect() {
+    let bus = Simulator::default();
+    let manager = SessionManager::with_simulator(bus.clone());
+    let events = connect(&manager, "baud", "SIM:LOOP", 'R');
+    until(&events, |e| {
+        matches!(e, SessionEvent::Opened { reconnected: false })
+    });
+    assert!(manager.set_baud_rate("baud", 0).is_err());
+    manager.set_baud_rate("baud", 230_400).unwrap();
+    manager.send("baud", b"LIVE".to_vec()).unwrap();
+    until(&events, |e| {
+        matches!(e, SessionEvent::Packets { rx: 4, .. })
+    });
+
+    bus.set_online("SIM:LOOP", false).unwrap();
+    until(&events, |e| matches!(e, SessionEvent::Reconnecting { .. }));
+    manager.set_baud_rate("baud", 460_800).unwrap();
+    bus.set_online("SIM:LOOP", true).unwrap();
+    manager.refresh_ports_now();
+    until(&events, |e| {
+        matches!(e, SessionEvent::Opened { reconnected: true })
+    });
+    manager.clear_log("baud").unwrap();
+    manager.send("baud", b"OK".to_vec()).unwrap();
+    until(&events, |e| {
+        matches!(e, SessionEvent::Packets { rx: 2, .. })
+    });
+    manager.remove_session("baud").unwrap();
+}

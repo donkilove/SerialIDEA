@@ -22,6 +22,10 @@ struct ReconnectNotice {
 }
 
 impl Shell {
+    pub fn dismiss_popup(&mut self) {
+        self.popup = None;
+    }
+
     /// A passive, temporary notice. A background tab may reconnect while
     /// the user is composing a command or reading a different session.
     pub fn reconnected(&mut self, session: &str, generation: u64, port: &str) {
@@ -69,6 +73,9 @@ pub(crate) enum Popup {
     Ending,
     Checksum,
     Timeout,
+    PortPicker,
+    PortParam(&'static str),
+    PlotWindow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

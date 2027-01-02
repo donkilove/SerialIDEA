@@ -104,6 +104,7 @@ enum Command {
     Dtr(bool),
     Rts(bool),
     SetFraming { mode: char, timeout_ms: u64 },
+    SetBaudRate(u32, SyncSender<Result<(), String>>),
 }
 
 struct LinkControl {
@@ -193,6 +194,19 @@ impl LinkHandle {
             },
             "串口命令队列已满，请稍后重试",
         )
+    }
+
+    pub fn set_baud_rate(&self, baud: u32) -> Result<(), String> {
+        if baud == 0 {
+            return Err("波特率必须大于零".into());
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.send_cmd(
+            Command::SetBaudRate(baud, tx),
+            "串口命令队列已满，请稍后重试",
+        )?;
+        rx.recv_timeout(Duration::from_secs(2))
+            .map_err(|_| "切换波特率超时或连接已关闭".to_string())?
     }
 
     pub fn close(&self) {
@@ -788,7 +802,7 @@ fn connect(
 
 fn run(
     mut port: Box<dyn SerialPort>,
-    config: Config,
+    mut config: Config,
     rx: &Receiver<Command>,
     stop: &AtomicBool,
     file_cancelled: &AtomicBool,
@@ -876,6 +890,18 @@ fn run(
                 }
                 Command::SetFraming { mode, timeout_ms } => {
                     assembler.set_framing(mode, timeout_ms, out)
+                }
+                Command::SetBaudRate(baud, reply) => {
+                    let result = port
+                        .set_baud_rate(baud)
+                        .map_err(|err| format!("切换波特率失败：{err}"));
+                    if result.is_ok() {
+                        config.baud = baud;
+                        if let Some(transfer) = active_file.as_mut() {
+                            transfer.chunk_size = file_chunk_size_for_baud(baud);
+                        }
+                    }
+                    let _ = reply.send(result);
                 }
             }
         }

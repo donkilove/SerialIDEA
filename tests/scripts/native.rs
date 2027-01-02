@@ -878,7 +878,11 @@ fn simulation_never_overwrites_existing_hardware_preferences() {
     let mut normal = driver::workbench(false);
     assert_eq!(normal.model.tab().cfg, cfg);
     assert!(normal.model.rules.is_empty());
+    // Normal launch never exposes simulator devices in the port list or accepts choosing one.
+    assert!(normal.model.ports.is_empty());
     normal.dispatch(Action::Choose("SIM:FAST".into()));
+    assert!(!normal.model.note.is_empty());
+    assert_eq!(normal.model.tab().cfg.port, cfg.port);
     normal.dispatch(Action::Save);
     assert!(normal.model.note.is_empty(), "{}", normal.model.note);
     assert_eq!(Settings::load(), cfg);
@@ -926,13 +930,16 @@ fn simulation_never_overwrites_existing_hardware_preferences() {
     assert!(driver::workbench(false).model.shell.light);
 
     // Every "COM" name below is a form value in the isolated child. No
-    // monitor or device is opened. Save while a simulator has focus.
+    // monitor or device is opened. Creating a new tab in normal mode never
+    // falls back to a simulated port; saving while an unassigned tab has focus
+    // still preserves the previous hardware tab's valid edits.
     normal.model.tab_mut().baud.replace_text(" 230400 ");
     normal.model.tab_mut().header.replace_text("aa55");
     normal.model.tab_mut().interval.replace_text("invalid");
     normal.model.tab_mut().cfg.show_time = false;
     normal.dispatch(Action::New);
-    assert!(normal.model.tab().virtual_port());
+    assert!(!normal.model.tab().virtual_port());
+    assert!(normal.model.tab().cfg.port.is_empty());
     normal.model.tab_mut().baud.replace_text("921600");
     normal.dispatch(Action::Save);
     expected.baud = "230400".into();
@@ -960,7 +967,8 @@ fn simulation_never_overwrites_existing_hardware_preferences() {
     assert_eq!(Settings::load(), expected);
     normal.model.tab_mut().timeout.replace_text("77");
     normal.dispatch(Action::Close(0));
-    assert!(normal.model.tab().virtual_port());
+    assert!(!normal.model.tab().virtual_port());
+    assert!(normal.model.tab().cfg.port.is_empty());
     drop(normal);
     expected.frame_timeout_ms = 77;
     assert_eq!(Settings::load(), expected);

@@ -21,7 +21,7 @@ enum Transmission {
 
 pub struct Driver {
     manager: SessionManager,
-    bus: Simulator,
+    bus: Option<Simulator>,
     sender: Sender,
     next_id: u64,
     next_generation: u64,
@@ -36,12 +36,14 @@ pub struct Driver {
 }
 
 pub fn workbench(isolated: bool) -> Workbench {
-    let bus = if isolated {
-        Simulator::default()
+    let (bus, manager, ports) = if isolated {
+        let bus = Simulator::default();
+        let manager = SessionManager::with_simulator(bus.clone());
+        let ports = bus.virtual_ports();
+        (Some(bus), manager, ports)
     } else {
-        Simulator::alongside_hardware()
+        (None, SessionManager::default(), Vec::new())
     };
-    let manager = SessionManager::with_simulator(bus.clone());
     let (mut cfg, mut layout, rules, commands, sequences, highlights) = if isolated {
         (
             Settings::default(),
@@ -62,10 +64,11 @@ pub fn workbench(isolated: bool) -> Workbench {
         )
     };
     let remember = cfg.clone();
-    let ports = bus.virtual_ports();
     if isolated {
         cfg.port = "SIM:WAVE".into();
         cfg.frame_mode = 'N';
+    } else if cfg.port.starts_with("SIM:") {
+        cfg.port.clear();
     }
     if isolated || (remember.port.is_empty() && layout == WorkbenchLayout::default()) {
         layout.plotter_open = true;
@@ -150,6 +153,7 @@ impl Driver {
         self.draft = preferences::DeviceDraft::read(m.tab());
         m.reveal_tab = true;
         m.picker = None;
+        m.shell.dismiss_popup();
         m.tab_mut().scroll_pending = true;
         m.editor = None;
     }
@@ -249,6 +253,7 @@ impl Driver {
         if cfg.port.is_empty() {
             return Err("请先选择串口设备".into());
         }
+        t.cfg.baud = cfg.baud.to_string();
         let generation = self.next_generation;
         self.next_generation += 1;
         self.manager.set_session_encoding(&t.id, t.encoding())?;
@@ -344,7 +349,13 @@ impl Driver {
         }) else {
             return true;
         };
-        match data.and_then(|bytes| self.bus.set_replay_bytes(bytes)) {
+        let result = data.and_then(|bytes| {
+            self.bus
+                .as_ref()
+                .ok_or_else(|| "当前未启用模拟模式".to_string())?
+                .set_replay_bytes(bytes)
+        });
+        match result {
             Ok(()) => {
                 m.replay_name = Some(job.name);
                 if job.auto_connect
@@ -539,6 +550,7 @@ impl Controller for Driver {
                 Self::choose(m.tab_mut(), port);
                 self.observe_device(m, false)?;
                 m.picker = None;
+                m.shell.dismiss_popup();
             }
             LoadReplay(id, path, auto_connect) => {
                 if m.tab().id != id || m.tab().cfg.port != "SIM:REPLAY" {
@@ -569,17 +581,21 @@ impl Controller for Driver {
             }
             Connect => {
                 m.picker = None;
+                m.shell.dismiss_popup();
                 self.connect(m.tab_mut(), plot)?;
             }
             Plug | Restore(_) => {
+                let Some(bus) = &self.bus else {
+                    return Err("当前未启用模拟模式".into());
+                };
                 let (port, present) = match action {
                     Restore(name) => (name, true),
                     _ => {
                         let current = m.tab().cfg.port.as_str();
-                        (current, !self.bus.online(current))
+                        (current, !bus.online(current))
                     }
                 };
-                self.bus.set_online(port, present)?;
+                bus.set_online(port, present)?;
                 if m.isolated {
                     m.ports = self.manager.refresh_ports_now();
                 } else {
@@ -620,6 +636,30 @@ impl Controller for Driver {
                 let on = if dtr { &mut t.dtr } else { &mut t.rts };
                 self.manager.set_line(&t.id, dtr, !*on)?;
                 *on = !*on;
+            }
+            Baud => {
+                let baud = m
+                    .tab()
+                    .baud
+                    .text
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|&v| v > 0)
+                    .ok_or("请输入有效波特率")?;
+                let status = m.tab().status;
+                if status == Status::Opening {
+                    return Err("串口连接中，请稍后再切换波特率".into());
+                }
+                if status != Status::Closed {
+                    let id = m.tab().id.clone();
+                    self.manager.set_baud_rate(&id, baud)?;
+                }
+                let t = m.tab_mut();
+                t.cfg.baud = baud.to_string();
+                t.baud = TextEdit::new(&t.cfg.baud);
+                t.error.clear();
+                self.observe_device(m, false)?;
             }
             Frame(mode) => {
                 let t = m.tab_mut();

@@ -932,6 +932,48 @@ impl SessionManager {
         Ok(())
     }
 
+    pub fn set_baud_rate(&self, session_id: &str, baud: u32) -> Result<(), String> {
+        if baud == 0 {
+            return Err("波特率必须大于零".into());
+        }
+        let pending = {
+            let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
+            let Some(active) = sessions
+                .get(session_id)
+                .and_then(|record| record.active.as_ref())
+            else {
+                return Ok(());
+            };
+            let live_link = if let Some(workers) = &active.workers {
+                let state = active.state.lock().map_err(|_| "连接状态锁异常")?;
+                if matches!(state.phase, Phase::Opening | Phase::Open | Phase::Reopening) {
+                    Some(workers.link.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            Some((active.generation, live_link))
+        };
+        let Some((generation, live_link)) = pending else {
+            return Ok(());
+        };
+        if let Some(link) = live_link {
+            link.set_baud_rate(baud)?;
+        }
+        let mut sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
+        if let Some(active) = sessions
+            .get_mut(session_id)
+            .and_then(|record| record.active.as_mut())
+            && active.generation == generation
+        {
+            // Preserve live baud changes across subsequent automatic reconnects.
+            active.config.baud = baud;
+        }
+        Ok(())
+    }
+
     pub fn clear_log(&self, session_id: &str) -> Result<u64, String> {
         let sessions = self.inner.sessions.lock().map_err(|_| "会话状态锁异常")?;
         let Some(record) = sessions.get(session_id) else {

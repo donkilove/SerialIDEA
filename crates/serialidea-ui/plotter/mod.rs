@@ -11,8 +11,10 @@ use crate::{
     Model, Workbench,
     components::{icons::*, *},
     theme::c,
+    workbench::shell::Popup,
 };
 use chart::{Chart, number, reading};
+pub(crate) use controls::window_menu;
 use rune::{El, TextStyle, col, row};
 use state::{Panel, Trace};
 
@@ -187,7 +189,12 @@ pub fn view(m: &Model, height: f32, width: f32) -> El {
         .w_full()
         .clip_rounded(7.)
         .fill(c(p.surface))
-        .child(controls::toolbar(t, &chart, width));
+        .child(controls::toolbar(
+            t,
+            &chart,
+            width,
+            matches!(m.shell.popup, Some(Popup::PlotWindow)),
+        ));
     let mut free = height - 33.;
     if t.scope.panel != Panel::Closed {
         panel = panel.child(controls::settings(t, &chart, width));

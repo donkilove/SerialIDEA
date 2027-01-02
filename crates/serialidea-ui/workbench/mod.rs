@@ -817,6 +817,24 @@ fn visible_popup(m: &Model) -> Option<&Popup> {
                 && m.tab().cfg.frame_mode == 'I'
                 && shell::maximized(m).is_none_or(|p| p == Pane::Left)
         }
+        Popup::PortPicker => {
+            m.layout.left_panel.as_deref() == Some("ports")
+                && m.tab().status == Status::Closed
+                && shell::maximized(m).is_none_or(|p| p == Pane::Left)
+        }
+        Popup::PortParam("baud-options") => {
+            m.layout.left_panel.as_deref() == Some("ports")
+                && m.tab().status != Status::Opening
+                && shell::maximized(m).is_none_or(|p| p == Pane::Left)
+        }
+        Popup::PortParam(_) => {
+            m.layout.left_panel.as_deref() == Some("ports")
+                && m.tab().status == Status::Closed
+                && shell::maximized(m).is_none_or(|p| p == Pane::Left)
+        }
+        Popup::PlotWindow => {
+            m.layout.plotter_open && shell::maximized(m).is_none_or(|p| p == Pane::Plot)
+        }
         _ => true,
     })
 }
@@ -880,12 +898,22 @@ pub fn view(s: &Workbench, cx: &mut Cx<Workbench>) -> El {
             Some(Popup::Ending) if g.composer > 0. => page.child(composer::ending_menu(m)),
             Some(Popup::Checksum) if g.composer > 0. => page.child(composer::checksum_menu(m)),
             Some(Popup::Timeout) if g.left > 0. => page.child(panels::timeout_menu(m)),
+            Some(Popup::PortPicker) if g.left > 0. => page.child(panels::port_picker_menu(m)),
+            Some(Popup::PortParam(key)) if g.left > 0. => page.child(panels::param_menu(m, key)),
+            Some(Popup::PlotWindow) if g.plot > 0. => page.child(plotter::window_menu(m)),
             Some(Popup::Exports(_)) if g.terminal > 0. && g.width >= terminal::FILE_TOOLS_WIDTH => {
                 page.child(export_menu(m))
             }
-            Some(Popup::Exports(_) | Popup::Ending | Popup::Checksum | Popup::Timeout) | None => {
-                page
-            }
+            Some(
+                Popup::Exports(_)
+                | Popup::Ending
+                | Popup::Checksum
+                | Popup::Timeout
+                | Popup::PortPicker
+                | Popup::PortParam(_)
+                | Popup::PlotWindow,
+            )
+            | None => page,
         }
     })
 }

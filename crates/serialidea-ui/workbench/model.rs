@@ -47,6 +47,7 @@ pub enum Action {
     StopSequence,
     Reconnect,
     Line(bool),
+    Baud,
     Frame(char),
     Encoding,
     Clear,

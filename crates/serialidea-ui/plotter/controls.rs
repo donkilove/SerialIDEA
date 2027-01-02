@@ -1,14 +1,42 @@
 use super::{
     chart::{Chart, Palette, reading},
-    state::{Panel, Trace},
+    state::{Panel, Trace, WINDOWS},
 };
 use crate::{
-    Action, FileTask, Workbench,
+    Action, FileTask, Model, Workbench,
     components::{icons::*, *},
-    theme::{CODE, c},
+    theme::{ACCENT, BORDER, CODE, INPUT, SOFT, TEXT, c},
+    workbench::shell::Popup,
 };
-use rune::{El, FileDialogOptions, FileDialogResult, Icon, Tx, el, row};
+use rune::{Align, El, FileDialogOptions, FileDialogResult, Icon, Side, Tx, el, row};
 use serialidea_core::plotter::{MAX_CHANNEL_NAME_BYTES, MAX_PLOT_CHANNELS, PlotProtocol};
+
+pub(crate) fn window_menu(m: &Model) -> El {
+    let current = m.tab().trace.limit();
+    let mut menu = popover("plot-window-menu", "采样点数")
+        .anchored("plot-window", Side::Top, Align::Start, 5.)
+        .w(126.)
+        .modal(true, |s: &mut Workbench| s.model.shell.popup = None)
+        .child(line().h(26.).px(8.).child(bold("采样点数")))
+        .child(hline());
+    for (idx, count) in WINDOWS.into_iter().enumerate() {
+        let active = current == count;
+        let text = format!("{count} 点");
+        let mut item = button(format!("plot-window-{count}"), &text, active)
+            .w_full()
+            .h(28.)
+            .child(small(&text, if active { TEXT } else { SOFT }))
+            .child(spacer());
+        if active {
+            item = item.child(glyph(&CHECK, 14., ACCENT));
+        }
+        menu = menu.child(item.on_press(move |s: &mut Workbench| {
+            s.model.tab_mut().trace.set_window(idx);
+            s.model.shell.popup = None;
+        }));
+    }
+    menu
+}
 
 fn control(p: Palette, key: impl Into<String>, name: &str, active: bool) -> El {
     button(key, name, active)
@@ -96,7 +124,7 @@ fn export(p: Palette, png: bool, enabled: bool) -> El {
     })
 }
 
-pub(super) fn toolbar(t: &Trace, chart: &Chart, width: f32) -> El {
+pub(super) fn toolbar(t: &Trace, chart: &Chart, width: f32, window_open: bool) -> El {
     let p = chart.colors;
     let compact = width < 530.;
     let frozen = t.frozen.is_some();
@@ -116,6 +144,7 @@ pub(super) fn toolbar(t: &Trace, chart: &Chart, width: f32) -> El {
             .child(glyph(&WAVE, 16., p.traces[0]))
             .child(bold("实时波形").color(c(p.text)));
     }
+    let window_label = format!("{} 点", t.limit());
     bar = bar
         .child(
             caption(p, "protocol", name, false)
@@ -134,19 +163,47 @@ pub(super) fn toolbar(t: &Trace, chart: &Chart, width: f32) -> El {
                 .on_press(|s: &mut Workbench| s.model.tab_mut().trace.zoom_at(false, 1.)),
         )
         .child(
-            control(p, "plot-tail", "返回最新采样", t.historical())
-                .px(1.)
-                .w(49.)
-                .help("回到最新采样并恢复实时显示")
-                .child(code(
-                    format!("{} 点", t.limit()),
-                    if t.historical() { p.warning } else { p.soft },
-                ))
-                .on_press(|s: &mut Workbench| s.model.tab_mut().trace.resume()),
+            button(
+                "plot-window",
+                format!("采样窗口 {window_label}"),
+                window_open,
+            )
+            .h(24.)
+            .px(6.)
+            .gap(3.)
+            .radius(5.)
+            .fill(c(INPUT))
+            .border(1., c(if window_open { ACCENT } else { BORDER }))
+            .help("选择采样窗口点数")
+            .child(code(&window_label, p.text))
+            .child(glyph(
+                &CHEVRON_DOWN,
+                12.,
+                if window_open { ACCENT } else { p.soft },
+            ))
+            .on_press(|s: &mut Workbench| {
+                s.model.shell.popup = if matches!(s.model.shell.popup, Some(Popup::PlotWindow)) {
+                    None
+                } else {
+                    Some(Popup::PlotWindow)
+                };
+            }),
         )
         .child(
             icon(p, "zoom-in", "放大，缩小采样窗口", &ZOOM, false)
                 .on_press(|s: &mut Workbench| s.model.tab_mut().trace.zoom_at(true, 1.)),
+        )
+        .child(
+            control(p, "plot-tail", "返回最新采样", t.historical())
+                .size(24., 24.)
+                .px(0.)
+                .help("回到最新采样并恢复实时显示")
+                .child(glyph(
+                    &FOLLOW,
+                    14.,
+                    if t.historical() { p.warning } else { p.soft },
+                ))
+                .on_press(|s: &mut Workbench| s.model.tab_mut().trace.resume()),
         );
     let scale = chart.scale;
     let active = t.scope.panel != Panel::Closed || t.scope.manual.is_some();
