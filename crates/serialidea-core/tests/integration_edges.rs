@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 fn rule(id: &str, pattern: &str, reply: &str) -> AutoReplyRule {
     AutoReplyRule {
         id: id.into(),
+        group: "默认规则集".into(),
+        group_enabled: true,
         name: pattern.into(),
         enabled: true,
         match_mode: "text".into(),

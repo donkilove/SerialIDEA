@@ -1,13 +1,18 @@
 use super::*;
-use serialidea_core::highlight::HighlightColor;
+use serialidea_core::{
+    highlight::HighlightColor,
+    settings::{AutoReplyRule, DEFAULT_RULE_GROUP},
+};
 
 fn rule_editor(m: &mut Model, index: Option<usize>) {
+    let default_group = m.reply_group.clone().unwrap_or_default();
     let mut e = if let Some(i) = index {
         let Some(r) = m.rules.get(i) else { return };
         let mut e = Editor::new(
             index,
             &[
                 &r.name,
+                &r.group,
                 &r.match_pattern,
                 &r.reply_payload,
                 &r.delay_ms.to_string(),
@@ -18,12 +23,105 @@ fn rule_editor(m: &mut Model, index: Option<usize>) {
         e.wire = Some((r.reply_mode, r.reply_checksum, r.reply_ending));
         e
     } else {
-        let mut e = Editor::new(None, &["", "", "", "10"]);
+        let mut e = Editor::new(None, &["", &default_group, "", "", "10"]);
         e.option = true;
         e
     };
     e.wire.get_or_insert(('T', 'N', 1));
     m.open_library_form(e);
+}
+
+fn reply_groups(rules: &[AutoReplyRule]) -> Vec<(&str, Vec<usize>)> {
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    for (i, r) in rules.iter().enumerate() {
+        let group = if r.group.is_empty() {
+            DEFAULT_RULE_GROUP
+        } else {
+            &r.group
+        };
+        if let Some((_, list)) = groups.iter_mut().find(|(name, _)| *name == group) {
+            list.push(i);
+        } else {
+            groups.push((group, vec![i]));
+        }
+    }
+    if !groups.iter().any(|(name, _)| *name == DEFAULT_RULE_GROUP) {
+        groups.insert(0, (DEFAULT_RULE_GROUP, Vec::new()));
+    }
+    groups
+}
+
+fn rule_card(m: &Model, i: usize, indices: &[usize], pos: usize, show_group_badge: bool) -> El {
+    let t = m.tab();
+    let r = &m.rules[i];
+    let hits = t.hits.get(&r.id).copied().unwrap_or(0);
+    let mode = match_label(&r.match_mode);
+    let wire = wire_label(r.reply_mode, r.reply_checksum, r.reply_ending);
+    let mut header = line().gap(2.).child(
+        check(&format!("rule-{i}"), &r.name, r.enabled)
+            .grow(1.)
+            .min_w(0.)
+            .help(if r.group_enabled {
+                r.name.clone()
+            } else {
+                format!("{}（所属规则集已停用，开启规则集后生效）", r.name)
+            })
+            .on_press(move |s: &mut Workbench| s.dispatch(Action::Rule(i))),
+    );
+    if hits > 0 {
+        header = header.child(code(format!("×{hits}"), GREEN));
+    }
+    header = header
+        .child(drag_handle(m, "rule", indices, pos, 84., Action::MoveRule))
+        .child(
+            tool(&format!("edit-rule-{i}"), "编辑规则", &PEN, false)
+                .size(22., 24.)
+                .on_press(move |s: &mut Workbench| rule_editor(&mut s.model, Some(i))),
+        )
+        .child(
+            tool_action(
+                &format!("del-rule-{i}"),
+                "删除规则",
+                &CLEAR,
+                false,
+                Action::DeleteRule(i),
+            )
+            .size(22., 24.),
+        );
+    let mut meta = line().gap(5.).child(
+        small(format!("{mode} → {wire} · {} ms", r.delay_ms), MUTED)
+            .min_w(0.)
+            .grow(1.)
+            .help(format!("{mode} → {wire} · 延迟 {} ms", r.delay_ms)),
+    );
+    if show_group_badge {
+        meta = meta.child(
+            small(&r.group, SOFT)
+                .px(5.)
+                .py(1.)
+                .radius(4.)
+                .fill(c(HEADER)),
+        );
+    }
+    col()
+        .key(format!("rule-row-{}", r.id))
+        .w_full()
+        .padding(7.)
+        .gap(4.)
+        .radius(6.)
+        .fill(c(INPUT))
+        .border(1., c(if r.is_active() { BORDER } else { INPUT }))
+        .child(header)
+        .child(
+            line()
+                .gap(4.)
+                .child(code("RX", ACCENT))
+                .child(preview(&r.match_pattern, SOFT).grow(1.))
+                .child(small("→", MUTED))
+                .child(code("TX", YELLOW))
+                .child(preview(&r.reply_payload, TEXT).grow(1.)),
+        )
+        .child(meta)
 }
 
 pub fn replies(m: &Model) -> El {
@@ -33,6 +131,7 @@ pub fn replies(m: &Model) -> El {
             e,
             &[
                 "规则名称（可空）",
+                "规则集（留空归入默认规则集）",
                 "匹配条件",
                 "回复内容",
                 "回复延迟（0–10000 ms）",
@@ -43,7 +142,157 @@ pub fn replies(m: &Model) -> El {
         );
     }
     let t = m.tab();
+    let search = query(m);
+
+    // Level 2 page: drilled into a specific rule set.
+    if let Some(current_group) = m.reply_group.as_deref() {
+        let group_indices: Vec<usize> = m
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let g = if r.group.is_empty() {
+                    DEFAULT_RULE_GROUP
+                } else {
+                    r.group.as_str()
+                };
+                if g != current_group {
+                    return None;
+                }
+                matches(
+                    &search,
+                    &[
+                        &r.name,
+                        &r.match_pattern,
+                        &r.reply_payload,
+                        &r.match_mode,
+                        mode_name(r.reply_mode),
+                    ],
+                )
+                .then_some(i)
+            })
+            .collect();
+        let all_in_group: Vec<&AutoReplyRule> = m
+            .rules
+            .iter()
+            .filter(|r| {
+                let g = if r.group.is_empty() {
+                    DEFAULT_RULE_GROUP
+                } else {
+                    r.group.as_str()
+                };
+                g == current_group
+            })
+            .collect();
+        let group_enabled = all_in_group.first().is_none_or(|r| r.group_enabled);
+        let enabled_count = all_in_group.iter().filter(|r| r.enabled).count();
+        let group_hits: u64 = all_in_group.iter().filter_map(|r| t.hits.get(&r.id)).sum();
+        let toggle_group_name = current_group.to_owned();
+        let mut back_bar = line()
+            .key("reply-detail-header")
+            .gap(4.)
+            .child(
+                tool("reply-back", "返回规则集列表", &LEFT_ARROW, false).on_press(
+                    |s: &mut Workbench| {
+                        s.model.reply_group = None;
+                        s.model.editor = None;
+                    },
+                ),
+            )
+            .child(bold(current_group).min_w(0.).grow(1.).help(current_group));
+        if !all_in_group.is_empty() {
+            back_bar = back_bar.child(
+                pill(
+                    "toggle-reply-group-current",
+                    if group_enabled {
+                        "已启用"
+                    } else {
+                        "已停用"
+                    },
+                    group_enabled,
+                )
+                .help("整组启用/停用（记忆组内单条开关状态）")
+                .on_press(move |s: &mut Workbench| {
+                    s.dispatch(Action::ToggleRuleGroup(toggle_group_name.clone()))
+                }),
+            );
+        }
+        let mut body = scroll_panel()
+            .key("reply-detail-list")
+            .gap(6.)
+            .child(back_bar)
+            .child(hline())
+            .child(
+                check("auto-reply", "启用本会话自动应答", t.auto_reply)
+                    .on_press(|s: &mut Workbench| s.dispatch(Action::AutoReply)),
+            )
+            .child(toolbar(
+                m,
+                pill("add-rule", "＋  添加规则", true)
+                    .on_press(|s: &mut Workbench| rule_editor(&mut s.model, None)),
+                "搜索本规则集内规则",
+            ))
+            .child(
+                line()
+                    .gap(4.)
+                    .child(
+                        small(
+                            format!(
+                                "{enabled_count}/{} 条勾选 · ×{group_hits}",
+                                all_in_group.len()
+                            ),
+                            if t.auto_reply && group_enabled && enabled_count > 0 {
+                                GREEN
+                            } else {
+                                MUTED
+                            },
+                        )
+                        .min_w(0.)
+                        .grow(1.),
+                    )
+                    .child(act("reset-hits", "重置次数", false, Action::ResetHits)),
+            );
+        if !group_enabled && !all_in_group.is_empty() {
+            body = body.child(
+                line()
+                    .key("reply-group-paused-banner")
+                    .px(8.)
+                    .py(5.)
+                    .radius(5.)
+                    .fill(c(YELLOW).alpha(0.10))
+                    .child(
+                        small("本规则集已整组停用，单条勾选已记住，开启即恢复", YELLOW)
+                            .min_w(0.)
+                            .grow(1.),
+                    ),
+            );
+        }
+        if group_indices.is_empty() {
+            body = body.child(small(
+                if search.is_empty() {
+                    "暂无规则，点击上方「添加规则」创建"
+                } else {
+                    "本规则集没有匹配的规则"
+                },
+                MUTED,
+            ));
+        }
+        for (pos, &i) in group_indices.iter().enumerate() {
+            body = body.child(with_drop_bar(
+                m,
+                "rule",
+                pos,
+                rule_card(m, i, &group_indices, pos, false),
+            ));
+        }
+        return body;
+    }
+
+    // Level 1 page: rule sets overview (or cross-group search results).
+    let active_rules = m.rules.iter().filter(|r| r.is_active()).count();
+    let total_hits: u64 = m.rules.iter().filter_map(|r| t.hits.get(&r.id)).sum();
     let mut body = scroll_panel()
+        .key("reply-groups-list")
         .gap(6.)
         .child(
             check("auto-reply", "启用本会话自动应答", t.auto_reply)
@@ -53,7 +302,7 @@ pub fn replies(m: &Model) -> El {
             m,
             pill("add-rule", "＋  新建规则", true)
                 .on_press(|s: &mut Workbench| rule_editor(&mut s.model, None)),
-            "名称、匹配条件或回复",
+            "名称、规则集、匹配条件或回复",
         ))
         .child(
             line()
@@ -61,103 +310,183 @@ pub fn replies(m: &Model) -> El {
                 .child(
                     small(
                         format!(
-                            "共 {} 条 · {} 次",
+                            "已生效 {active_rules}/{} 条 · {} 次",
                             m.rules.len(),
-                            m.rules
-                                .iter()
-                                .filter_map(|r| t.hits.get(&r.id))
-                                .sum::<u64>()
+                            total_hits
                         ),
-                        if t.auto_reply { GREEN } else { MUTED },
+                        if t.auto_reply && active_rules > 0 {
+                            GREEN
+                        } else {
+                            MUTED
+                        },
                     )
                     .min_w(0.)
                     .grow(1.),
                 )
                 .child(act("reset-hits", "重置次数", false, Action::ResetHits)),
         );
-    let search = query(m);
-    let indices: Vec<_> = m
-        .rules
-        .iter()
-        .enumerate()
-        .filter_map(|(i, r)| {
-            matches(
-                &search,
-                &[
-                    &r.name,
-                    &r.match_pattern,
-                    &r.reply_payload,
-                    &r.match_mode,
-                    mode_name(r.reply_mode),
-                ],
-            )
-            .then_some(i)
-        })
-        .collect();
-    if indices.is_empty() {
-        body = body.child(small(
-            if search.is_empty() {
-                "暂无规则，请先添加"
-            } else {
-                "没有匹配的规则"
-            },
-            MUTED,
-        ));
+    if !search.is_empty() {
+        let indices: Vec<_> = m
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                matches(
+                    &search,
+                    &[
+                        &r.group,
+                        &r.name,
+                        &r.match_pattern,
+                        &r.reply_payload,
+                        &r.match_mode,
+                        mode_name(r.reply_mode),
+                    ],
+                )
+                .then_some(i)
+            })
+            .collect();
+        if indices.is_empty() {
+            body = body.child(small("没有匹配的规则", MUTED));
+        }
+        for (pos, &i) in indices.iter().enumerate() {
+            body = body.child(rule_card(m, i, &indices, pos, true));
+        }
+        return body;
     }
-    for (pos, &i) in indices.iter().enumerate() {
-        let r = &m.rules[i];
-        let hits = t.hits.get(&r.id).copied().unwrap_or(0);
-        let mode = match_label(&r.match_mode);
-        let wire = wire_label(r.reply_mode, r.reply_checksum, r.reply_ending);
-        let row_el = col()
-            .key(format!("rule-row-{}", r.id))
-            .gap(3.)
+    let groups = reply_groups(&m.rules);
+    let sortable_first: Vec<usize> = groups
+        .iter()
+        .filter_map(|(_, list)| list.first().copied())
+        .collect();
+    let mut sortable_pos = 0usize;
+    for (group, list) in groups {
+        let first_idx = list.first().copied();
+        let gkey = match first_idx {
+            Some(i) => i.to_string(),
+            None => "default".into(),
+        };
+        let total = list.len();
+        let enabled_in_group = list.iter().filter(|&&i| m.rules[i].enabled).count();
+        let group_enabled = first_idx.is_none_or(|i| m.rules[i].group_enabled);
+        let hits: u64 = list
+            .iter()
+            .filter_map(|&i| t.hits.get(&m.rules[i].id))
+            .sum();
+        let (subtitle, sub_color) = if total == 0 {
+            ("常驻规则集 · 暂无规则".into(), MUTED)
+        } else if group_enabled {
+            (
+                format!("{enabled_in_group}/{total} 条启用"),
+                if enabled_in_group > 0 { GREEN } else { MUTED },
+            )
+        } else {
+            (
+                format!("已停用 · 记住 {enabled_in_group}/{total} 条"),
+                YELLOW,
+            )
+        };
+        let open_name = group.to_owned();
+        let toggle_name = group.to_owned();
+        let left_ctrl = if total > 0 {
+            button(
+                format!("toggle-reply-group-{gkey}"),
+                format!("启用规则集 {group}"),
+                group_enabled,
+            )
+            .size(22., 22.)
+            .px(0.)
+            .center()
+            .radius(5.)
+            .fill(c(if group_enabled { PRIMARY } else { SURFACE }))
+            .border(1., c(if group_enabled { PRIMARY } else { BORDER }))
+            .help("启用/停用整组规则（保留组内单条开关记忆）")
+            .child(if group_enabled {
+                glyph(&CHECK, 13., ON_PRIMARY)
+            } else {
+                rune::el()
+            })
+            .on_press(move |s: &mut Workbench| {
+                s.dispatch(Action::ToggleRuleGroup(toggle_name.clone()))
+            })
+        } else {
+            rune::el()
+                .size(22., 22.)
+                .center()
+                .child(glyph(&FOLDER, 14., MUTED))
+        };
+        let mut title_row = line().gap(4.).child(
+            small(
+                group,
+                if group_enabled || total == 0 {
+                    TEXT
+                } else {
+                    SOFT
+                },
+            )
+            .font(TITLE)
+            .min_w(0.)
+            .grow(1.),
+        );
+        if hits > 0 {
+            title_row = title_row.child(code(format!("×{hits}"), GREEN));
+        }
+        let open_btn = button(
+            format!("reply-group-{gkey}"),
+            format!("进入规则集 {group}"),
+            false,
+        )
+        .h(42.)
+        .px(4.)
+        .min_w(0.)
+        .grow(1.)
+        .help(format!("点击进入「{group}」管理规则"))
+        .child(
+            col()
+                .min_w(0.)
+                .grow(1.)
+                .gap(2.)
+                .child(title_row)
+                .child(small(subtitle, sub_color).min_w(0.).w_full()),
+        )
+        .child(glyph(&RIGHT_ARROW, 13., MUTED))
+        .on_press(move |s: &mut Workbench| {
+            s.model.reply_group = Some(open_name.clone());
+            s.model.editor = None;
+        });
+        let mut card = line()
+            .key(format!("reply-group-row-{gkey}"))
             .w_full()
-            .child(
-                line()
-                    .child(
-                        check(&format!("rule-{i}"), &r.name, r.enabled)
-                            .grow(1.)
-                            .min_w(0.)
-                            .help(&r.name)
-                            .on_press(move |s: &mut Workbench| s.dispatch(Action::Rule(i))),
-                    )
-                    .child(code(
-                        format!("×{hits}"),
-                        if hits == 0 { MUTED } else { GREEN },
-                    )),
+            .px(7.)
+            .py(4.)
+            .gap(4.)
+            .radius(6.)
+            .fill(c(INPUT))
+            .border(
+                1.,
+                c(if group_enabled && enabled_in_group > 0 {
+                    BORDER
+                } else {
+                    INPUT
+                }),
             )
-            .child(
-                line()
-                    .child(small(format!("RX · {mode}"), ACCENT))
-                    .child(preview(&r.match_pattern, SOFT).grow(1.)),
-            )
-            .child(
-                line()
-                    .child(code("TX", YELLOW))
-                    .child(preview(&r.reply_payload, TEXT).grow(1.)),
-            )
-            .child(small(&wire, MUTED).w_full().help(wire))
-            .child(
-                line()
-                    .gap(1.)
-                    .child(code(format!("{} ms", r.delay_ms), SOFT).min_w(0.).grow(1.))
-                    .child(drag_handle(m, "rule", &indices, pos, 98., Action::MoveRule))
-                    .child(
-                        tool(&format!("edit-rule-{i}"), "编辑规则", &PEN, false)
-                            .on_press(move |s: &mut Workbench| rule_editor(&mut s.model, Some(i))),
-                    )
-                    .child(tool_action(
-                        &format!("del-rule-{i}"),
-                        "删除规则",
-                        &CLEAR,
-                        false,
-                        Action::DeleteRule(i),
-                    )),
-            );
-        body = body
-            .child(hline().key(format!("rule-divider-{}", r.id)))
-            .child(with_drop_bar(m, "rule", pos, row_el));
+            .child(left_ctrl)
+            .child(open_btn);
+        let card_el = if first_idx.is_some() {
+            let pos = sortable_pos;
+            sortable_pos += 1;
+            card = card.child(drag_handle(
+                m,
+                "reply-group",
+                &sortable_first,
+                pos,
+                54.,
+                Action::MoveRuleGroup,
+            ));
+            with_drop_bar(m, "reply-group", pos, card)
+        } else {
+            card
+        };
+        body = body.child(card_el);
     }
     body
 }

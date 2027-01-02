@@ -50,8 +50,8 @@
   },
   {
     "scene":"reply",
-    "keys":["auto-reply","rule-0","packet-20"],
-    "texts":["应答 10","SIM:AT"]
+    "keys":["auto-reply","reply-group-default","reply-group-0","packet-20"],
+    "texts":["应答 10","SIM:AT","默认规则集","AT 调试"]
   },
   {
     "scene":"offline", "size":"960x620",

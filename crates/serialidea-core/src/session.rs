@@ -2330,6 +2330,8 @@ mod tests {
         let plotter = Arc::new(Mutex::new(PlotterState::default()));
         let rule = AutoReplyRule {
             id: "ar-1".into(),
+            group: "默认规则集".into(),
+            group_enabled: true,
             name: "ping".into(),
             enabled: true,
             match_mode: "text".into(),

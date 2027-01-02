@@ -192,9 +192,9 @@ fn small_panel_rule_defaults_modes_and_highlight_reset() {
     click(&mut rt, "add-rule");
     let e = rt.state.model.editor.as_ref().unwrap();
     assert!(e.option);
-    assert_eq!(e.value(3), "10");
-    text(&mut rt, "field-1", "PING");
-    text(&mut rt, "field-2", "PONG");
+    assert_eq!(e.value(4), "10");
+    text(&mut rt, "field-2", "PING");
+    text(&mut rt, "field-3", "PONG");
     for (key, wire) in [
         ("wire-mode-H", ('H', 'N', 0)),
         ("wire-mode-D", ('D', 'N', 0)),
@@ -206,7 +206,9 @@ fn small_panel_rule_defaults_modes_and_highlight_reset() {
     }
     click(&mut rt, "submit-edit");
     assert_eq!(rt.state.model.rules[2].name, "文本: PING");
+    assert_eq!(rt.state.model.rules[2].group, "默认规则集");
     assert!(rt.state.model.rules[2].enabled);
+    assert_eq!(rt.state.model.reply_group.as_deref(), Some("默认规则集"));
     rt.update(|s, _| s.model.toggle_panel("highlights"));
     rt.frame(1. / 60.);
     click(&mut rt, "toggle-highlights");
@@ -228,6 +230,7 @@ fn editing_a_migrated_unknown_mode_requires_an_explicit_choice() {
         rule.match_mode = "unsupported".into();
     });
     rt.frame(1. / 60.);
+    click(&mut rt, "reply-group-0");
     click(&mut rt, "edit-rule-0");
     click(&mut rt, "submit-edit");
     assert!(rt.find("edit-error").is_some());
@@ -237,6 +240,45 @@ fn editing_a_migrated_unknown_mode_requires_an_explicit_choice() {
     click(&mut rt, "submit-edit");
     assert_eq!(rt.state.model.rules[0].match_mode, "text");
     assert!(!rt.state.model.rules[0].enabled);
+}
+
+#[test]
+fn reply_rule_sets_drill_down_and_group_toggle_preserve_rule_memory() {
+    let mut rt = panel("autoreply", (1280., 800.));
+    // Level 1 shows built-in default rule set + AT 调试 + Modbus RTU.
+    assert!(rt.find("reply-group-default").is_some());
+    assert!(rt.find("reply-group-0").is_some());
+    assert!(rt.find("reply-group-1").is_some());
+
+    // Toggle AT 调试 off on Level 1: remembers individual rule[0].enabled == true.
+    click(&mut rt, "toggle-reply-group-0");
+    assert!(!rt.state.model.rules[0].group_enabled);
+    assert!(rt.state.model.rules[0].enabled);
+
+    // Drill into AT 调试 (Level 2): shows paused banner and pre-fills group on Add Rule.
+    click(&mut rt, "reply-group-0");
+    assert_eq!(rt.state.model.reply_group.as_deref(), Some("AT 调试"));
+    assert!(rt.find("reply-group-paused-banner").is_some());
+    assert!(rt.find("rule-0").is_some());
+    click(&mut rt, "toggle-reply-group-current");
+    assert!(rt.state.model.rules[0].group_enabled);
+    assert!(rt.find("reply-group-paused-banner").is_none());
+
+    // Add a second rule inside AT 调试, then drag-reorder inside the group.
+    click(&mut rt, "add-rule");
+    assert_eq!(rt.state.model.editor.as_ref().unwrap().value(1), "AT 调试");
+    text(&mut rt, "field-2", "VER");
+    text(&mut rt, "field-3", "V1");
+    click(&mut rt, "submit-edit");
+    assert_eq!(rt.state.model.rules[2].group, "AT 调试");
+    drag_key(&mut rt, "drag-rule-0", "drag-rule-2");
+    assert_eq!(rt.state.model.rules[0].match_pattern, "01 03");
+    assert_eq!(rt.state.model.rules[2].match_pattern, "AT");
+
+    // Return to Level 1 overview.
+    click(&mut rt, "reply-back");
+    assert!(rt.state.model.reply_group.is_none());
+    assert!(rt.find("reply-group-default").is_some());
 }
 
 #[test]

@@ -196,6 +196,8 @@ struct SequenceWaiter {
 
 fn rules_equal(a: &AutoReplyRule, b: &AutoReplyRule) -> bool {
     a.id == b.id
+        && a.group == b.group
+        && a.group_enabled == b.group_enabled
         && a.name == b.name
         && a.enabled == b.enabled
         && a.match_mode == b.match_mode
@@ -211,7 +213,7 @@ fn rule_still_current(rules: &[AutoReplyRule], captured: &AutoReplyRule) -> bool
     rules
         .iter()
         .find(|rule| rule.id == captured.id)
-        .is_some_and(|current| current.enabled && rules_equal(current, captured))
+        .is_some_and(|current| current.is_active() && rules_equal(current, captured))
 }
 
 pub struct RxAutomationEngine {
@@ -367,7 +369,7 @@ impl RxAutomationEngine {
         }
         self.auto_reply_hits
             .retain(|id, _| rules.iter().any(|rule| rule.id == *id));
-        if !rules.iter().any(|rule| rule.enabled) {
+        if !rules.iter().any(AutoReplyRule::is_active) {
             self.clear_replies();
         }
         self.auto_reply_rules = rules;
@@ -511,7 +513,7 @@ impl RxAutomationEngine {
         let mut immediate = Vec::new();
         if can_auto_reply {
             for rule in &self.auto_reply_rules {
-                if rule.enabled && !self.auto_reply_matchers.contains_key(&rule.id) {
+                if rule.is_active() && !self.auto_reply_matchers.contains_key(&rule.id) {
                     self.auto_reply_matchers.insert(
                         rule.id.clone(),
                         ReplyMatcher {
@@ -921,6 +923,8 @@ mod tests {
     fn sample_rule(id: &str, delay_ms: u64) -> AutoReplyRule {
         AutoReplyRule {
             id: id.into(),
+            group: "默认规则集".into(),
+            group_enabled: true,
             name: "AT".into(),
             enabled: true,
             match_mode: "text".into(),
@@ -1291,5 +1295,39 @@ mod tests {
         assert_eq!(final_state.fail_count, 0);
         assert_eq!(final_state.step_statuses["s1"].status, StepRunStatus::Pass);
         assert_eq!(final_state.step_statuses["s2"].status, StepRunStatus::Pass);
+    }
+
+    #[test]
+    fn disabling_rule_group_cancels_pending_replies_and_restores_on_reenable() {
+        let mut r = sample_rule("r-group", 50);
+        r.group = "AT 调试".into();
+        r.group_enabled = true;
+        let mut engine = RxAutomationEngine::new(TextEncoding::Utf8, vec![r.clone()]);
+        engine.on_connect_opened(1, false);
+        engine.set_auto_reply_enabled(true);
+
+        let t0 = Instant::now();
+        let (imm, _) = engine.ingest_rx(1, b"AT", t0);
+        assert!(imm.is_empty());
+
+        // Disable the whole group while keeping individual rule.enabled == true.
+        r.group_enabled = false;
+        engine.set_auto_reply_rules(vec![r.clone()]);
+        assert!(
+            engine
+                .take_due_replies(1, t0 + Duration::from_millis(80))
+                .is_empty()
+        );
+        let (imm_disabled, _) = engine.ingest_rx(1, b"AT", t0 + Duration::from_millis(100));
+        assert!(imm_disabled.is_empty());
+
+        // Re-enable the group: rule fires again without re-toggling rule.enabled.
+        r.group_enabled = true;
+        assert!(r.enabled);
+        engine.set_auto_reply_rules(vec![r]);
+        let _ = engine.ingest_rx(1, b"AT", t0 + Duration::from_millis(120));
+        let ready = engine.take_due_replies(1, t0 + Duration::from_millis(200));
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].rule_id, "r-group");
     }
 }

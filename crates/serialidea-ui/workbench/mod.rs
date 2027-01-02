@@ -989,6 +989,10 @@ pub fn key(s: &mut Workbench, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.model.editor = None;
         } else if s.model.picker.is_some() {
             s.model.picker = None;
+        } else if s.model.reply_group.is_some()
+            && s.model.layout.left_panel.as_deref() == Some("autoreply")
+        {
+            s.model.reply_group = None;
         } else if let Some(pane) = shell::maximized(&s.model) {
             pane.maximize(&mut s.model);
         } else if s.model.tab().search_open {

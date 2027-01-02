@@ -411,6 +411,7 @@ fn runtime(t: Tab, size: (f32, f32)) -> Runtime<Workbench> {
         palette: None,
         picker: None,
         editor: None,
+        reply_group: None,
         current_sequence: 0,
         advanced: false,
     };

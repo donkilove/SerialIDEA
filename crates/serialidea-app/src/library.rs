@@ -22,7 +22,8 @@ pub fn handle(manager: &SessionManager, m: &mut Model, action: Action) -> Result
             Ok(())
         }
         SaveCommand | DeleteCommand(_) | MoveCommand(..) | MoveGroup(..) => commands(m, action),
-        Rule(_) | SaveRule | DeleteRule(_) | MoveRule(..) => replies(manager, m, action),
+        Rule(_) | SaveRule | DeleteRule(_) | MoveRule(..) | ToggleRuleGroup(_)
+        | MoveRuleGroup(..) => replies(manager, m, action),
         ToggleHighlight(_) | SaveHighlight | DeleteHighlight(_) | MoveHighlight(..)
         | ResetHighlights => highlights(m, action),
         SelectSequence(_) | SaveSequence | DeleteSequence(_) | MoveSequence(..) | AddStep
@@ -118,6 +119,7 @@ fn commands(m: &mut Model, action: Action) -> Result<(), String> {
 
 fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<(), String> {
     let mut rules = m.rules.clone();
+    let mut open_group: Option<String> = None;
     match action {
         Action::Rule(i) => {
             let r = rules.get_mut(i).ok_or(STALE)?;
@@ -130,15 +132,58 @@ fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<()
             }
             r.enabled = !r.enabled;
         }
+        Action::ToggleRuleGroup(group) => {
+            let any_in_group = rules.iter().any(|r| r.group == group);
+            if !any_in_group {
+                return Ok(());
+            }
+            let currently_enabled = rules
+                .iter()
+                .find(|r| r.group == group)
+                .is_none_or(|r| r.group_enabled);
+            let next_enabled = !currently_enabled;
+            for r in &mut rules {
+                if r.group == group {
+                    r.group_enabled = next_enabled;
+                }
+            }
+        }
         Action::DeleteRule(i) => remove(&mut rules, i)?,
-        Action::MoveRule(i, j) => move_item(&mut rules, i, j)?,
+        Action::MoveRule(i, j) => {
+            if item(&rules, i)?.group != item(&rules, j)?.group {
+                return Err("请在编辑规则时修改规则集".into());
+            }
+            move_item(&mut rules, i, j)?;
+        }
+        Action::MoveRuleGroup(i, j) => {
+            let a = item(&rules, i)?.group.clone();
+            let b = item(&rules, j)?.group.clone();
+            let mut groups = Vec::new();
+            for rule in &rules {
+                if !groups.contains(&rule.group) {
+                    groups.push(rule.group.clone());
+                }
+            }
+            let from = groups.iter().position(|g| g == &a).ok_or(STALE)?;
+            let to = groups.iter().position(|g| g == &b).ok_or(STALE)?;
+            if from != to {
+                let moved = groups.remove(from);
+                groups.insert(to, moved);
+                rules.sort_by_cached_key(|r| groups.iter().position(|g| g == &r.group));
+            }
+        }
         Action::SaveRule => {
-            let e = editor(m, 4)?;
+            let e = editor(m, 5)?;
             let id = id_for(&rules, e.index, "ar", |r| &r.id)?;
+            let group = name(&e.value(1), settings::DEFAULT_RULE_GROUP)?;
+            let group_enabled = rules
+                .iter()
+                .find(|r| r.group == group)
+                .is_none_or(|r| r.group_enabled);
             let match_mode = match_mode(e)?;
-            let match_pattern = content(e, 1);
+            let match_pattern = content(e, 2);
             pattern(match_mode, &match_pattern)?;
-            let reply_payload = content(e, 2);
+            let reply_payload = content(e, 3);
             let (reply_mode, reply_checksum, reply_ending) =
                 wire(e, &reply_payload).map_err(|err| format!("回复内容无效：{err}"))?;
             let label = ["文本", "HEX", "正则"][e.mode];
@@ -150,8 +195,11 @@ fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<()
                     .collect::<String>()
                     .replace(['\r', '\n'], " ")
             );
+            open_group = Some(group.clone());
             let rule = AutoReplyRule {
                 id,
+                group,
+                group_enabled,
                 name: name(&e.value(0), &fallback)?,
                 enabled: e.option,
                 match_mode: match_mode.into(),
@@ -160,7 +208,7 @@ fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<()
                 reply_mode,
                 reply_checksum,
                 reply_ending,
-                delay_ms: number(e, 3, "回复延迟", 0, 10_000)?,
+                delay_ms: number(e, 4, "回复延迟", 0, 10_000)?,
             };
             upsert(&mut rules, e.index, rule);
         }
@@ -174,6 +222,15 @@ fn replies(manager: &SessionManager, m: &mut Model, action: Action) -> Result<()
         tab.hits.retain(|id, _| rules.iter().any(|r| &r.id == id));
     }
     m.rules = rules;
+    if let Some(group) = open_group {
+        m.reply_group = Some(group);
+    } else if let Some(current) = &m.reply_group
+        && current != settings::DEFAULT_RULE_GROUP
+        && !m.rules.iter().any(|r| &r.group == current)
+    {
+        // Deleted the last rule of a custom rule set: return to overview cleanly.
+        m.reply_group = None;
+    }
     Ok(())
 }
 

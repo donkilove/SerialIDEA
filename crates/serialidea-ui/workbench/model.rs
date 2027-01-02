@@ -65,6 +65,8 @@ pub enum Action {
     SaveRule,
     DeleteRule(usize),
     MoveRule(usize, usize),
+    ToggleRuleGroup(String),
+    MoveRuleGroup(usize, usize),
     SaveHighlight,
     ToggleHighlight(usize),
     DeleteHighlight(usize),
@@ -232,6 +234,7 @@ pub struct Model {
     pub palette: Option<TextEdit>,
     pub picker: Option<&'static str>,
     pub editor: Option<Editor>,
+    pub reply_group: Option<String>,
     pub current_sequence: usize,
     pub advanced: bool,
 }
@@ -263,6 +266,9 @@ impl Model {
     pub fn toggle_panel(&mut self, panel: &str) {
         self.editor = None;
         self.picker = None;
+        if panel != "autoreply" || self.layout.left_panel.as_deref() == Some("autoreply") {
+            self.reply_group = None;
+        }
         self.layout.left_panel = if self.layout.left_panel.as_deref() == Some(panel) {
             None
         } else {

@@ -149,10 +149,20 @@ pub struct HighlightRule {
     pub enabled: bool,
 }
 
+pub const DEFAULT_RULE_GROUP: &str = "默认规则集";
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoReplyRule {
     pub id: String,
+    #[serde(default)]
+    pub group: String,
+    #[serde(default = "default_true")]
+    pub group_enabled: bool,
     pub name: String,
     pub enabled: bool,
     pub match_mode: String,
@@ -162,6 +172,12 @@ pub struct AutoReplyRule {
     pub reply_checksum: char,
     pub reply_ending: usize,
     pub delay_ms: u64,
+}
+
+impl AutoReplyRule {
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.group_enabled
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -599,6 +615,8 @@ fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Sanitized<AutoReplyRule> 
     let input_len = rules.len();
     let mut lossy = input_len > MAX_CONFIG_ITEMS;
     let mut ids = HashSet::new();
+    let mut group_states: std::collections::HashMap<String, bool> =
+        std::collections::HashMap::new();
     let items = rules
         .into_iter()
         .take(MAX_CONFIG_ITEMS)
@@ -606,6 +624,21 @@ fn sanitize_auto_replies(rules: Vec<AutoReplyRule>) -> Sanitized<AutoReplyRule> 
             rule.id = single_line(rule.id.trim());
             if rule.id.is_empty() || rule.id.len() > MAX_ID_BYTES || ids.contains(&rule.id) {
                 return None;
+            }
+            let (group, group_truncated) =
+                limit_string(single_line(rule.group.trim()), MAX_NAME_CHARS);
+            lossy |= group_truncated;
+            rule.group = if group.is_empty() {
+                DEFAULT_RULE_GROUP.into()
+            } else {
+                group
+            };
+            let canonical_enabled = *group_states
+                .entry(rule.group.clone())
+                .or_insert(rule.group_enabled);
+            if rule.group_enabled != canonical_enabled {
+                rule.group_enabled = canonical_enabled;
+                lossy = true;
             }
             let (name, name_truncated) =
                 limit_string(single_line(rule.name.trim()), MAX_NAME_CHARS);
@@ -930,6 +963,8 @@ pub fn default_auto_replies() -> Vec<AutoReplyRule> {
     vec![
         AutoReplyRule {
             id: "ar-at-ok".into(),
+            group: "AT 调试".into(),
+            group_enabled: true,
             name: "AT 握手回复 OK".into(),
             enabled: true,
             match_mode: "text".into(),
@@ -942,6 +977,8 @@ pub fn default_auto_replies() -> Vec<AutoReplyRule> {
         },
         AutoReplyRule {
             id: "ar-modbus-03".into(),
+            group: "Modbus RTU".into(),
+            group_enabled: true,
             name: "Modbus 03 模拟从站回复".into(),
             enabled: false,
             match_mode: "hex".into(),
@@ -1890,6 +1927,8 @@ mod tests {
     fn auto_reply_validation_rejects_bad_hex_and_clamps_delay() {
         let rule = |id: &str, pattern: &str| AutoReplyRule {
             id: id.into(),
+            group: DEFAULT_RULE_GROUP.into(),
+            group_enabled: true,
             name: " rule ".into(),
             enabled: true,
             match_mode: "hex".into(),
@@ -2062,6 +2101,8 @@ mod tests {
 
         let replies = sanitize_auto_replies(vec![AutoReplyRule {
             id: "bad-regex".into(),
+            group: DEFAULT_RULE_GROUP.into(),
+            group_enabled: true,
             name: "bad".into(),
             enabled: true,
             match_mode: "regex".into(),

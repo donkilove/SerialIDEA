@@ -48,7 +48,7 @@ impl Host {
     }
 
     fn add_rule(&mut self, pattern: &str, response: &str, delay: &str, ending: usize) -> String {
-        let mut form = Editor::new(None, &["", pattern, response, delay]);
+        let mut form = Editor::new(None, &["", "", pattern, response, delay]);
         form.option = true;
         form.wire = Some(('T', 'N', ending));
         self.app.model.open_library_form(form);

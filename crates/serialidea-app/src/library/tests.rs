@@ -25,7 +25,7 @@ fn invalid_input_keeps_edits_and_does_not_mutate_any_live_rule() {
     let mut w = driver::workbench(true);
     let mut command = Editor::new(Some(0), &["指令", "", "0"]);
     command.wire = Some(('H', 'N', 0));
-    let mut rule = Editor::new(Some(0), &["", "AT", "OK", "10001"]);
+    let mut rule = Editor::new(Some(0), &["", "AT 调试", "AT", "OK", "10001"]);
     rule.wire = Some(('T', 'N', 0));
     let mut regex = Editor::new(Some(0), &["(?<=a)b"]);
     regex.option = true;
@@ -37,7 +37,7 @@ fn invalid_input_keeps_edits_and_does_not_mutate_any_live_rule() {
     oversized.fields[3].replace_text("3600001");
     let mut bad_hex = step("", "x", "01 0");
     bad_hex.mode = 1;
-    let mut decimal = Editor::new(None, &["", "A", "256", "0"]);
+    let mut decimal = Editor::new(None, &["", "", "A", "256", "0"]);
     decimal.wire = Some(('D', 'N', 0));
     let mut bad_mode = step("", "x", "ok");
     bad_mode.wire = Some(('?', 'N', 1));
@@ -119,12 +119,22 @@ fn command_group_and_rule_edits_preserve_identity_counts_and_disabled_state() {
 
     let id = w.model.rules[0].id.clone();
     w.model.tab_mut().hits.insert(id.clone(), 5);
-    w.dispatch(Action::MoveRule(0, 1));
-    let mut rule = Editor::new(Some(1), &["", "你好", "  世界  \r\n", "0"]);
+    w.dispatch(Action::MoveRuleGroup(0, 1));
+    assert_eq!(w.model.rules[0].group, "Modbus RTU");
+    assert_eq!(w.model.rules[1].id, id);
+    // Independent rule-set toggle preserves individual rule enabled states.
+    w.dispatch(Action::ToggleRuleGroup("AT 调试".into()));
+    assert!(!w.model.rules[1].group_enabled);
+    assert!(w.model.rules[1].enabled);
+    assert!(!w.model.rules[1].is_active());
+    w.dispatch(Action::ToggleRuleGroup("AT 调试".into()));
+    assert!(w.model.rules[1].is_active());
+    let mut rule = Editor::new(Some(1), &["", "", "你好", "  世界  \r\n", "0"]);
     rule.option = true;
     rule.wire = Some(('T', 'N', 1));
     submit(&mut w, rule, Action::SaveRule);
     assert_eq!(w.model.rules[1].id, id);
+    assert_eq!(w.model.rules[1].group, "默认规则集");
     assert_eq!(w.model.rules[1].name, "文本: 你好");
     assert_eq!(w.model.rules[1].reply_payload, "  世界  \r\n");
     assert_eq!(w.model.tab().hits[&id], 5);
@@ -212,7 +222,7 @@ fn library_files_round_trip_and_failed_writes_keep_the_old_model() {
     assert!(!w.model.tab().highlights.enabled);
     assert!(!w.model.highlight_defaults.enabled);
     assert_eq!(w.model.tab().highlights.revision, 0);
-    let mut rule = Editor::new(None, &["", "PING", "PONG", "50"]);
+    let mut rule = Editor::new(None, &["", "", "PING", "PONG", "50"]);
     rule.wire = Some(('T', 'N', 0));
     rule.option = true;
     w.model.open_library_form(rule);
@@ -277,7 +287,7 @@ fn simulated_split_replies_use_session_counts_and_actual_encoded_bytes() {
         (1, "AA 55", "01 02", ('H', 'X', 0), "0"),
         (2, r"ID=\d+", "65 66", ('D', 'N', 2), "0"),
     ] {
-        let mut form = Editor::new(None, &["", pattern, reply, delay]);
+        let mut form = Editor::new(None, &["", "", pattern, reply, delay]);
         form.option = true;
         form.mode = mode;
         form.wire = Some(wire);

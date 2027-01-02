@@ -3,7 +3,7 @@
   {"scene":"light-sessions","size":"1064x680","scale":"1.5","keys":["tab-0","tab-1","tab-2","graph","quick-connect"],"texts":["SIM:WAVE","SIM:FAST","SIM:AT"]},
   {"scene":"light-inspector","size":"960x620","scale":"1.25","keys":["inspector-pane","copy-HEX","graph","packet-247"],"separate":[["inspector-pane","terminal"]]},
   {"scene":"light-alert","script":"notice-detail","at":"0.45","keys":["notice","notice-detail","dismiss-notice","copy-notice"],"texts":["无法打开端口，设备正在使用中"]},
-  {"scene":"light-reply","keys":["auto-reply","rule-0","packet-20","theme"],"texts":["应答 10","SIM:AT"]},
+  {"scene":"light-reply","keys":["auto-reply","reply-group-0","packet-20","theme"],"texts":["应答 10","SIM:AT"]},
   {"scene":"empty","script":"title-picker","at":"0.45","size":"960x620","keys":["title-ports","title-ports-list","title-refresh","title-port-SIM:WAVE","title-port-SIM:FAST"],"texts":["未连接"]},
   {"scene":"dashboard","script":"maximize","at":"0.42","require":["tabs","terminal","palette","follow","clear","packet-247"],"absent":["composer","left-panel","plotter","inspector-pane"]},
   {"scene":"empty","script":"save-sandbox","at":"0.5","keys":["notice","theme","save"],"texts":["模拟环境仅在本次运行中保存"]},

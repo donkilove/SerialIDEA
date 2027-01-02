@@ -16,7 +16,7 @@
   {"scene":"send-text","keys":["send-T","ending"],"patterns":["8 B","CRLF"]},
   {"scene":"dashboard","name":"compact-125","size":"960x624","scale":"1.25","keys":["graph","connect","tab-0","new"],"separate":[["tab-0","new"],["send","payload"],["plotter","composer"]]},
   {"scene":"inspector","name":"inspector-200","size":"1280x800","scale":"2","keys":["inspector-pane","copy-HEX","graph","packet-247"],"separate":[["inspector-pane","terminal"]]},
-  {"scene":"reply","name":"reply-125","size":"1120x720","scale":"1.25","keys":["auto-reply","rule-0"],"texts":["应答 10"]},
+  {"scene":"reply","name":"reply-125","size":"1120x720","scale":"1.25","keys":["auto-reply","reply-group-0"],"texts":["应答 10"]},
   {"scene":"fast","name":"fast-150","size":"1060x680","scale":"1.5","keys":["packet-4096","log-s1","clear"],"absent":["packet-1"]},
   {"scene":"sessions","name":"compact-tabs-200","size":"960x620","scale":"2","keys":["tab-0","tab-1","new","quick-connect"],"separate":[["new","quick-connect"]]}
 ]

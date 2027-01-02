@@ -295,7 +295,16 @@ fn assert_libraries(w: &Workbench, expected: &Value) {
         json!(w.model.tab().highlights.rules.as_ref()),
         expected["highlights.json"]
     );
-    assert_eq!(json!(w.model.rules), expected["autoreply.json"]);
+    let mut expected_replies = expected["autoreply.json"].clone();
+    if let Some(list) = expected_replies.as_array_mut() {
+        for item in list {
+            if let Some(obj) = item.as_object_mut() {
+                obj.entry("group").or_insert_with(|| json!("默认规则集"));
+                obj.entry("groupEnabled").or_insert_with(|| json!(true));
+            }
+        }
+    }
+    assert_eq!(json!(w.model.rules), expected_replies);
     assert_eq!(json!(w.model.sequences), expected["sequences.json"]);
 }
 

@@ -1,7 +1,7 @@
 use super::*;
 use crate::workbench::shell::Popup;
 use rune::{Align, ScrollSpec, Side, TextEdit, text_input};
-use serialidea_core::settings::DEFAULT_COMMAND_GROUP;
+use serialidea_core::settings::{DEFAULT_COMMAND_GROUP, DEFAULT_RULE_GROUP};
 
 const DATA_MODES: [(char, &str); 3] = [('T', "UTF-8"), ('H', "HEX"), ('D', "DEC")];
 
@@ -99,16 +99,28 @@ pub(super) fn form(
     save: Action,
 ) -> El {
     let is_command = matches!(save, Action::SaveCommand);
+    let has_group_combo = matches!(save, Action::SaveCommand | Action::SaveRule);
     let payload = match save {
-        Action::SaveCommand | Action::SaveRule => Some(2),
+        Action::SaveCommand => Some(2),
+        Action::SaveRule => Some(3),
         Action::AddStep => Some(1),
         _ => None,
     };
     let mut fields = scroll_panel().key("form").gap(6.).padding(10.);
     for (i, name) in labels.iter().enumerate() {
-        if is_command && i == 1 {
+        if has_group_combo && i == 1 {
             let open = matches!(m.shell.popup, Some(Popup::FormGroup));
-            let group_input = field("field-1", &ed.fields[1], DEFAULT_COMMAND_GROUP)
+            let default_group = if is_command {
+                DEFAULT_COMMAND_GROUP
+            } else {
+                DEFAULT_RULE_GROUP
+            };
+            let combo_label = if is_command {
+                "选择已有指令集"
+            } else {
+                "选择已有规则集"
+            };
+            let group_input = field("field-1", &ed.fields[1], default_group)
                 .h(30.)
                 .grow(1.)
                 .min_w(0.)
@@ -118,13 +130,17 @@ pub(super) fn form(
                     e.error.clear();
                     &mut e.fields[1]
                 });
-            let trigger = button("field-group-options", "选择已有指令集", open)
+            let trigger = button("field-group-options", combo_label, open)
                 .size(30., 30.)
                 .px(0.)
                 .center()
                 .fill(c(INPUT))
                 .border(1., c(if open { ACCENT } else { BORDER }))
-                .help("从已有指令集中快速选择")
+                .help(if is_command {
+                    "从已有指令集中快速选择"
+                } else {
+                    "从已有规则集中快速选择"
+                })
                 .child(glyph(&CHEVRON_DOWN, 13., if open { ACCENT } else { MUTED }))
                 .on_press(|s: &mut Workbench| {
                     s.model.shell.popup = if matches!(s.model.shell.popup, Some(Popup::FormGroup)) {
@@ -192,8 +208,7 @@ pub(super) fn form(
             }
         }
         let choice_field = match save {
-            Action::SaveRule => 1,
-            Action::AddStep => 2,
+            Action::SaveRule | Action::AddStep => 2,
             _ => 0,
         };
         if i == choice_field && !choices.is_empty() {
@@ -267,11 +282,30 @@ pub(crate) fn form_menu(m: &Model, popup: &Popup) -> El {
     };
     match popup {
         Popup::FormGroup => {
+            let is_reply = m.layout.left_panel.as_deref() == Some("autoreply");
+            let default_group = if is_reply {
+                DEFAULT_RULE_GROUP
+            } else {
+                DEFAULT_COMMAND_GROUP
+            };
+            let title = if is_reply {
+                "选择规则集"
+            } else {
+                "选择指令集"
+            };
             let current = ed.fields.get(1).map(|f| f.text.trim()).unwrap_or("");
-            let mut names = vec![DEFAULT_COMMAND_GROUP.to_owned()];
-            for c in &m.commands {
-                if !c.group.is_empty() && !names.iter().any(|n| n == &c.group) {
-                    names.push(c.group.clone());
+            let mut names = vec![default_group.to_owned()];
+            if is_reply {
+                for r in &m.rules {
+                    if !r.group.is_empty() && !names.iter().any(|n| n == &r.group) {
+                        names.push(r.group.clone());
+                    }
+                }
+            } else {
+                for c in &m.commands {
+                    if !c.group.is_empty() && !names.iter().any(|n| n == &c.group) {
+                        names.push(c.group.clone());
+                    }
                 }
             }
             let mut list = col()
@@ -281,8 +315,7 @@ pub(crate) fn form_menu(m: &Model, popup: &Popup) -> El {
                 .gap(2.)
                 .scroll(ScrollSpec::default());
             for (idx, group) in names.into_iter().enumerate() {
-                let active =
-                    (current.is_empty() && group == DEFAULT_COMMAND_GROUP) || current == group;
+                let active = (current.is_empty() && group == default_group) || current == group;
                 let value = group.clone();
                 let mut item = button(format!("form-group-{idx}"), &group, active)
                     .w_full()
@@ -306,11 +339,11 @@ pub(crate) fn form_menu(m: &Model, popup: &Popup) -> El {
                     s.model.shell.dismiss_popup();
                 }));
             }
-            popover("form-group-menu", "选择指令集")
+            popover("form-group-menu", title)
                 .anchored("field-group-row", Side::Bottom, Align::End, 4.)
                 .w(210.)
                 .modal(true, dismiss)
-                .child(line().h(26.).px(8.).child(bold("选择指令集")))
+                .child(line().h(26.).px(8.).child(bold(title)))
                 .child(hline())
                 .child(list)
         }
